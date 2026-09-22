@@ -70,6 +70,9 @@ class RouteSearchClient(context: Context) {
                     ),
                 )
                 query.alternativeRoute = RouteSearchV2.AlternativeRoute.ALTERNATIVE_ROUTE_THREE
+                // V2 关键：不设置 ShowFields 时 steps/polyline/distance 全为空（日志实锤「原始备选=3 有效=0」），
+                // 必须显式声明返回字段：折线 + 费用（时长）
+                query.showFields = RouteSearchV2.ShowFields.POLINE or RouteSearchV2.ShowFields.COST
                 search.setRouteSearchListener(object : RouteSearchV2.OnRouteSearchListener {
                     override fun onWalkRouteSearched(result: WalkRouteResultV2?, rCode: Int) {
                         if (rCode != RCODE_OK) Log.w(TAG, "高德步行规划 V2 rCode=$rCode")
@@ -79,7 +82,11 @@ class RouteSearchClient(context: Context) {
                                     // 部分路线（过短/不可步行）会返回 distance 有值但 steps/polyline 为空——
                                     // 必须剔除，否则「假成功」一路走到 chips/保存/详情，全线无声无线
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
-                                } else emptyList(),
+                                        .also { Log.i(TAG, "V2 walk 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                } else {
+                                    Log.w(TAG, "高德步行规划 V2 失败 rCode=$rCode")
+                                    emptyList()
+                                },
                             )
                         }
                     }
@@ -114,7 +121,11 @@ class RouteSearchClient(context: Context) {
                                     // 部分路线（过短/不可步行）会返回 distance 有值但 steps/polyline 为空——
                                     // 必须剔除，否则「假成功」一路走到 chips/保存/详情，全线无声无线
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
-                                } else emptyList(),
+                                        .also { Log.i(TAG, "V2 walk 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                } else {
+                                    Log.w(TAG, "高德步行规划 V2 失败 rCode=$rCode")
+                                    emptyList()
+                                },
                             )
                         }
                     }
