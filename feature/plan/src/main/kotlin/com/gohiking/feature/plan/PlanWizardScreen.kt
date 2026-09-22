@@ -113,6 +113,8 @@ fun PlanWizardScreen(
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // 用户反馈 ⑤：每次进入向导都是全新草稿（放弃/保存后不再带出旧起终点）
+    LaunchedEffect(Unit) { viewModel.resetDraft() }
     var showDiscard by remember { mutableStateOf(false) }
     var deleteWpIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -284,6 +286,31 @@ fun PlanWizardScreen(
                 true
             } else {
                 false
+            }
+        }
+        // 需求（用户反馈 B1/B2）：点底图白色标签（POI）→ 直接带名称选中起点/终点；
+        // POI 点击会同时触发地图点击回调，600ms 内忽略地图点击避免覆盖名称
+        var lastPoiAt = 0L
+        aMap.setOnPOIClickListener { poi ->
+            lastPoiAt = System.currentTimeMillis()
+            val s = currentState.value
+            val name = poi.name?.takeIf { it.isNotBlank() } ?: return@setOnPOIClickListener
+            val ll = poi.coordinate ?: return@setOnPOIClickListener
+            when (s.step) {
+                WizardStep.START -> viewModel.pickStart(PlanPoint(name, ll))
+                WizardStep.END -> viewModel.pickEnd(PlanPoint(name, ll))
+                else -> Unit
+            }
+        }
+        aMap.setOnMapClickListener { latLng ->
+            if (System.currentTimeMillis() - lastPoiAt < 600) return@setOnMapClickListener
+            val s = currentState.value
+            when (s.step) {
+                WizardStep.START -> viewModel.pickStart(PlanPoint(null, latLng))
+                WizardStep.END -> viewModel.pickEnd(PlanPoint(null, latLng))
+                WizardStep.OUTBOUND -> if (!s.smartMode) viewModel.addWaypoint(latLng)
+                WizardStep.RETURN -> if (s.returnMode == WizardReturnMode.MANUAL) viewModel.addReturnWaypoint(latLng)
+                else -> Unit
             }
         }
         onDispose {

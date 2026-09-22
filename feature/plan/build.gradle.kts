@@ -39,6 +39,7 @@ dependencies {
     // 地图类型显式声明（implementation 非传递，前车之鉴 ×3）；高德统一走三合一包（D-17）
     implementation(libs.amap.combined)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.timber) // 向导规划诊断日志
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

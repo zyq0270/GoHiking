@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import timber.log.Timber
 
 /** 新建计划向导步骤（docs/新建计划-交互设计.md §1） */
 enum class WizardStep { START, END, OUTBOUND, RETURN, SAVE }
@@ -98,6 +99,14 @@ class PlanWizardViewModel(
 
     fun setStep(step: WizardStep) {
         _state.update { it.copy(step = step) }
+    }
+
+    /** 重置草稿：进入向导/放弃/保存后调用——下次新建总是全新开始（用户反馈 ⑤） */
+    fun resetDraft() {
+        planJob?.cancel()
+        snapJob?.cancel()
+        searchJob?.cancel()
+        _state.value = WizardUiState()
     }
 
     // ── 步骤①/②：选点（四种方式，§3/§4）──
@@ -260,6 +269,7 @@ class PlanWizardViewModel(
             val dup = kept.any { it.distanceM > 0f && kotlin.math.abs(it.distanceM - p.distanceM) / it.distanceM < 0.05f }
             if (!dup) kept.add(p)
         }
+        Timber.i("步行规划原始备选=${paths.size} 去重后=${kept.size} 距离=${kept.joinToString { String.format(java.util.Locale.ROOT, "%.0fm", it.distanceM) }}")
         return kept.ifEmpty { listOf(paths.first()) }
     }
 
