@@ -262,16 +262,11 @@ class PlanWizardViewModel(
         }
     }
 
-    /** 距离去重（DEV §4.8：<5% 视为重复） */
-    private fun dedupe(paths: List<PlannedPath>): List<PlannedPath> {
-        val kept = ArrayList<PlannedPath>()
-        for (p in paths) {
-            val dup = kept.any { it.distanceM > 0f && kotlin.math.abs(it.distanceM - p.distanceM) / it.distanceM < 0.05f }
-            if (!dup) kept.add(p)
-        }
-        Timber.i("步行规划原始备选=${paths.size} 去重后=${kept.size} 距离=${kept.joinToString { String.format(java.util.Locale.ROOT, "%.0fm", it.distanceM) }}")
-        return kept.ifEmpty { listOf(paths.first()) }
-    }
+    /** 高德 ALTERNATIVE_ROUTE 的备选即不同策略线路，不再按距离去重
+     *  （2026-09-22 真机判定：5% 距离阈值会把翻山/绕行等真实不同路线误杀；
+     *   空折线已在 RouteSearchClient 层过滤）。 */
+    private fun dedupe(paths: List<PlannedPath>): List<PlannedPath> = paths
+
 
     /** 串行多段规划合并（QPS 约束，DEV §4.8）；任一段失败返回 null */
     private suspend fun mergeSegments(chain: List<LatLng>): PlannedPath? {

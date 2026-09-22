@@ -688,15 +688,10 @@ class PlanViewModel(
                 _state.update { it.copy(planning = false, planFailed = true) }
                 return@launch
             }
-            // 距离去重（DEV §4.8：差 <5% 视为重复；山区「同一条返回三遍」实测高发）
-            val kept = ArrayList<PlannedPath>()
-            for (p in paths) {
-                // L-01：distanceM 为 0 时会得到 NaN/Inf，比较恒 false，去重静默失效
-                val dup = kept.any {
-                    it.distanceM > 0f && abs(it.distanceM - p.distanceM) / it.distanceM < DIST_DUP_RATIO
-                }
-                if (!dup) kept.add(p)
-            }
+            // 距离去重已移除（2026-09-22）：V2+ShowFields 的备选是不同策略线路，
+            // 5% 距离阈值会把翻山/绕行等真实不同路线误杀（真机日志「3 有效=3 去重后=1」实锤）；
+            // 「同一条返回三遍」的旧行为随 ShowFields 修复消失，空折线已在 RouteSearchClient 过滤
+            val kept = paths
             val shown = kept.take(MAX_CANDIDATES).map { RouteCandidate(path = it) }
             _state.update {
                 it.copy(planning = false, candidates = shown, highlightIndex = 0)
@@ -769,8 +764,6 @@ class PlanViewModel(
         /** H-11：POI 联想防抖（此前完全没做，每敲一个字符发一条请求） */
         const val SEARCH_DEBOUNCE_MS = 300L
 
-        /** DEV §4.8 去重阈值（距离差 <5% 视为重复） */
-        const val DIST_DUP_RATIO = 0.05
         const val MAX_CANDIDATES = 3
 
         /** 计划折线入库前的抽稀容差（与详情页渲染一致） */
