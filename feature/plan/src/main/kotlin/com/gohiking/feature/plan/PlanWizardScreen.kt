@@ -157,6 +157,7 @@ fun PlanWizardScreen(
         state.candidates, state.chosenIndex, state.manualSegments, state.smartMode,
         state.outboundPoints, state.outboundStale, state.outboundReady,
         state.returnPoints, state.returnStale,
+        state.returnCandidates, state.returnChosenIndex,
         trackWidthPx, candWidthPx,
     ) {
         val aMap = mapView.map
@@ -166,17 +167,19 @@ fun PlanWizardScreen(
         markerRefs.clear()
         markerTarget.value = mutableMapOf()
         markerWpIndex.value = mutableMapOf()
-        // 智能候选（浅蓝细线；选中深蓝粗线）
-        state.candidates.forEachIndexed { i, c ->
-            if (c.path.points.size >= 2) {
-                val selected = i == state.chosenIndex
-                polylineRefs += aMap.addPolyline(
-                    PolylineOptions()
-                        .addAll(c.path.points)
-                        .width(if (selected) trackWidthPx else candWidthPx)
-                        .color(if (selected) 0xFF1B4F9C.toInt() else 0x995FB6F5.toInt())
-                        .zIndex(if (selected) 6f else 3f),
-                )
+        // 智能候选（浅蓝细线；选中深蓝粗线）——仅去程未定稿时显示，定稿后只画选中线
+        if (!state.outboundReady) {
+            state.candidates.forEachIndexed { i, c ->
+                if (c.path.points.size >= 2) {
+                    val selected = i == state.chosenIndex
+                    polylineRefs += aMap.addPolyline(
+                        PolylineOptions()
+                            .addAll(c.path.points)
+                            .width(if (selected) trackWidthPx else candWidthPx)
+                            .color(if (selected) 0xFF1B4F9C.toInt() else 0x995FB6F5.toInt())
+                            .zIndex(if (selected) 6f else 3f),
+                    )
+                }
             }
         }
         // 手动段（吸附实线蓝 / 直线虚线灰蓝）
@@ -212,6 +215,22 @@ fun PlanWizardScreen(
                     .setDottedLine(true)
                     .zIndex(4f),
             )
+        }
+        // 返程候选预览（虚线；选中深蓝粗）
+        if (!state.returnReady) {
+            state.returnCandidates.forEachIndexed { i, c ->
+                if (c.path.points.size >= 2) {
+                    val selected = i == state.returnChosenIndex
+                    polylineRefs += aMap.addPolyline(
+                        PolylineOptions()
+                            .addAll(c.path.points)
+                            .width(if (selected) candWidthPx * 1.5f else candWidthPx)
+                            .color(if (selected) 0xFF1B4F9C.toInt() else 0x995FB6F5.toInt())
+                            .setDottedLine(true)
+                            .zIndex(if (selected) 6f else 3f),
+                    )
+                }
+            }
         }
         // markers：起点绿 / 终点红（可拖）；途经点紫序号（可拖/点击删除）
         state.start?.let { p ->
@@ -803,12 +822,53 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                 fontSize = 12.sp,
                 color = GhColors.TextSecondary,
             )
-            WizardReturnMode.SMART -> Button(
-                onClick = { viewModel.planReturnSmart() },
-                enabled = !state.planning,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(CoreR.string.wizard_plan_now))
+            WizardReturnMode.SMART -> {
+                Button(
+                    onClick = { viewModel.planReturnSmart() },
+                    enabled = !state.planning,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        stringResource(
+                            if (state.returnCandidates.isEmpty()) CoreR.string.wizard_plan_now else CoreR.string.plan_replan,
+                        ),
+                    )
+                }
+                if (state.returnCandidates.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(CoreR.string.wizard_candidates),
+                        fontSize = 12.sp,
+                        color = GhColors.TextSecondary,
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        items(state.returnCandidates.size) { i ->
+                            val chosen = i == state.returnChosenIndex
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (chosen) GhColors.TagBlueBg else GhColors.Surface2)
+                                    .clickable { viewModel.chooseReturnCandidate(i) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = candidateLabelOf(i),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (chosen) GhColors.TagBlueFg else GhColors.TextPrimary,
+                                )
+                                Text(
+                                    text = Formatters.distanceText(state.returnCandidates[i].path.distanceM.toDouble()),
+                                    fontSize = 10.sp,
+                                    color = GhColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
             }
             WizardReturnMode.MANUAL -> {
                 Text(
@@ -845,9 +905,9 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    if (state.returnMode == WizardReturnMode.SMART) viewModel.planReturnSmart() else viewModel.finishReturn()
+                    if (state.returnMode == WizardReturnMode.SMART) viewModel.finishReturnSmart() else viewModel.finishReturn()
                 },
-                enabled = !state.planning,
+                enabled = !state.planning && (state.returnMode != WizardReturnMode.SMART || state.returnCandidates.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(CoreR.string.wizard_finish_return))

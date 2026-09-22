@@ -64,6 +64,9 @@ data class WizardUiState(
     val returnDurS: Long = 0,
     val returnReady: Boolean = false,
     val returnStale: Boolean = false,
+    // §6 返程智能规划候选（与去程 §5.1 同款交互）
+    val returnCandidates: List<RouteCandidate> = emptyList(),
+    val returnChosenIndex: Int = -1,
     // 搜索（步骤①/②）
     val query: String = "",
     val suggestions: List<com.gohiking.core.map.search.Suggestion> = emptyList(),
@@ -436,14 +439,43 @@ class PlanWizardViewModel(
         planJob?.cancel()
         planJob = viewModelScope.launch {
             _state.update { it.copy(planning = true, planFailed = false) }
-            val path = routeClient.walkRoutes(a, b).firstOrNull()
-            if (path == null) {
+            val paths = routeClient.walkRoutes(a, b)
+            if (paths.isEmpty()) {
                 _state.update { it.copy(planning = false, planFailed = true) }
                 return@launch
             }
             _state.update {
-                it.copy(planning = false, returnPoints = path.points, returnDistM = path.distanceM.toDouble(), returnDurS = path.durationS, returnReady = true, returnStale = false)
+                it.copy(
+                    planning = false,
+                    returnCandidates = paths.map { p -> RouteCandidate(path = p) },
+                    returnChosenIndex = 0,
+                    returnReady = false, // 候选预览态，点「完成 · 采用此返程」才定稿
+                    returnStale = false,
+                )
             }
+        }
+    }
+
+    /** 返程候选切换（§6 参照 §5.1） */
+    fun chooseReturnCandidate(index: Int) {
+        val s = _state.value
+        val c = s.returnCandidates.getOrNull(index) ?: return
+        _state.update { it.copy(returnChosenIndex = index) }
+    }
+
+    /** 返程「完成」（智能模式）：采用当前选中的候选写入草稿 */
+    fun finishReturnSmart() {
+        val s = _state.value
+        val c = s.returnCandidates.getOrNull(s.returnChosenIndex) ?: return
+        if (s.planning) return
+        _state.update {
+            it.copy(
+                returnPoints = c.path.points,
+                returnDistM = c.path.distanceM.toDouble(),
+                returnDurS = c.path.durationS,
+                returnReady = true,
+                returnStale = false,
+            )
         }
     }
 
