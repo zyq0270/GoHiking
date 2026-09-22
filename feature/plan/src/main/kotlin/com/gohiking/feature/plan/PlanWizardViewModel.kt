@@ -118,6 +118,15 @@ class PlanWizardViewModel(
     private fun invalidateOnPointChange(s: WizardUiState): WizardUiState =
         s.copy(outboundReady = false, outboundStale = s.outboundPoints.isNotEmpty(), returnStale = s.returnPoints.isNotEmpty())
 
+    /** 失效联动（§2）：去程变化 → BACK 返程跟随反向；独立返程置失效提示（用户反馈 E2） */
+    private fun syncReturnOnOutboundChange(st: WizardUiState): WizardUiState = when {
+        st.returnMode == WizardReturnMode.BACK && st.returnReady ->
+            st.copy(returnPoints = st.outboundPoints.reversed(), returnDistM = st.outboundDistM, returnDurS = st.outboundDurS, returnStale = false)
+        st.returnMode != null && st.returnMode != WizardReturnMode.SKIPPED && st.returnReady ->
+            st.copy(returnStale = true)
+        else -> st
+    }
+
     fun pickStart(point: PlanPoint) = pick(WizardStep.START, point)
     fun pickEnd(point: PlanPoint) = pick(WizardStep.END, point)
 
@@ -221,11 +230,7 @@ class PlanWizardViewModel(
                         outboundStale = false,
                     )
                     // 文档 §2 联动：BACK 返程自动跟随反向；独立规划返程置失效提示
-                    if (st.returnMode == WizardReturnMode.BACK && st.returnReady) {
-                        st = st.copy(returnPoints = st.outboundPoints.reversed(), returnDistM = st.outboundDistM, returnDurS = st.outboundDurS)
-                    } else if (st.returnMode != null && st.returnMode != WizardReturnMode.SKIPPED && st.returnReady) {
-                        st = st.copy(returnStale = true)
-                    }
+                    st = syncReturnOnOutboundChange(st)
                     st
                 }
             } else {
@@ -246,11 +251,7 @@ class PlanWizardViewModel(
                         outboundStale = false,
                     )
                     // 文档 §2 联动：BACK 返程自动跟随反向；独立规划返程置失效提示
-                    if (st.returnMode == WizardReturnMode.BACK && st.returnReady) {
-                        st = st.copy(returnPoints = st.outboundPoints.reversed(), returnDistM = st.outboundDistM, returnDurS = st.outboundDurS)
-                    } else if (st.returnMode != null && st.returnMode != WizardReturnMode.SKIPPED && st.returnReady) {
-                        st = st.copy(returnStale = true)
-                    }
+                    st = syncReturnOnOutboundChange(st)
                     st
                 }
             }
@@ -261,7 +262,9 @@ class PlanWizardViewModel(
         val s = _state.value
         val c = s.candidates.getOrNull(index) ?: return
         _state.update {
-            it.copy(chosenIndex = index, outboundPoints = c.path.points, outboundDistM = c.path.distanceM.toDouble(), outboundDurS = c.path.durationS, outboundStale = false)
+            syncReturnOnOutboundChange(
+                it.copy(chosenIndex = index, outboundPoints = c.path.points, outboundDistM = c.path.distanceM.toDouble(), outboundDurS = c.path.durationS, outboundStale = false),
+            )
         }
     }
 
@@ -372,7 +375,8 @@ class PlanWizardViewModel(
         val s = _state.value
         if (s.smartMode) {
             if (s.candidates.isEmpty() || s.chosenIndex < 0) return
-            _state.update { it.copy(outboundReady = true, outboundStale = false) }
+            // 用户反馈：完成去程 → 自动进入步骤④；BACK 返程同步跟随
+            _state.update { syncReturnOnOutboundChange(it.copy(outboundReady = true, outboundStale = false, step = WizardStep.RETURN)) }
             return
         }
         val start = s.start?.latLng ?: return
@@ -401,13 +405,16 @@ class PlanWizardViewModel(
                 return@launch
             }
             _state.update {
-                it.copy(
-                    planning = false,
-                    outboundPoints = merged.points,
-                    outboundDistM = merged.distanceM.toDouble(),
-                    outboundDurS = merged.durationS,
-                    outboundReady = true,
-                    outboundStale = false,
+                syncReturnOnOutboundChange(
+                    it.copy(
+                        planning = false,
+                        outboundPoints = merged.points,
+                        outboundDistM = merged.distanceM.toDouble(),
+                        outboundDurS = merged.durationS,
+                        outboundReady = true,
+                        outboundStale = false,
+                        step = WizardStep.RETURN,
+                    ),
                 )
             }
         }
@@ -427,7 +434,8 @@ class PlanWizardViewModel(
             WizardReturnMode.SKIPPED -> _state.update {
                 it.copy(returnMode = mode, returnPoints = emptyList(), returnReady = true, returnStale = false)
             }
-            else -> _state.update { it.copy(returnMode = mode, returnReady = false) }
+            // 切到智能/手动：清掉旧返程线（如先点过原路返回），避免残留虚线盖在候选线上
+            else -> _state.update { it.copy(returnMode = mode, returnReady = false, returnPoints = emptyList(), returnDistM = 0.0, returnDurS = 0) }
         }
     }
 

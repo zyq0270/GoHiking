@@ -157,7 +157,8 @@ fun PlanDetailScreen(
                     .width(planWidthPx)
                     .color(0xFF1B4F9C.toInt())
                     .setDottedLine(true)
-                    .zIndex(4f),
+                    // 用户反馈 E1：原路返回时返程虚线与去程实线重合，zIndex 须更高才不被遮盖
+                    .zIndex(7f),
             )
         }
     }

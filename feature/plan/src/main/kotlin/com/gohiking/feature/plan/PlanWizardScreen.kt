@@ -213,7 +213,8 @@ fun PlanWizardScreen(
                     .width(candWidthPx * 1.5f)
                     .color(if (state.returnStale) 0x661B4F9C.toInt() else 0xFF1B4F9C.toInt())
                     .setDottedLine(true)
-                    .zIndex(4f),
+                    // 用户反馈 E1/E2：原路返回时返程线与去程几何重合，zIndex 须高于去程实线(5)才不被遮盖
+                    .zIndex(7f),
             )
         }
         // 返程候选预览（虚线；选中深蓝粗）
