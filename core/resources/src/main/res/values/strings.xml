@@ -202,6 +202,7 @@
     <string name="plan_cand_gentle">Gentle</string>
     <string name="plan_cand_alt">Alternate</string>
     <string name="home_locate_failed">Could not get a location fix. Try again outdoors.</string>
+    <string name="home_enable_location">Turn on location to see where you are</string>
     <string name="plan_select_title">Pick start / end</string>
     <string name="plan_swap">Swap start &amp; end</string>
     <string name="plan_next">Next</string>

@@ -779,6 +779,9 @@ private fun MapVerifyScreen(
     var mapType by remember { mutableStateOf(AMap.MAP_TYPE_NORMAL) } // P-02 图层：普通/卫星/夜间/导航
     var showLayerMenu by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
+    // 需求 1：启动即定位——蓝点常显 + 最新位置缓存（开始记录弹窗直接复用，无需等待）
+    var lastFix by remember { mutableStateOf<com.gohiking.core.location.LocationFix?>(null) }
+    var centeredOnce by remember { mutableStateOf(false) } // 首个定位自动居中一次
     var myLocOn by remember { mutableStateOf(false) } // 蓝点图层开关（定位授权后常显）
     var lastPoiAtMs by remember { mutableLongStateOf(0L) }
     var lastMapClickAtMs by remember { mutableLongStateOf(0L) }
@@ -863,20 +866,60 @@ private fun MapVerifyScreen(
         }
     }
     // 蓝点图层随页面存亡（已授权才开；记录页覆盖首页时自动随 dispose 关闭，定位让给会话）
+    // 需求 1：启动即自动定位——蓝点常显 + 持续缓存最新位置 + 首个定位自动居中一次（随时知道人在哪）
+    var fixCacheJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun startFixCache() {
+        if (fixCacheJob?.isActive == true) return
+        fixCacheJob = scope.launch {
+            runCatching { locationProvider.start(1000) }
+            locationProvider.fixes.collect { fix ->
+                lastFix = fix
+                if (!centeredOnce) {
+                    centeredOnce = true
+                    mapView.map.moveCamera(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(fix.lat, fix.lng), 15f),
+                    )
+                }
+            }
+        }
+    }
+    fun stopFixCache() {
+        fixCacheJob?.cancel()
+        fixCacheJob = null
+        runCatching { locationProvider.stop() }
+    }
     DisposableEffect(Unit) {
         if (locationGranted()) {
             runCatching { mapView.map.isMyLocationEnabled = true }
                 .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
             myLocOn = true
+            startFixCache()
         }
         onDispose {
             runCatching { mapView.map.isMyLocationEnabled = false }
             myLocOn = false
+            stopFixCache()
         }
     }
 
     // 定位权限（F-REC-53 首层：FINE+COARSE；BACKGROUND 在开始记录引导，M1 下一批）
-    // 需求 2：开始记录弹窗的待启动参数（权限通过后回填启动）
+    // 需求 1：纯定位权限请求（授权即开蓝点 + 自动居中，不启动记录）
+    val locationOnlyPerms = remember {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+    val locationOnlyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            runCatching { mapView.map.isMyLocationEnabled = true }
+                .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
+            myLocOn = true
+            startFixCache()
+        }
+    }
+
     var pendingPlanId by rememberSaveable { mutableStateOf<String?>(null) } // null = 随意记录
     var pendingStartName by rememberSaveable { mutableStateOf("") }
 
@@ -1036,6 +1079,26 @@ private fun MapVerifyScreen(
             }
         }
 
+        // ---- 需求 1：未授权时的定位引导 chip（点击请求纯定位权限，不启动记录）----
+        if (!locationGranted()) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { locationOnlyLauncher.launch(locationOnlyPerms) },
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.home_enable_location),
+                    fontSize = 12.sp,
+                    color = GhColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
         // ---- P-02 左下：提示 chip（有事件时显示最近事件）----
         Box(
             modifier = Modifier
@@ -1092,32 +1155,45 @@ private fun MapVerifyScreen(
         var nameInput by rememberSaveable { mutableStateOf("") }
         var planDistances by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
         var locatingPlan by remember { mutableStateOf(false) }
+        // 自动选中只执行一次（用户手动改选后不被覆盖）；打开弹窗时重置
+        var autoSelected by remember { mutableStateOf(false) }
+        LaunchedEffect(showStartDialog) {
+            if (showStartDialog) autoSelected = false
+        }
 
-        // 打开弹窗：已授权则取一次定位，为每个计划算「outbound 首点距您距离」，最近者默认选中
-        LaunchedEffect(showStartDialog, savedPlans.size) {
-            if (!showStartDialog || !locationGranted() || locatingPlan) return@LaunchedEffect
-            locatingPlan = true
-            val fix = try {
-                if (!myLocOn) locationProvider.start(1000)
-                withTimeoutOrNull(6_000) { locationProvider.fixes.first() }
-            } catch (c: kotlinx.coroutines.CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                null
+        // 需求 2：已缓存位置（启动即定位的蓝点流）→ 打开弹窗立即算距离并自动选中最近计划；
+        // 无缓存才异步取一次定位兜底
+        LaunchedEffect(showStartDialog, savedPlans.size, lastFix) {
+            if (!showStartDialog || savedPlans.isEmpty() || !locationGranted()) return@LaunchedEffect
+            var fix = lastFix
+            if (fix == null) {
+                if (locatingPlan) return@LaunchedEffect
+                locatingPlan = true
+                fix = try {
+                    if (!myLocOn) locationProvider.start(1000)
+                    withTimeoutOrNull(6_000) { locationProvider.fixes.first() }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    null
+                }
+                if (!myLocOn) runCatching { locationProvider.stop() } // 蓝点没开时回收临时定位
+                locatingPlan = false
             }
-            if (fix != null && savedPlans.isNotEmpty()) {
+            if (fix != null) {
                 val dists = savedPlans.associate { plan ->
                     plan.route.id to nearestDistanceMeters(fix, plan)
                 }
                 planDistances = dists
-                defaultPlanId = dists.minByOrNull { it.value }?.key
-                selectedPlanId = defaultPlanId
-                defaultPlanId?.let { pid ->
-                    savedPlans.firstOrNull { it.route.id == pid }?.let { nameInput = it.route.name }
+                if (!autoSelected) {
+                    autoSelected = true
+                    defaultPlanId = dists.minByOrNull { it.value }?.key
+                    selectedPlanId = defaultPlanId
+                    defaultPlanId?.let { pid ->
+                        savedPlans.firstOrNull { it.route.id == pid }?.let { nameInput = it.route.name }
+                    }
                 }
             }
-            if (!myLocOn) runCatching { locationProvider.stop() } // 蓝点没开时回收临时定位
-            locatingPlan = false
         }
 
         AlertDialog(

@@ -201,6 +201,7 @@
     <string name="plan_cand_gentle">缓坡</string>
     <string name="plan_cand_alt">备选</string>
     <string name="home_locate_failed">暂时拿不到定位，请在开阔处重试。</string>
+    <string name="home_enable_location">开启定位，随时看到自己的位置</string>
     <string name="plan_select_title">选择起终点</string>
     <string name="plan_swap">互换起终点</string>
     <string name="plan_next">下一步</string>
