@@ -745,7 +745,6 @@ private fun Root(
                     importDocs.launch(arrayOf("application/json", "application/zip", "application/octet-stream"))
                 },
             ),
-            onOpenAbout = { showAbout = true },
             modifier = modifier,
         )
     } else {
@@ -774,6 +773,7 @@ private fun Root(
                     settingsRepository = settingsRepository,
                     tripRepository = tripRepository,
                     onOpenSettings = { showSettingsPage = true },
+                    onOpenAbout = { showAbout = true }, // P-15 从「我的」页进入
                     extraBottomPadding = TAB_BAR_HEIGHT,
                     modifier = Modifier.fillMaxSize(),
                 )

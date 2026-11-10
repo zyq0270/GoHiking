@@ -365,7 +365,7 @@
     <string name="set_group_unit">Units</string>
     <string name="set_group_map">Map</string>
     <string name="set_group_data">Data</string>
-    <string name="set_group_about">About</string>
+    <string name="set_group_other">Other</string>
     <string name="set_language">Language</string>
     <string name="set_lang_system">System default</string>
     <string name="set_lang_zh">中文</string>
@@ -516,6 +516,7 @@
     <string name="prof_nickname_hint">Tap to rename — stored on this device only</string>
     <string name="prof_nickname_label">Nickname</string>
     <string name="prof_edit_nickname">Edit nickname</string>
+    <string name="prof_nickname_counter">%1$d / %2$d characters</string>
     <string name="prof_stat_trips">Finished</string>
     <string name="prof_stat_distance">Total distance</string>
     <string name="prof_stat_ascent">Total ascent</string>

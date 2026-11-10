@@ -531,6 +531,15 @@ textarea.inp { resize: none; min-height: 76px; line-height: 1.5; }
 .dlg .b button + button { border-left: 1px solid var(--line-2); }
 .dlg .b button.pri { color: var(--primary); }
 .dlg .b button.dgr { color: var(--danger); }
+/* 昵称编辑（P-21）：输入框 + 字数计数 */
+.dlg .m .niwrap { text-align: left; }
+.dlg .m .nickin {
+  width: 100%; box-sizing: border-box; font-family: inherit; font-size: 14px;
+  color: var(--text); background: var(--bg-2, var(--surface));
+  border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; outline: none;
+}
+.dlg .m .nickin:focus { border-color: var(--primary); }
+.dlg .m .cnt { margin-top: 6px; font-size: 11px; color: var(--text-2); text-align: right; }
 
 /* ---------- 侧边说明栏 ---------- */
 .side {

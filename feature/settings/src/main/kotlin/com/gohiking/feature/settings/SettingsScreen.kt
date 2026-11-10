@@ -62,7 +62,6 @@ fun SettingsScreen(
     settingsRepository: com.gohiking.core.datastore.SettingsRepository,
     hasBarometer: Boolean,
     onLanguageChanged: (String) -> Unit,
-    onOpenAbout: (() -> Unit)? = null, // P-15 关于页入口（原型 g_about）
     ioActions: IoActions? = null,
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
@@ -157,37 +156,16 @@ fun SettingsScreen(
                 }
             }
 
-            // 关于（P-15 入口，原型 g_about）+ 恢复默认
+            // 「关于」入口已迁到「我的」页（P-21，2026-11-11 真机反馈）——本组只留「恢复默认」。
             item(key = "about_reset") {
                 Text(
-                    text = stringResource(CoreR.string.set_group_about),
+                    text = stringResource(CoreR.string.set_group_other),
                     fontSize = 13.sp,
                     color = GhColors.TextSecondary,
                     modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
                 )
                 Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface) {
                     Column {
-                        if (onOpenAbout != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = onOpenAbout)
-                                    .padding(horizontal = 13.dp, vertical = 12.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(CoreR.string.about_title),
-                                    fontSize = 15.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    Icons.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = GhColors.TextTertiary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier

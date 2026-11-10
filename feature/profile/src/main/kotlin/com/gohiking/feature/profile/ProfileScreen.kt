@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.gohiking.core.datastore.MAX_NICKNAME_LENGTH
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 
@@ -65,6 +66,7 @@ fun ProfileScreen(
     settingsRepository: com.gohiking.core.datastore.SettingsRepository,
     tripRepository: com.gohiking.core.data.repository.TripRepository,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
 ) {
@@ -188,7 +190,7 @@ fun ProfileScreen(
             )
         }
 
-        // ---- 设置入口（P-14）----
+        // ---- 入口区（P-14 设置 / P-15 关于）----
         Spacer(Modifier.height(20.dp))
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -203,6 +205,33 @@ fun ProfileScreen(
             ) {
                 Text(
                     text = stringResource(CoreR.string.set_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = GhColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = GhColors.TextTertiary,
+                )
+            }
+        }
+        // 「关于」入口从设置页迁到这里（2026-11-11 真机反馈）：
+        // 「我的」页是个人信息页的落点，「关于」属于「关于我」，不该藏在设置页里。
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = GhColors.Surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenAbout() },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.about_title),
                     style = MaterialTheme.typography.titleMedium,
                     color = GhColors.TextPrimary,
                     modifier = Modifier.weight(1f),
@@ -275,16 +304,27 @@ private fun NicknameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf(current) }
+    var text by remember { mutableStateOf(current.take(MAX_NICKNAME_LENGTH)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreR.string.prof_edit_nickname)) },
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                // ⚠ 输入时就限长（F-PROF-01）：仓储落库前也会截断，但那是**静默截断** ——
+                // 用户以为存了 30 字、结果只剩 24 字。输入层就挡住，并显示字数。
+                onValueChange = { text = it.take(MAX_NICKNAME_LENGTH) },
                 singleLine = true,
                 label = { Text(stringResource(CoreR.string.prof_nickname_label)) },
+                supportingText = {
+                    Text(
+                        stringResource(
+                            CoreR.string.prof_nickname_counter,
+                            text.length,
+                            MAX_NICKNAME_LENGTH,
+                        ),
+                    )
+                },
             )
         },
         confirmButton = {

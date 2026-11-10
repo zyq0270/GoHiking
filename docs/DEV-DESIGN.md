@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.14 |
+| 文档版本 | v1.15 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-11 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.20**（新增个人信息 `F-PROF-01` ~ `F-PROF-05`；订正 `F-MAP-09` / `F-MEDIA-08` / `F-MEDIA-11` / `F-MEDIA-14` / `F-MEDIA-15` / `F-MEDIA-16` / `F-MEDIA-17` / `F-PLAN-01`） |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.21**（新增 `F-MEDIA-26`；订正 `F-PROF-04`；§8.1 P-14 / P-21 入口变化；§6.4.6 / §6.10.2 验收标准补强） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
@@ -338,8 +338,8 @@ sealed class GhError(val cause: Throwable? = null) {
 | 项 | 说明 |
 | --- | --- |
 | 模块 | `:feature:profile`（路径 `feature/profile`） |
-| 依赖方向 | **只依赖 `core:*`，不依赖任何 `feature:*`** —— 设置页 P-14 住在 `:feature:settings`，本模块**不能**依赖它；「进设置页」由 app 壳层（`:app`）用导航参数接上 |
-| 职责 | 个人信息页（P-21）：本机用户信息区（默认头像 + 可编辑昵称）、累计统计（已完成次数 / 总里程 / 总爬升 / 总时长）、「设置」入口回调 |
+| 依赖方向 | **只依赖 `core:*`，不依赖任何 `feature:*`** —— 设置页 P-14 住在 `:feature:settings`，本模块**不能**依赖它；「进设置页 / 进关于页」由 app 壳层（`:app`）用 `onOpenSettings` / `onOpenAbout` 两个回调接上 |
+| 职责 | 个人信息页（P-21）：本机用户信息区（默认头像 + 可编辑昵称）、累计统计（已完成次数 / 总里程 / 总爬升 / 总时长）、「设置」入口回调（P-14）、**「关于」入口回调（P-15，v1.15 由设置页迁入）** |
 
 **依赖清单**（`feature/profile/build.gradle.kts`）
 
@@ -354,6 +354,8 @@ sealed class GhError(val cause: Throwable? = null) {
 | `:core:common` | `Formatters`（距离 / 爬升 / 时长格式化）+ `DisplayUnitProvider`（单位变更时重算） |
 
 **统计口径**：`TripRepository.observeSummary()` → `TripDao.observeSummary()`（`WHERE status = 'FINISHED'`）—— 与 P-10 记录列表页**同一个查询**，因此两处数字**永远一致**（不另写一套汇总查询）。
+
+**状态契约（v1.15，D-45）**：`ProfileUiState` 是**三个源的 `combine` 产物** —— 昵称（`settings.map { it.profileNickname }`）+ 汇总（`observeSummary()`）+ 单位（`DisplayUnitProvider.unitsFlow`）。**任一源变化都重新产出整个 state**。⚠ **不要**改成「内部 `MutableStateFlow` + 某个别的触发器顺带 `recompute()`」的写法：那样会出现「内部值更新了、界面没刷新」的中间态（2026-11-11 真机：保存昵称毫无反应、重进页面仍是「未设置」，见 §9.3 D-45）。昵称规范化统一走 `:core:datastore` 的纯函数 `normalizeNickname(raw)`（去首尾空白 + `take(MAX_NICKNAME_LENGTH)`），输入框侧同限长。
 
 ### 2.2 各 core 模块公开接口一览
 
@@ -1206,6 +1208,7 @@ object MediaClusterer {
 | 单点（簇内 1 个） | **同样显示带数量（1）的气泡**，不画照片缩略图 | `F-MEDIA-14`（v1.20 改口径） |
 | 视频点 | **缩略图条**里带播放角标（地图气泡不区分图片 / 视频） | `F-MEDIA-15`（v1.20 改口径） |
 | 重建时机 | zoom 变化结束时（**防抖 150ms**） | 避免手势中频繁重算 |
+| **重建后保持选中** | **按「同一张照片（uri）现在落在哪个簇里」重新映射选中**，照片不在了才取消 | `F-MEDIA-26`（v1.21）；见 §9.3 D-42 |
 | **簇数上限** | **300**（= 地图上 Marker 数上限） | `F-MEDIA-16`；见下 |
 | **Marker 图标** | **只有带数量的圆形气泡**；**渲染阶段不解码任何照片位图** | `F-MEDIA-17`；见下 |
 | 气泡位图缓存 | 按「数量」缓存，LRU 64 条 | 缩放重建时同一数量复用同一张位图 |
@@ -1667,7 +1670,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-18 导入结果** | `ImportResultViewModel` | `success: Int`、`skipped: Int`、`failed: Int`、`failures: List<FailureRowUi>`（文件 + 条目 + 原因） | `RetryFailed`、`Close` | `Back` |
 | **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / ascentText / avgPaceText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
 | **P-20 盲步揭晓面板** | —（`BlindRevealSheet` 是 Composable，回调由 P-19 的 ViewModel 驱动） | 见 §5.2.1 | `onAgain()`、`onFinish()`、`saveAsPlannedRoute()` | **无** |
-| **P-21 个人信息** | `ProfileViewModel` | `nickname: String`（本机昵称，空串 = 未设置）、`tripCount: Int`、`totalDistanceText: String`、`totalAscentText: String`、`totalDurationText: String` | `setNickname(value: String)` | **无**（进设置页 P-14 由 `:app` 壳层用 `onOpenSettings` 回调接上 —— `:feature:*` 之间不得互相依赖） |
+| **P-21 个人信息** | `ProfileViewModel` | `nickname: String`（本机昵称，空串 = 未设置）、`tripCount: Int`、`totalDistanceText: String`、`totalAscentText: String`、`totalDurationText: String` | `setNickname(value: String)` | **无**（进设置页 P-14 / 关于页 P-15 由 `:app` 壳层用 `onOpenSettings` / `onOpenAbout` 回调接上 —— `:feature:*` 之间不得互相依赖） |
 
 **P-21 个人信息页（`feature:profile`）**：契约细则见 §2.1.2。
 
@@ -2655,6 +2658,11 @@ build/
 | D-40 | **照片地图的三条「有界」纪律**（PRD v1.20 `F-MEDIA-16/17`）：① **地图上一律是带数量的圆形气泡**，单点簇也画「1」气泡，**渲染阶段一张照片都不解码**（此前每个单点簇解码一张 96×96 缩略图当图标）；② **Marker 数上限 300**，超限时 `MediaClusterer.clusterCapped()` **自动放大聚合粒度**（单元格边长 ×1.6 重算，最多 10 步）直到落回上限内 —— **照片一张不丢**，只是邻近的合并成带数量的气泡；③ **扫描侧内存有界**：`ExifInterface(FileDescriptor)` 只读文件头（`InputStream` 构造会把整张照片读进堆）、`upsertIndex` 每 200 条落一次（中途被杀时已扫过的部分保留，下次只补未完成的）、删除同步改为按类型一次 `IN` 批量删 | 2026-11-10 真机：手机里 7000 多张照片，**进照片地图页即崩溃，再次进入仍然崩溃**。三条路径都会打爆内存：① 7000 个单点簇 = 7000 张 96×96 位图（约 258MB）+ 7000 个 Marker；② `ExifInterface(InputStream)` 只能顺序读整张，7000 张就是几十 GB 的堆分配；③ 扫描是「全部读完才一次性落库」，崩在中间时**一条都没存下来**，下次进来又从第一张重来 —— 这解释了「再次进入仍然崩溃」。用户裁定呈现策略为「**全数字气泡**」，与原型一致（原型 p12 本来就是数字气泡，是 App 此前给单点簇画了缩略图） | 实现补充（2026-11-11，照片地图崩溃修复时） |
 | D-41 | **「我的」Tab 的落地页由设置页改为个人信息页 P-21**（PRD v1.20 §6.10 `F-PROF-01~05`）：新增独立模块 `:feature:profile`（只依赖 `core:*`），个人信息页 = 本机用户信息区（默认头像 + 可编辑昵称，存 DataStore `profile_nickname`，限长 24 字符）+ 累计统计（复用 `TripDao.observeSummary()`，**与 P-10 记录列表页同一个查询**，口径永远一致）+ 底部「设置」按钮；设置页 P-14 降为**子页**（`showSettingsPage` 状态，底部 Tab 栏不常驻，返回键回 P-21） | 2026-11-10 真机反馈：「我的」打开的其实是设置页，「我的」应该是**个人信息页**，设置页由它里面的按钮进入。原型 `tabbar()` 此前把「我的」直接指向 `p14` 设置页 —— 是原型与实现一起跑偏，不是实现跑偏。**为什么不把 P-21 放进 `:feature:settings`**：`:feature:*` 之间不得互相依赖是硬规则（CI 用 `import` 静态检查强制），个人信息页与设置页是两个页面族，各自成模块更干净；「进设置页」由 `:app` 壳层用回调接上 | 实现补充（2026-11-11，个人信息页落地时） |
 
+| D-42 | **缩略图条在「重建聚类」后必须保住选中**（PRD v1.21 `F-MEDIA-26`）：`PhotoMapScreen.rebuildCluster()` 重建簇列表时，**不再无条件 `selected = null`**，而是**按「同一张照片（uri）现在落在哪个簇里」把选中重新映射回去**；照片确实不在了才真的取消选中 | 2026-11-11 真机反馈：「从缩略图打开大图 → 关掉大图 → **下方的缩略图条也一起没了**」。排查结论：这**不是** Material3 `Dialog` 的焦点问题，而是 `rebuildCluster()` 里 `selected = null` 造成的**状态自毁链**：点缩略图 → 先调 `onLocate` 把地图移到那张照片 → 触发相机变化 → 150ms 防抖后重建聚类 → `selected` 被清空 → `ModalBottomSheet`（`selected?.let{}`）被移除 → 缩略图条消失。**根因是「重建就丢弃选中」这个动作本身**；改成按 uri 重映射后，缩略图条会跟着新的簇继续存在，用户可继续点开其他图。聚类网格是**地理坐标绝对分桶**（`MediaClusterer.cluster()` 的 key = `floor(lat/cell) to floor(lng/cell)`），只随 zoom 变化、不随地图中心移动而变，因此按 uri 重映射是稳定的 |
+| D-43 | **大图查看器里「左右翻页」与「缩放后平移」分层**（PRD v1.21 `F-MEDIA-32`）：`Modifier.transformable(state, canPan = { scale > 1f })` —— **未放大时不消费平移**，横向拖动留给外层 `HorizontalPager` 翻页；**放大到 `scale > 1f` 后才允许拖动图片本身**。`canPan` 属 `ExperimentalFoundationApi`，需在 `MediaViewerDialog` 上 `@OptIn(ExperimentalFoundationApi::class)` | 2026-11-11 真机反馈：「打开大图后**左右手势滑动切换**其他图片没反应」。根因：`transformable` **默认连平移一起消费**，手指横向拖动被它吃掉，`HorizontalPager` 收不到拖动事件 —— 外层 `Box` 的 `detectTapGestures` 是祖先节点（Main pass 叶→根），不构成阻塞。PRD `F-MEDIA-32`「左右滑动切换上一张 / 下一张」**自 v1.0 起就存在**，是实现没做到，不是需求缺口 |
+| D-44 | **「关于」入口从设置页 P-14 迁到「我的」页 P-21**（PRD v1.21 `F-PROF-04`）：`SettingsScreen` 去掉 `onOpenAbout` 参数与「关于」行，末组标题由 `set_group_about` 改为 **`set_group_other`（「其他」/「Other」）**，只保留「恢复默认」；`ProfileScreen` 新增 `onOpenAbout` 参数并在「设置」行下方加「关于」行；`:app` 壳层 `MainActivity` 把 `onOpenAbout = { showAbout = true }` 从 `SettingsScreen` 改接到 `ProfileScreen` | 2026-11-11 真机反馈：「设置窗口中的**关于**按钮，应该**迁移到「我的」页面**中，放在**设置按钮下方**」。理由：「我的」是个人信息页的落点，「关于」属于「关于我」，不该藏在设置页里。⚠ 文案键 `set_group_about` → `set_group_other` 是**改名不是新增**，避免留下一个语义已废的键；同批新增 `prof_nickname_counter`（昵称字数计数），键总数 456 → **457**（en == zh-rCN 对齐） |
+| D-45 | **个人信息页的状态必须是「三源 combine 的产物」，不能靠「更新内部 flow + 某个别的触发器顺带刷新」**：`ProfileViewModel` 直接 `combine(settingsRepository.settings.map { it.profileNickname }, tripRepository.observeSummary(), DisplayUnitProvider.unitsFlow) { ... }` 产出整个 `ProfileUiState`；昵称规范化抽成纯函数 `normalizeNickname(raw)`（去首尾空白 + `take(MAX_NICKNAME_LENGTH)`），输入框侧同限长并显示字数 | 2026-11-11 真机反馈：「设置昵称后，**可以点击保存，但无法真正保存**，页面关闭后昵称还是未设置」。排查结论：**落库路径是对的**（`setProfileNickname` → DataStore 键 `profile_nickname` 写成功），断掉的是 **ViewModel 的 state 刷新** —— 此前把昵称 / 汇总各收进一个**内部** `MutableStateFlow`，两个收集器**只更新内部 flow、不刷新 `_state`**，而 `recompute()` 却只由 `unitsFlow` 触发。于是：① 保存昵称 → 写成功 → settings 流发射 → 内部 flow 更新 → **`_state` 不变** → 界面毫无反应；② 重进页面 → init 里的 `recompute()` 跑在设置流发射**之前** → 又回到「未设置」；③ 汇总数字同理，初始化时序一 race 就停在 0。**这是一类可复制的坑**（与历史列表页 N-07「单位切换不刷新」同源）：**内部 flow 更新了，但没触发 state 重建**。改成 combine 后，任一源变化都重新产出整个 state，不再依赖发射顺序。`normalizeNickname` 抽成纯函数是为了能被 JVM 单测覆盖（仓储本身需要 `Context`，测不了）——「限长 24 字符 + 去空白」是**静默截断**，写错了用户只会看到昵称莫名少几个字 |
+
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
 ### 9.4 里程碑完成定义（DoD）
@@ -2775,3 +2783,5 @@ build/
 | v1.12 | 2026-11-10 | — | **照片位置读取修复（D-38）+ 盲步结束按钮去掉长按提示行**，PRD 同步升至 **v1.18**（订正 `F-MEDIA-04/05/09`）。<br>**背景（2026-11-10 真机反馈）**：① 用户手机里每张照片都有 GPS，点首页右上角照片地图图标、扫描全部完成后却显示「未找到带位置信息的照片或视频」；② 盲步行走页「结束本次」按钮内的小字「长按 1.5 秒直接结束」让两个并排按钮**高度不一致**。<br>**改动**：① **§3.1** 数据库版本 **5 → 6**，迁移链加 **`MIGRATION_5_6`**（`media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`）；② **§3.1.1 ②** `media_index` 表结构补 `scanTrusted` 行，「扫描增量策略」补「跳过一行必须同时满足『文件没变』与『上次扫描的位置结论可信』」，并说明**旧行一律置 0** 是修复的关键（升级后第一次扫描全量重读一次）；③ **§3.2** `MediaDao` 片段同步 `indexKeys()` 投影（含 `scanTrusted`）；④ **§5.2.1 P-19** 结束按钮去掉「按钮内常驻一行小字」的约定；⑤ **§9.3** 新增 **D-38**（精确位置权限单独申请 + `MediaStore.setRequireOriginal` + 增量比对加 `scanTrusted` 三个修正）。<br>**实现侧**：`MediaScanner` 读 EXIF 改走 `MediaStore.setRequireOriginal(uri)`；跳过判定抽成纯函数 `canSkipExifRead()` 并配 JVM 单测 `MediaScannerSkipTest`；`PhotoMapScreen` 独立申请 `ACCESS_MEDIA_LOCATION` + 常驻说明卡 + 右上角「重新扫描」；`MigrationTest` 补 v5→v6 用例。**PRD v1.18** 订正 `F-MEDIA-04/05/09` 与 §7 权限表的降级描述（Android 11+ 未授权是**根本没有位置**，不存在「模糊位置 ~1km」这档降级）。 |
 | v1.13 | 2026-11-10 | — | **权限按「必须 / 建议 / 按需 / 删除」四档整改（D-39）**，PRD 同步升至 **v1.19**。<br>**背景**：全仓盘点 16 条声明后确认三处偏差——① 首启引导页在索取**媒体读取权限**，而 PRD §8.1 的 P-01 行早就写着「媒体权限不在此页申请」（**实现跑偏，不是需求写错**）；② 清单里留着 `ACCESS_BACKGROUND_LOCATION`（早已按 N-52 移除）、`WAKE_LOCK` 与 `VIBRATE`（代码里零调用）；③ 定位判定两套口径并存——`locationGranted()` 只看 FINE（正确），两个授权回调却把 COARSE 也算 granted（错误）。<br>**改动**：① **§4.4** 计步降级改为「**无 `ACTIVITY_RECOGNITION` 权限时直接落到 ③（加速度计自研算法）**」，选择逻辑抽成纯函数 `StepSourcePlan.decide()`（含 `StepLevel` 枚举）并配 6 条 JVM 单测；② **§6.1** 权限降级行由「无 `ACCESS_BACKGROUND_LOCATION` → 仅前台记录」改为「无**精确位置**权限（只授『大致位置』等同未授）→ 不开始记录，提示并引导到系统设置改为精确位置」；③ **§5.2** P-01 契约补「首启只列定位 / 通知 / 计步三项，媒体读取权限进照片地图页再申请」；④ **§9.3** 新增 **D-39**。<br>**实现侧**：`AndroidManifest.xml` 移除 `WAKE_LOCK` / `VIBRATE`；P-01 引导页删掉媒体行（原型 `prototype/app.js` 同步）；两个定位授权回调改为查真实授权状态，提示弹窗按「只授了大致」/「完全没授」给两种入口（前者跳系统设置，后者重弹系统授权框）；`RecordingSession` 的计步权限改为 `context.checkSelfPermission` 真实判定（此前写死 `true`），`StepSourceFactory` 注册监听被拒（`SecurityException`）时降级到 ③。**PRD v1.19** 整表重写 §10 权限清单（增「档」列、补 `ACCESS_WIFI_STATE` 与 `READ_MEDIA_VISUAL_USER_SELECTED`、删 3 行），并订正 `F-REC-53` / `F-MEDIA-04` / §4.5.1 / §4.5.3 / `F-REC-70`。 |
 | v1.14 | 2026-11-11 | — | **照片地图崩溃修复（D-40）+ 个人信息页（D-41）+ 首页去掉「计划线路」按钮**，PRD 同步升至 **v1.20**。<br>**背景（2026-11-10 真机反馈）**：① 手机里 7000 多张照片，**进照片地图页即崩溃，再次进入仍然崩溃**；② 首页左下角的「计划线路」按钮与底部 Tab 的「计划」入口重复；③ 「我的」Tab 打开的其实是设置页，「我的」应该是**个人信息页**，设置页由它里面的按钮进入。用户裁定照片地图的呈现策略为「**全数字气泡**」（与原型 p12 一致）。<br>**改动**：① **§2.1** 依赖图 `:feature:*` 8 → **9 个**，新增 **§2.1.2** `:feature:profile` 模块（只依赖 `core:*`；「进设置页」由 `:app` 壳层回调接上，`:feature:*` 之间不得互相依赖）；② **§3.1.1 ②** 「扫描增量策略」补「**扫描的内存与落库纪律**」表（`ExifInterface(FileDescriptor)` 只读文件头 / 每 200 条分批落库 / 删除同步批量）；③ **§3.2** `MediaDao` 片段加 `deleteIndexBatch(ids, mediaType)`（不再一条一条删）；④ **§4.6** 照片聚合参数表改口径（单点簇也画「1」气泡、视频角标在缩略图条里），补「**簇数上限 300 + 自动放大聚合粒度**」与「**地图渲染阶段不加载照片**」两段规格；⑤ **§5.2** 页面契约表加 **P-21 个人信息**（`ProfileViewModel` / `ProfileUiState` / `setNickname`）；⑥ **§9.3** 新增 **D-40**（照片地图三条「有界」纪律）与 **D-41**（「我的」落地页改为个人信息页、P-14 降为子页）。<br>**实现侧**：`MediaClusterer.clusterCapped()`（上限 + 自动放大粒度）；`MediaScanner` 改用 FD 读 EXIF + 分批落库 + 批量删除；`MarkerBitmapFactory` 删掉缩略图路径、只留带数量的气泡（按数量 LRU 缓存 64 条，退出页清空）；`PhotoMapScreen.renderMarkers()` 同步简化；新增 `feature/profile`（`ProfileScreen` / `ProfileViewModel`）+ `AppSettings.profileNickname`（DataStore 键 `profile_nickname`，限长 24）；`MainActivity` 的「me」分支改渲染 P-21，新增 `showSettingsPage` 子页状态与返回键分流；`MediaDao.deleteIndex`（单条）删除，统一走批量版本。<br>**Room 版本不变（仍 v6）** —— 本批只改扫描与渲染流程，`media_index` 表结构未动，**不需要迁移**。 |
+
+| v1.15 | 2026-11-11 | — | **照片地图两条交互修复（D-42 / D-43）+「关于」入口迁移（D-44）+ 个人信息页状态刷新（D-45）**，PRD 同步升至 **v1.21**（新增 `F-MEDIA-26`）。<br>**背景（2026-11-11 真机反馈）**：① 照片地图里从缩略图打开大图、关掉大图后，**下方的缩略图条也跟着没了**，用户没法继续看别的图；② 打开大图后**左右滑动切不动**照片；③ 设置窗口里的「关于」按钮应**迁移到「我的」页**，放在「设置」按钮下方；④ 设置昵称后**点保存没反应**，页面关闭后昵称仍未设置。<br>**改动**：① **§4.6** 照片聚合参数表加「**重建后保持选中**」一行（按 uri 重映射，`F-MEDIA-26`）；② **§2.1.2** `:feature:profile` 的依赖方向 / 职责两行补 **`onOpenAbout`（P-15）**，并加「**状态契约**」段（`ProfileUiState` 必须是三源 `combine` 的产物）；③ **§5.2** 页面契约表 P-21 行的 Effect 说明补 `onOpenAbout`；④ **§9.3** 新增 **D-42**（缩略图条保持：根因是 `rebuildCluster()` 里的 `selected = null` + `onLocate` 触发相机变化 → 防抖重建 → 选中被清空 → `ModalBottomSheet` 被移除）、**D-43**（大图「翻页 vs 缩放平移」分层：`transformable(canPan = { scale > 1f })`，未放大时横向拖动留给 `HorizontalPager`）、**D-44**（「关于」入口迁移 + `set_group_about` → `set_group_other`）、**D-45**（个人信息页状态刷新：根因是内部 flow 更新了但 `_state` 没重建）。<br>**实现侧**：`PhotoMapScreen.rebuildCluster()` 改为按 uri 重映射选中簇；`MediaViewerDialog` 的 `transformable` 加 `canPan` 并补 `@OptIn(ExperimentalFoundationApi::class)`；`SettingsScreen` 去掉 `onOpenAbout` 与「关于」行、末组改「其他」；`ProfileScreen` 新增 `onOpenAbout` 与「关于」行；`MainActivity` 改接回调；`ProfileViewModel` 改三源 `combine`；昵称规范化抽成纯函数 `normalizeNickname()` 并补 5 条 JVM 单测（`NicknameNormalizeTest`）；昵称输入框限长 24 + 字数计数；原型 `prototype/app.js` 同步「我的 → p21」与「关于 → p15」、补昵称编辑弹窗。<br>**需求口径**：`F-MEDIA-26` 为**新增**（PRD 303 → 304）；②「左右滑动切不动」与④「昵称存不上」经核查是**实现缺陷而非需求缺口**（`F-MEDIA-32` 自 v1.0 就有、`F-PROF-02` 与 §6.10.2 验收标准早已写明），本版只把验收口径写得更明确，**不新增需求**。 |

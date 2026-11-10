@@ -117,8 +117,9 @@ var STR = {
 
     p13_t:'查看', p13_map:'在地图上查看',
 
-    p14_t:'设置', p14_about:'关于', p14_ver:'版本',
-    g_general:'通用', g_alert:'提醒', g_rec:'记录', g_unit:'单位', g_map:'地图', g_data:'数据', g_about:'关于',
+    p14_t:'设置', p14_ver:'版本',
+    g_general:'通用', g_alert:'提醒', g_rec:'记录', g_unit:'单位', g_map:'地图', g_data:'数据',
+    g_other:'其他', s_reset:'恢复默认设置', s_reset_q:'将所有设置恢复为默认值？',
     s_lang:'语言', s_lang_v:['跟随系统','简体中文','English'],
     s_alert:'提醒总开关', s_voice:'语音播报', s_dalert:'距离提醒', s_dval:'距离阈值',
     s_aalert:'海拔提醒', s_aval:'海拔阈值', s_vibe:'打点震动反馈',
@@ -140,7 +141,8 @@ var STR = {
 
     p21_t:'我的', p21_nick_default:'未设置昵称', p21_nick_hint:'点击可修改昵称 · 仅保存在本机',
     p21_st_trips:'已完成', p21_st_dist:'总里程', p21_st_asc:'总爬升', p21_st_time:'总时长',
-    p21_settings:'设置',
+    p21_settings:'设置', p21_about:'关于',
+    p21_edit:'修改昵称', p21_nick_label:'昵称',
 
     p16_t:'导出', p16_prep:'正在准备…', p16_done:'导出完成', p16_open:'打开所在文件夹',
     p16_cancel_q:'确定取消导出吗？', p16_file:'文件名',
@@ -222,8 +224,9 @@ var STR = {
 
     p13_t:'View', p13_map:'Show on map',
 
-    p14_t:'Settings', p14_about:'About', p14_ver:'Version',
-    g_general:'General', g_alert:'Alerts', g_rec:'Recording', g_unit:'Units', g_map:'Map', g_data:'Data', g_about:'About',
+    p14_t:'Settings', p14_ver:'Version',
+    g_general:'General', g_alert:'Alerts', g_rec:'Recording', g_unit:'Units', g_map:'Map', g_data:'Data',
+    g_other:'Other', s_reset:'Restore default settings', s_reset_q:'Restore all settings to their default values?',
     s_lang:'Language', s_lang_v:['Follow system','简体中文','English'],
     s_alert:'Master alert switch', s_voice:'Voice announcement', s_dalert:'Distance alert', s_dval:'Distance interval',
     s_aalert:'Altitude alert', s_aval:'Altitude interval', s_vibe:'Haptic feedback',
@@ -245,7 +248,8 @@ var STR = {
 
     p21_t:'Me', p21_nick_default:'No nickname', p21_nick_hint:'Tap to rename — stored on this device only',
     p21_st_trips:'Finished', p21_st_dist:'Total distance', p21_st_asc:'Total ascent', p21_st_time:'Total time',
-    p21_settings:'Settings',
+    p21_settings:'Settings', p21_about:'About',
+    p21_edit:'Edit nickname', p21_nick_label:'Nickname',
 
     p16_t:'Export', p16_prep:'Preparing…', p16_done:'Export complete', p16_open:'Open folder',
     p16_cancel_q:'Cancel the export?', p16_file:'File name',
@@ -327,6 +331,8 @@ var CLUSTERS = [
 ];
 
 /* ---------------- 工具 ---------------- */
+/* 昵称长度上限（F-PROF-01，与 App 的 MAX_NICKNAME_LENGTH 保持一致） */
+var NICK_MAX = 24;
 function L() { return S.lang; }
 function t(k) { var d = STR[L()]; return (d && d[k] != null) ? d[k] : (STR.zh[k] != null ? STR.zh[k] : k); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -1034,8 +1040,12 @@ var SETCFG = [
     {k:'expsingle', type:'btn', label:'s_expsingle', go:'p16'},
     {k:'expzip', type:'btn', label:'s_expzip', go:'p16'},
     {k:'impbtn', type:'btn', label:'s_impbtn', go:'p17'} ]},
-  { g:'g_about', items:[ {k:'about', type:'btn', label:'p14_about', go:'p15'} ]}
+  /* 「关于」组已迁到「我的」页（P-21，v0.6.2）；末组改「其他」，只留「恢复默认」 */
+  { g:'g_other', items:[
+    {k:'reset', type:'act', label:'s_reset', act:'resetdefault'} ]}
 ];
+
+/* P-14 设置 */
 pages.p14 = function () {
   var html = '';
   SETCFG.forEach(function (grp) {
@@ -1067,6 +1077,8 @@ pages.p14 = function () {
           S.settings[it.k] + ' ' + t(it.unit) + '</span></div>';
       } else if (it.type === 'btn') {
         html += '<button class="btn gray sm" data-go="' + it.go + '">' + t(it.label) + '</button>';
+      } else if (it.type === 'act') {
+        html += '<div class="vl" data-act="' + it.act + '" style="cursor:pointer">' + t(it.label) + '</div>';
       }
       html += '</div>';
     });
@@ -1088,7 +1100,7 @@ pages.p21 = function () {
     a.d += x.dist; a.t += x.dur; a.a += x.asc; return a; }, {d:0,t:0,a:0});
   var nick = S.profile.nick || t('p21_nick_default');
   return '<div class="page">' + appbar(t('p21_t')) +
-    '<div class="card" style="margin:12px"><div class="rowline">' +
+    '<div class="card" style="margin:12px"><div class="rowline" data-act="editnick">' +
       '<div style="width:52px;height:52px;border-radius:50%;background:#E8F1FE;color:#1B4F9C;' +
         'display:flex;align-items:center;justify-content:center;flex:none">' + ic('user') + '</div>' +
       '<div class="lb" style="margin-left:12px"><div class="t">' + esc(nick) + '</div>' +
@@ -1107,6 +1119,10 @@ pages.p21 = function () {
     '</div></div>' +
     '<div class="card" style="margin:0 12px 14px"><div class="rowline" data-go="p14">' +
       '<div class="lb"><div class="t">' + t('p21_settings') + '</div></div>' +
+      '<div class="vl">' + ic('chevR','chev') + '</div>' +
+    '</div></div>' +
+    '<div class="card" style="margin:0 12px 14px"><div class="rowline" data-go="p15">' +
+      '<div class="lb"><div class="t">' + t('p21_about') + '</div></div>' +
       '<div class="vl">' + ic('chevR','chev') + '</div>' +
     '</div></div>' +
   '</div>';
@@ -1600,6 +1616,27 @@ function handle(act, el, ev) {
       stopTimer(); closeDlg(); go('p02'); break;
     case 'closedlg': closeDlg(); break;
 
+    /* 个人信息（P-21）：修改昵称 */
+    case 'editnick': {
+      var cur = (S.profile.nick || '').slice(0, NICK_MAX);
+      var body = '<div class="niwrap"><input class="nickin" data-act="nick" maxlength="' + NICK_MAX +
+        '" value="' + esc(cur) + '" placeholder="' + esc(t('p21_nick_label')) + '">' +
+        '<div class="cnt" id="nickcnt">' + cur.length + ' / ' + NICK_MAX + '</div></div>';
+      overlay.insertAdjacentHTML('beforeend', dialog(t('p21_edit'), body,
+        [{ label:t('cancel'), act:'closedlg' },
+         { label: t('save'), act:'savenick', cls:'pri' }]));
+      var ni = document.querySelector('.nickin');
+      if (ni) { ni.focus(); ni.setSelectionRange(ni.value.length, ni.value.length); }
+      break;
+    }
+    case 'savenick': {
+      var el = document.querySelector('.nickin');
+      S.profile.nick = ((el && el.value) || '').trim().slice(0, NICK_MAX);
+      closeDlg(); render();
+      toast(L() === 'en' ? 'Nickname saved' : '昵称已保存');
+      break;
+    }
+
     /* 记录详情 */
     case 'opentrip':
       S.cur = S.trips[parseInt(i, 10)]; S.tab11 = 'ov'; go('p11'); break;
@@ -1618,6 +1655,19 @@ function handle(act, el, ev) {
       S.settings.lang = v; S.lang = v; render();
       toast(v === 'en' ? 'Language switched to English' : '已切换为简体中文'); break;
     case 'policy': S.imp.policy = v; render(); break;
+    /* F-SET-03 恢复默认（末组「其他」，只留这一项） */
+    case 'resetdefault':
+      overlay.insertAdjacentHTML('beforeend', dialog(t('s_reset'), '<div>' + t('s_reset_q') + '</div>',
+        [{ label:t('cancel'), act:'closedlg' },
+         { label:t('s_reset'), act:'doreset', cls:'dgr' }]));
+      break;
+    case 'doreset':
+      S.settings = { lang:S.settings.lang, alert:true, voice:true, dalert:true, dval:100, aalert:true,
+                     aval:100, vibe:true, locmode:'high', autopause:false, screenon:true, bg:true,
+                     udist:'km', ualt:'m', pace:'pace', maptype:'std', lw:'mid', photocl:true,
+                     crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip' };
+      closeDlg(); render();
+      toast(L() === 'en' ? 'Settings restored' : '已恢复默认设置'); break;
 
     /* 导出 */
     case 'cancelxp':
@@ -1671,6 +1721,12 @@ document.addEventListener('input', function (ev) {
   if (act === 'q') { S.plan.q = el.value; render();
     var q = document.getElementById('q');
     if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
+  if (act === 'nick') {
+    // 限长（F-PROF-01）：输入层就挡住，避免「存进去被静默截断」
+    if (el.value.length > NICK_MAX) el.value = el.value.slice(0, NICK_MAX);
+    var c = document.getElementById('nickcnt');
+    if (c) c.textContent = el.value.length + ' / ' + NICK_MAX;
+  }
 });
 /* 直接跳页时重置导出状态 */
 var _go = go;

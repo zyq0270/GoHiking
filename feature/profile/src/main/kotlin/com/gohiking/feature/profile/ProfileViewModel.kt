@@ -5,12 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.gohiking.core.common.format.DisplayUnitProvider
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.data.repository.TripRepository
-import com.gohiking.core.database.entity.TripSummaryRow
 import com.gohiking.core.datastore.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -37,42 +37,40 @@ class ProfileViewModel(
     private val tripRepository: TripRepository,
 ) : ViewModel() {
 
-    private val nickname = MutableStateFlow("")
-    private val summary = MutableStateFlow<TripSummaryRow?>(null)
     private val _state = MutableStateFlow(ProfileUiState())
     val state: StateFlow<ProfileUiState> = _state.asStateFlow()
 
     init {
+        // ⚠ D-45（2026-11-11 真机反馈：**保存昵称后界面毫无反应，重进页面还是「未设置」**）：
+        // 此前本类把「昵称」「汇总」各收进一个**内部** MutableStateFlow，而两个收集器**只更新内部
+        // flow、不刷新 `_state`**；`recompute()` 却只由 `unitsFlow` 触发 —— 于是：
+        // ① 保存昵称 → DataStore **写成功** → settings 流发射 → 内部 flow 更新 → **_state 不变** → 界面毫无反应；
+        // ② 重进页面 → init 里的 `recompute()` 跑在设置流发射**之前** → 又回到「未设置」；
+        // ③ 汇总数字同理：初始化时序一 race 就停在 0（与历史列表页 N-07 同源的一类坑）。
+        //
+        // 现在直接把三个源 `combine` 起来：任一变化都**重新产出整个 state**，
+        // 不存在「内部值更新了但界面没刷新」的中间态，也不再依赖发射顺序。
         viewModelScope.launch {
-            settingsRepository.settings.collect { s -> nickname.value = s.profileNickname }
+            combine(
+                settingsRepository.settings.map { it.profileNickname },
+                tripRepository.observeSummary(),
+                DisplayUnitProvider.unitsFlow, // N-07：单位切换后统计文案必须重算
+            ) { nickname, summary, _ ->
+                ProfileUiState(
+                    nickname = nickname,
+                    tripCount = summary.c,
+                    totalDistanceText = Formatters.distanceText(summary.d),
+                    totalAscentText = Formatters.metersText(summary.a),
+                    totalDurationText = Formatters.durationText(summary.t),
+                )
+            }.collect { _state.value = it }
         }
-        viewModelScope.launch {
-            tripRepository.observeSummary().collect { summary.value = it }
-        }
-        // N-07 同一口径：单位设置变更后重新格式化（否则切了 km/mi 数字不变）
-        viewModelScope.launch {
-            DisplayUnitProvider.unitsFlow.collect { recompute() }
-        }
-        recompute()
     }
 
     /** 改昵称（F-PROF-01）：写入本机 DataStore，界面即时生效 */
     fun setNickname(value: String) {
         viewModelScope.launch {
             settingsRepository.setProfileNickname(value)
-        }
-    }
-
-    private fun recompute() {
-        val s = summary.value
-        _state.update {
-            it.copy(
-                nickname = nickname.value,
-                tripCount = s?.c ?: 0,
-                totalDistanceText = Formatters.distanceText(s?.d ?: 0.0),
-                totalAscentText = Formatters.metersText(s?.a ?: 0.0),
-                totalDurationText = Formatters.durationText(s?.t ?: 0L),
-            )
         }
     }
 }

@@ -20,7 +20,15 @@ import kotlinx.coroutines.runBlocking
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "gohiking_settings")
 
 /** 昵称最大长度（F-PROF-01：只存本机，限长避免撑破布局） */
-private const val MAX_NICKNAME_LENGTH = 24
+const val MAX_NICKNAME_LENGTH = 24
+
+/**
+ * 昵称规范化（F-PROF-01）：去首尾空白 + 限长 [MAX_NICKNAME_LENGTH]。
+ *
+ * 抽成纯函数是为了能被 JVM 单测覆盖（仓储本身需要 Context，测不了），
+ * UI 侧输入框也复用同一上限，避免「输入 30 字、存进去只剩 24 字」这种静默截断。
+ */
+fun normalizeNickname(raw: String): String = raw.trim().take(MAX_NICKNAME_LENGTH)
 
 /** 设置仓储（DEV §3.1.1 ②）。所有设置项 DataStore 持久化（F-SET-01），修改即时生效（F-SET-02）。 */
 interface SettingsRepository {
@@ -227,7 +235,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     // —— 个人信息（P-21 / F-PROF-01）——
 
     override suspend fun setProfileNickname(v: String) = edit {
-        it[stringPreferencesKey(SettingsKeys.PROFILE_NICKNAME)] = v.trim().take(MAX_NICKNAME_LENGTH)
+        it[stringPreferencesKey(SettingsKeys.PROFILE_NICKNAME)] = normalizeNickname(v)
     }
 
     /**

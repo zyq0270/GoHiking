@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -232,7 +233,18 @@ fun PhotoMapScreen(
         // 几千个单点簇 → 几千个 Marker + 几千张位图 → OOM。这里让聚类器在簇数超上限时
         // **自动放大聚合粒度**重算，照片一张不丢，只是邻近的合并成一个气泡。
         clusters = MediaClusterer.clusterCapped(photos, zoom, cellPx, MAX_MARKERS)
-        selected = null // 视角变化后旧簇失效；F-MEDIA-21 定位由缩略图条点击重新触发
+        // ⚠ **重建后仍然保持选中**（2026-11-11 真机反馈）：此前这里写的是 `selected = null`，
+        // 而「点缩略图」会先调 `onLocate` 把地图移到那张照片 → 触发相机变化 → 150ms 防抖后
+        // 重建聚类 → `selected` 被清空 → **底部缩略图条在大图关闭后就没了**，用户没法继续看别的图。
+        // 现在按「同一张照片还在哪个簇里」把选中重新映射回去；照片不在了才真的取消选中。
+        val prevUri = selected?.items?.firstOrNull()?.uri
+        selected = prevUri?.let { uri ->
+            var found: MediaClusterer.Cluster? = null
+            for (c in clusters) {
+                if (c.items.any { it.uri == uri }) { found = c; break }
+            }
+            found
+        }
         renderMarkers(mapView.map, clusters, density.density, appContext)
     }
 
@@ -637,6 +649,7 @@ private fun ClusterSheet(
 }
 
 /** F-MEDIA-30~34：全屏查看器（双指缩放/双击放大 + 左右翻页 + 顶部序号/拍摄时间） */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaViewerDialog(
     photos: List<MediaIndexEntity>,
@@ -683,7 +696,12 @@ private fun MediaViewerDialog(
                                 scaleX = scale
                                 scaleY = scale
                             }
-                            .transformable(transformState),
+                            // ⚠ **canPan = { scale > 1f }**（2026-11-11 真机反馈）：
+                            // `transformable` 默认**连平移一起吃掉**，手指横向拖动被它消费掉，
+                            // 上层的 `HorizontalPager` 收不到拖动事件 → **左右滑动切换照片没反应**
+                            // （PRD `F-MEDIA-32` 早就要求能左右翻页，是实现没做到）。
+                            // 未放大时不允许平移，横向拖动留给 pager；放大后才允许拖动图片本身。
+                            .transformable(transformState, canPan = { scale > 1f }),
                     )
                     if (m.mediaType == "VIDEO") {
                         Icon(
