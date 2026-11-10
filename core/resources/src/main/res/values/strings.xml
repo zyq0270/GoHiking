@@ -18,6 +18,8 @@
     <string name="common_action_delete">Delete</string>
     <string name="common_action_retry">Retry</string>
     <string name="common_action_close">Close</string>
+    <string name="common_action_settings">Open settings</string>
+    <string name="common_action_grant">Grant</string>
 
     <!-- 底部导航 common_tab_* -->
     <string name="common_tab_map">Map</string>
@@ -47,8 +49,6 @@
     <string name="guide_notif_desc">For the persistent recording notification you can see while the screen is off.</string>
     <string name="guide_sensor">Activity recognition (steps)</string>
     <string name="guide_sensor_desc">For step counting. If denied, falls back to an accelerometer algorithm.</string>
-    <string name="guide_media">Photos and videos</string>
-    <string name="guide_media_desc">To cluster photos on the map by where they were taken. Denying this disables Photo Map.</string>
     <string name="guide_tag_need_location">Needs location first</string>
     <string name="guide_allow">Allow</string>
     <string name="guide_allowed">Allowed</string>
@@ -58,6 +58,8 @@
     <string name="home_map_hint">Tap the map · Search a place · Tap a map label</string>
     <string name="home_locating">Locating…</string>
     <string name="rec_need_permission">Location permission is required to record a track.</string>
+    <string name="rec_need_permission_title">Location permission needed</string>
+    <string name="rec_need_fine_location">Only approximate location is granted, which is not precise enough to record a track. Change the location permission to Precise in system settings.</string>
     <string name="rec_status_recording">Recording</string>
     <string name="rec_status_paused">Paused</string>
     <string name="rec_alert_tag">Alerts</string>

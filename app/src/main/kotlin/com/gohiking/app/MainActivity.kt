@@ -2,10 +2,13 @@ package com.gohiking.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import java.util.Locale
 import androidx.activity.ComponentActivity
@@ -948,9 +951,30 @@ private fun MapVerifyScreen(
     var pendingBlindStart by remember { mutableStateOf(false) }
 
     // L-28：权限状态为局部变量（每次授权回调只触发一次重组）
+    //
+    // ⚠ **只有「精确位置」才算定位就绪**（PRD v1.19 F-REC-53）：
+    // Android 12+ 的定位弹窗是「精确 / 大致」二选一。只授「大致位置」时，
+    // 高德 Hight_Accuracy 模式取不到可用定位（错误码 12）→ 切 GMS 备源 →
+    // 国产 ROM 没有 GMS → 记录期间一条轨迹都出不来，界面却显示「正在记录」。
+    // 所以 `ACCESS_COARSE_LOCATION` 单独持有**不算**定位已授权。
     fun locationGranted(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
+
+    /** 只授了「大致位置」：不算就绪，但引导文案与「完全没授」不同 */
+    fun onlyCoarseGranted(): Boolean =
+        !locationGranted() &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** 跳到本应用的系统设置页（用户改「大致 → 精确」只能在那里改） */
+    fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { Timber.w(it, "打开应用设置失败") }
+    }
 
     var showPermissionHint by remember { mutableStateOf(false) }
 
@@ -1038,13 +1062,15 @@ private fun MapVerifyScreen(
         fixCacheJob = null
         runCatching { locationProvider.stop() }
     }
+    /** 开蓝点 + 开始缓存定位（定位权限就绪后统一走这一处） */
+    fun enableMyLocation() {
+        runCatching { mapView.map.isMyLocationEnabled = true }
+            .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
+        myLocOn = true
+        startFixCache()
+    }
     DisposableEffect(Unit) {
-        if (locationGranted()) {
-            runCatching { mapView.map.isMyLocationEnabled = true }
-                .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
-            myLocOn = true
-            startFixCache()
-        }
+        if (locationGranted()) enableMyLocation()
         onDispose {
             runCatching { mapView.map.isMyLocationEnabled = false }
             myLocOn = false
@@ -1052,22 +1078,17 @@ private fun MapVerifyScreen(
         }
     }
 
-    // 定位权限（F-REC-53 首层：FINE+COARSE；BACKGROUND 在开始记录引导，M1 下一批）
+    // 定位权限（F-REC-53：申请**精确位置**；只授「大致位置」等同未授）
     // 需求 1：纯定位权限请求（授权即开蓝点 + 自动居中，不启动记录）
     val locationOnlyPerms = remember {
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     }
     val locationOnlyLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
-            runCatching { mapView.map.isMyLocationEnabled = true }
-                .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
-            myLocOn = true
-            startFixCache()
-        }
+    ) { _ ->
+        // 只看真实授权状态，不看 grants 回调：回调里 COARSE 也算 granted，
+        // 「大致位置」会被误当成定位可用（F-REC-53）。
+        if (locationGranted()) enableMyLocation()
     }
 
     var pendingPlanId by rememberSaveable { mutableStateOf<String?>(null) } // null = 随意记录
@@ -1077,21 +1098,44 @@ private fun MapVerifyScreen(
         session.start(pendingStartName.trim(), plannedRouteId = pendingPlanId) // 空名 → stop() 日期时间命名（F-REC-08）
         pendingPlanId = null
         pendingStartName = ""
-        onRequestServiceStart() // H-05：延后到 ON_RESUME 之后
+        onRequestServiceStart() // H-05：延到 ON_RESUME 之后
+    }
+
+    /**
+     * 权限被拒后补授权成功时，要接着做完的那件事（开始记录）。
+     * 用户被拒 → 点「去授权」→ 授权成功，应该直接开始记录，而不是让用户再点一次
+     * 「开始记录」（交互可发现性：控件不能有「点了没反应」的路径）。
+     */
+    var pendingStartAfterPermission by remember { mutableStateOf(false) }
+
+    /** 开始记录 / 盲步入口要申请的一组权限：精确定位 + 通知 + 计步 */
+    val recordStartPerms = remember {
+        buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            // N-28：API 29+ 起 ACTIVITY_RECOGNITION 是运行时权限，未授权时计步降级到加速度算法
+            if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }.toTypedArray()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
-            if (pendingBlindStart) {
-                // 盲步入口：权限到位后直接打开盲步入口对话框
-                pendingBlindStart = false
-                onOpenBlindWalk()
-            } else {
-                doStart()
+    ) { _ ->
+        // 同上：判定只看精确定位是否真的拿到（F-REC-53）
+        if (locationGranted()) {
+            enableMyLocation()
+            when {
+                pendingBlindStart -> {
+                    // 盲步入口：权限到位后直接打开盲步入口对话框
+                    pendingBlindStart = false
+                    onOpenBlindWalk()
+                }
+                pendingStartAfterPermission -> {
+                    // 补授权成功：把被拒前那次「开始记录」接着做完
+                    pendingStartAfterPermission = false
+                    doStart()
+                }
             }
         } else {
             showPermissionHint = true
@@ -1104,14 +1148,9 @@ private fun MapVerifyScreen(
         if (locationGranted()) {
             doStart()
         } else {
-            val permissions = buildList {
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
-                add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-                // N-28：API 29+ 起 ACTIVITY_RECOGNITION 是运行时权限，未授权时计步源会被「选中」但收不到数据
-                if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.ACTIVITY_RECOGNITION)
-            }.toTypedArray()
-            permissionLauncher.launch(permissions)
+            // 被拒 → 补授权成功后要把这次「开始记录」接着做完
+            pendingStartAfterPermission = true
+            permissionLauncher.launch(recordStartPerms)
         }
     }
 
@@ -1207,6 +1246,10 @@ private fun MapVerifyScreen(
             }
             MapButton(icon = Icons.Filled.MyLocation, contentDescriptionRes = CoreR.string.common_locate) {
                 if (!locationGranted()) {
+                    // 用户此刻只是想定位，不是要开始记录 —— 清掉待办动作，
+                    // 免得补授权后擅自开始一次记录
+                    pendingStartAfterPermission = false
+                    pendingBlindStart = false
                     showPermissionHint = true
                 } else if (!locating) {
                     // P-02：定位按钮 = 居中到当前位置（蓝点常显；蓝点未开时临时起一次定位）
@@ -1303,14 +1346,8 @@ private fun MapVerifyScreen(
                     } else {
                         // 定位权限未授予：先申请，授权后自动打开入口对话框（不崩溃，§8.2）
                         pendingBlindStart = true
-                        permissionLauncher.launch(
-                            buildList {
-                                add(Manifest.permission.ACCESS_FINE_LOCATION)
-                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-                                if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.ACTIVITY_RECOGNITION)
-                            }.toTypedArray(),
-                        )
+                        pendingStartAfterPermission = false
+                        permissionLauncher.launch(recordStartPerms)
                     }
                 },
                 modifier = Modifier.weight(0.9f),
@@ -1459,13 +1496,48 @@ private fun MapVerifyScreen(
     }
 
     if (showPermissionHint) {
+        // 「只授了大致位置」与「完全没授」要给不同的入口：
+        // 前者只能去系统设置改成精确，后者可以再弹一次系统授权框（F-REC-53）
+        val coarseOnly = onlyCoarseGranted()
         AlertDialog(
             onDismissRequest = { showPermissionHint = false },
-            title = { Text(stringResource(CoreR.string.common_privacy_title)) },
-            text = { Text(stringResource(CoreR.string.rec_need_permission)) },
+            title = { Text(stringResource(CoreR.string.rec_need_permission_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (coarseOnly) CoreR.string.rec_need_fine_location
+                        else CoreR.string.rec_need_permission
+                    )
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { showPermissionHint = false }) {
-                    Text(stringResource(CoreR.string.common_action_confirm))
+                TextButton(
+                    onClick = {
+                        showPermissionHint = false
+                        if (coarseOnly) {
+                            openAppSettings()
+                        } else {
+                            // 补授权：重新申请这一组权限，授权成功后接着做完待办动作
+                            permissionLauncher.launch(recordStartPerms)
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(
+                            if (coarseOnly) CoreR.string.common_action_settings
+                            else CoreR.string.common_action_grant
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showPermissionHint = false
+                        openAppSettings()
+                    }
+                ) {
+                    Text(stringResource(CoreR.string.common_action_settings))
                 }
             },
         )
@@ -1551,16 +1623,12 @@ private fun PermissionGuideScreen(onDone: () -> Unit) {
     fun refresh() {
         fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
         granted = buildSet {
-            if (has(Manifest.permission.ACCESS_FINE_LOCATION) || has(Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                add("loc")
-            }
+            // 定位只看精确定位：「大致位置」不算就绪（F-REC-53）
+            if (has(Manifest.permission.ACCESS_FINE_LOCATION)) add("loc")
             if (Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS)) add("notif")
             if (Build.VERSION.SDK_INT < 29 || has(Manifest.permission.ACTIVITY_RECOGNITION)) add("sensor")
-            if (Build.VERSION.SDK_INT >= 33) {
-                if (has(Manifest.permission.READ_MEDIA_IMAGES)) add("media")
-            } else if (has(Manifest.permission.READ_EXTERNAL_STORAGE)) {
-                add("media")
-            }
+            // ⚠ 媒体读取权限**不在本页申请**（PRD §8.1 P-01、§10 按需档）：
+            // 媒体只服务照片地图一个功能，进那个页面时按需申请即可。
         }
     }
 
@@ -1595,16 +1663,8 @@ private fun PermissionGuideScreen(onDone: () -> Unit) {
                     if (Build.VERSION.SDK_INT >= 29) listOf(Manifest.permission.ACTIVITY_RECOGNITION) else emptyList(),
                 ),
             )
-            add(
-                GuideRow(
-                    "media", CoreR.string.guide_media, CoreR.string.guide_media_desc, false,
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        listOf(Manifest.permission.READ_MEDIA_IMAGES)
-                    } else {
-                        listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    },
-                ),
-            )
+            // ⚠ **没有媒体行**：媒体读取权限只服务照片地图，按 PRD §8.1 P-01 与 §10 按需档，
+            // 首次进入照片地图页时再申请，首启不索取。
         }
     }
 

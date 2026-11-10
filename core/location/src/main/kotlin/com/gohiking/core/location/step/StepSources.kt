@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import timber.log.Timber
 
 /**
  * 计步源（DEV §4.4，依据 PRD 4.5.3 四级降级）。
@@ -190,17 +191,71 @@ class AccelAlgorithmStepSource(
     }
 }
 
+/** 计步源级别（PRD §4.5.3 的 ①②③④） */
+enum class StepLevel { COUNTER, DETECTOR, ACCEL, UNAVAILABLE }
+
+/**
+ * 计步源选择的**纯判定**（与设备无关，便于单测）。
+ *
+ * 关键点：**没有 `ACTIVITY_RECOGNITION` 权限时 ①② 都不可用，直接落到 ③**
+ * （加速度计自研算法不需要任何运行时权限），而不是「完全不可用」。
+ */
+object StepSourcePlan {
+    fun decide(
+        hasPermission: Boolean,
+        hasCounter: Boolean,
+        hasDetector: Boolean,
+        hasAccel: Boolean,
+    ): StepLevel = when {
+        hasPermission && hasCounter -> StepLevel.COUNTER
+        hasPermission && hasDetector -> StepLevel.DETECTOR
+        hasAccel -> StepLevel.ACCEL
+        else -> StepLevel.UNAVAILABLE
+    }
+}
+
 /** 四级降级工厂（DEV §4.4） */
 object StepSourceFactory {
+    /**
+     * @param hasPermission `ACTIVITY_RECOGNITION` 的真实授权状态（API 29+ 需要；此前系统自动授予）。
+     *
+     * ⚠ **无权限时直接落到级③（加速度计自研算法）**，不是「完全不可用」——
+     * 加速度计不需要任何运行时权限，PRD §4.5.3 的降级链是这么定义的
+     * （v1.19 补：「①② 需 `ACTIVITY_RECOGNITION`，未授权时直接落到 ③」）。
+     */
     fun create(ctx: Context, hasPermission: Boolean): StepSource {
-        if (!hasPermission) return UnavailableStepSource
         val sm = ctx.getSystemService(SensorManager::class.java) ?: return UnavailableStepSource
-        return when {
-            // TYPE_* 常量在 Sensor 类上（DEV §9.3 D-16）
-            sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null -> SensorCounterStepSource(sm)
-            sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null -> SensorDetectorStepSource(sm)
-            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null -> AccelAlgorithmStepSource(sm)
-            else -> UnavailableStepSource
+        val level = StepSourcePlan.decide(
+            hasPermission = hasPermission,
+            hasCounter = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null,
+            hasDetector = sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null,
+            hasAccel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null,
+        )
+        // 级①②：注册监听在构造期完成，缺权限时系统会抛 SecurityException ——
+        // 捕获后降级到级③，不让记录流程崩在这里。
+        return when (level) {
+            StepLevel.COUNTER ->
+                createOrNull { SensorCounterStepSource(sm) } ?: accelOrUnavailable(sm)
+            StepLevel.DETECTOR ->
+                createOrNull { SensorDetectorStepSource(sm) } ?: accelOrUnavailable(sm)
+            StepLevel.ACCEL -> accelOrUnavailable(sm)
+            StepLevel.UNAVAILABLE -> UnavailableStepSource
         }
     }
+
+    private fun accelOrUnavailable(sm: SensorManager): StepSource =
+        if (sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null) {
+            AccelAlgorithmStepSource(sm)
+        } else {
+            UnavailableStepSource
+        }
+
+    /** 只捕获 SecurityException（权限/厂商 ROM 拒绝注册），不吞协程取消等其它异常 */
+    private fun createOrNull(factory: () -> StepSource): StepSource? =
+        try {
+            factory()
+        } catch (e: SecurityException) {
+            Timber.w(e, "计步传感器注册被拒，降级到加速度计算法")
+            null
+        }
 }

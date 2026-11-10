@@ -17,6 +17,8 @@
     <string name="common_action_delete">删除</string>
     <string name="common_action_retry">重试</string>
     <string name="common_action_close">关闭</string>
+    <string name="common_action_settings">去设置</string>
+    <string name="common_action_grant">去授权</string>
 
     <!-- 底部导航 common_tab_* -->
     <string name="common_tab_map">地图</string>
@@ -46,8 +48,6 @@
     <string name="guide_notif_desc">用于记录状态常驻通知栏，锁屏时也能看到进度。</string>
     <string name="guide_sensor">身体活动（计步）</string>
     <string name="guide_sensor_desc">用于统计步数。拒绝则降级为加速度计算法估算。</string>
-    <string name="guide_media">照片与视频</string>
-    <string name="guide_media_desc">用于按拍摄位置把照片聚合到地图上。拒绝则照片地图不可用。</string>
     <string name="guide_tag_need_location">需要先授予定位权限</string>
     <string name="guide_allow">允许</string>
     <string name="guide_allowed">已允许</string>
@@ -57,6 +57,8 @@
     <string name="home_map_hint">点击地图选点 · 搜索地名 · 点选地图标记</string>
     <string name="home_locating">正在定位…</string>
     <string name="rec_need_permission">需要定位权限才能记录轨迹。</string>
+    <string name="rec_need_permission_title">需要定位权限</string>
+    <string name="rec_need_fine_location">当前只授予了「大致位置」，精度不足以记录轨迹。请到系统设置中把位置权限改为「精确位置」。</string>
     <string name="rec_status_recording">正在记录</string>
     <string name="rec_status_paused">已暂停</string>
     <string name="rec_alert_tag">提醒</string>

@@ -66,7 +66,6 @@ var STR = {
     p01_loc:'精确位置（GPS）', p01_loc_d:'用于记录完整轨迹、海拔与距离。拒绝则核心功能不可用。',
     p01_notif:'通知', p01_notif_d:'用于记录状态常驻通知栏，锁屏时也能看到进度。',
     p01_sensor:'身体活动（计步）', p01_sensor_d:'用于统计步数。拒绝则降级为加速度计算法估算。',
-    p01_media:'照片与视频', p01_media_d:'用于按拍摄位置把照片聚合到地图上。拒绝则照片地图不可用。',
     p01_all:'全部允许', p01_skip:'稍后设置', p01_need:'需要先授予定位权限',
 
     p02_hint:'点击地图选点 · 搜索地名 · 点选地图标记',
@@ -168,7 +167,6 @@ var STR = {
     p01_loc:'Precise location (GPS)', p01_loc_d:'For recording the full track, altitude and distance. Denying this disables core features.',
     p01_notif:'Notifications', p01_notif_d:'For the persistent recording notification you can see while the screen is off.',
     p01_sensor:'Activity recognition (steps)', p01_sensor_d:'For step counting. If denied, falls back to an accelerometer algorithm.',
-    p01_media:'Photos and videos', p01_media_d:'To cluster photos on the map by where they were taken. Denying this disables Photo Map.',
     p01_all:'Allow all', p01_skip:'Set later', p01_need:'Location permission is required',
 
     p02_hint:'Tap the map · Search a place · Tap a map label',
@@ -454,8 +452,8 @@ pages.p01 = function () {
   var items = [
     ['loc', t('p01_loc'), t('p01_loc_d'), true],
     ['notif', t('p01_notif'), t('p01_notif_d'), false],
-    ['sensor', t('p01_sensor'), t('p01_sensor_d'), false],
-    ['media', t('p01_media'), t('p01_media_d'), false]
+    ['sensor', t('p01_sensor'), t('p01_sensor_d'), false]
+    // 媒体权限不在首启索取：只服务照片地图，进那个页面时按需申请（PRD §8.1 P-01）
   ];
   return '<div class="page">' +
     '<div class="pad" style="padding-top:34px;text-align:center">' +

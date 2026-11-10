@@ -1,8 +1,11 @@
 package com.gohiking.core.data.recording
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.os.Build
 import com.gohiking.core.common.coroutine.ApplicationScope
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.entity.MarkerEntity
@@ -223,9 +226,24 @@ class RecordingSession @Inject constructor(
 
     val droppedCount: Int get() = locationProvider.droppedCount
 
+    /**
+     * 计步权限的真实状态（PRD v1.19 §4.5.3 / F-REC-70）。
+     *
+     * API 29+ 起 `ACTIVITY_RECOGNITION` 是运行时权限，**必须查真实授权状态**：
+     * 此前这里写死 `hasPermission = true`，于是无权限时也会去注册计步传感器 ——
+     * 系统不给数据不说，部分 ROM 还会直接抛 SecurityException 把「开始记录」带崩。
+     * 无权限不是「没有步数」，而是降级到级③（加速度计自研算法，不需要该权限）。
+     */
+    private fun hasActivityRecognitionPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true // API 28 及以下：安装即授予
+        }
+
     /** —— 开始记录（F-REC-01/02）—— */
-    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {
-        if (_state.value !is SessionState.Idle && _state.value !is SessionState.Finished) return
+    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {        if (_state.value !is SessionState.Idle && _state.value !is SessionState.Finished) return
         // 气压计探测（DEV §4.4）：Sensor.TYPE_PRESSURE 定义在 Sensor 类上，
         // 通过 SensorManager.getDefaultSensor 判断气压计是否可用
         hasBarometer = context.getSystemService(SensorManager::class.java)
@@ -259,7 +277,7 @@ class RecordingSession @Inject constructor(
         statAccumulator = ThresholdAccumulator(if (hasBarometer) 3.0 else 10.0)
         altitudeFuser = altitudeFuserFactory.create(hasBarometer)
         currentSteps = -1
-        stepSource = StepSourceFactory.create(context, hasPermission = true).also { src ->
+        stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
             stepsCollectJob = scope.launch {
                 src.steps.collect { currentSteps = it }
@@ -571,7 +589,7 @@ class RecordingSession @Inject constructor(
             runCatching { Json.decodeFromString(BlindSpokenMarks.serializer(), raw) }.getOrNull()
         } ?: BlindSpokenMarks()
         currentSteps = -1
-        stepSource = StepSourceFactory.create(context, hasPermission = true).also { src ->
+        stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
             stepsCollectJob = scope.launch { src.steps.collect { currentSteps = it } }
         }

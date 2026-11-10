@@ -34,6 +34,10 @@
 - **盲步揭晓面板的爬升改取 `SessionState.Active.ascentM`**，与落库的 `trip.totalAscentM` 同源
 - **照片地图读不到照片经纬度**：新增独立的「精确位置」权限申请通道；EXIF 读取改走 `MediaStore.setRequireOriginal(uri)`；扫描缓存新增可信标记 `media_index.scanTrusted`（Room v5 → v6）；空态与权限态分开展示
 - **盲步行走页「结束本次」按钮去掉内嵌小字**「长按 1.5 秒直接结束」，两个并排按钮恢复等高
+- **计步权限判定改为查真实授权状态**，无 `ACTIVITY_RECOGNITION` 时降级为加速度计自研算法，注册监听被系统拒绝时同样降级
+- **只授「大致位置」不再被当作定位已授权**：不开始记录，提示并引导到系统设置改为「精确位置」
+- 定位授权回调改为查真实授权状态，不再按回调结果里「有大致位置就算数」判定
+- 定位权限被拒后补授权成功时，直接接着开始记录，不用再点一次「开始记录」
 
 ### Added
 - 照片地图页新增「需要照片位置权限」说明卡、右上角「↻ 重新扫描」按钮、空态「重新扫描」入口
@@ -43,17 +47,23 @@
 
 ### Changed
 - 媒体扫描的跳过判定新增第二个条件：文件未变更**且**上次扫描的位置结论可信
+- **首启引导页（P-01）不再索取媒体读取权限**，只列定位 / 通知 / 计步三项
+- 权限提示弹窗按「只授了大致位置」与「完全没授」给不同入口：「去设置」/「去授权」
 - 文案：删除 `blind_end_hint`；新增 `photo_map_empty_hint` / `photo_map_need_location` / `photo_map_need_location_hint` / `photo_map_grant_location` / `photo_map_rescan`；改写 `photo_map_empty`（中英双语）
+- 移除 `WAKE_LOCK` 与 `VIBRATE` 权限声明
+
+### Tests
+- `StepSourcePlan.decide()` 纯函数 + 6 条 JVM 单测（core:location）
 
 ### Docs
-- `docs/PRD.md` → **v1.18**：订正 `F-MEDIA-04` / `F-MEDIA-05` / `F-MEDIA-09` 与 §7 权限表
-- `docs/DEV-DESIGN.md` → **v1.12**：数据库版本 6、`MIGRATION_5_6`、`scanTrusted` 列、DAO 投影、新增 **D-38**
-- `docs/PROTOTYPE-ALIGNMENT.md`：P-12 行补权限前置态与重扫入口，D1 / D5 补说明
+- `docs/PRD.md` → **v1.19**：订正 `F-MEDIA-04` / `F-MEDIA-05` / `F-MEDIA-09`（照片位置）与 `F-REC-53` / `F-MEDIA-04` / §4.5.3 / `F-REC-70`（权限四档）；§10 权限清单整表重写
+- `docs/DEV-DESIGN.md` → **v1.13**：数据库版本 6、`MIGRATION_5_6`、`scanTrusted` 列、DAO 投影、§4.4 计步降级规格、§5.2 P-01 契约、新增 **D-38** 与 **D-39**
+- `docs/PROTOTYPE-ALIGNMENT.md`：P-12 行补权限前置态与重扫入口、D1 / D5 补说明；P-01 行补「只列 3 项权限」
 - `docs/archive/盲步功能设计.md`：§6.2 / §7.2 / §15.2 同步长按提示行的删除
 - `docs/archive/README.md`：未归档表的 PRD / DEV-DESIGN 版本号同步
-- `prototype/app.js`：P-19「结束本次」按钮去掉长按提示行
+- `prototype/app.js`：P-19「结束本次」按钮去掉长按提示行；P-01 去掉媒体权限行（zh/en 的 `p01_media` 一并删除）
 
-> ⚠ 待真机复测：授权「精确位置」后带 GPS 的照片能否上图、`setRequireOriginal` 是否正常返回原图、Room v5 → v6 升级路径。
+> ⚠ 待真机复测：授权「精确位置」后带 GPS 的照片能否上图、`setRequireOriginal` 是否正常返回原图、Room v5 → v6 升级路径；拒绝计步权限后开始记录是否正常（步数走加速度计估算）、只授「大致位置」时是否给出改精确位置的引导。
 
 ## [v0.6.1] - 2026-11-10
 

@@ -18,11 +18,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!--
+         ⚠ 已移除：WAKE_LOCK、VIBRATE（PRD v1.19 §10 权限清单「已从清单移除」）
+         - WAKE_LOCK：屏幕常亮走的是 FLAG_KEEP_SCREEN_ON，本来就不需要权限；
+         - VIBRATE：全仓无 Vibrator / HapticFeedback 调用，声明了也没有对应实现。
+    -->
 
-    <!-- 计步与反馈 -->
+    <!-- 计步（可选）：系统计步传感器；未授权时降级为加速度计自研算法（PRD §4.5.3） -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- 媒体读取（照片地图；按页申请，见 PRD 10）。
          READ_MEDIA_VISUAL_USER_SELECTED：Android 14+ 部分照片访问（系统「选择照片」模式），F-MEDIA 落地时按页申请 -->

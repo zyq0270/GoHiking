@@ -1073,18 +1073,19 @@ class ThresholdAccumulator(private val thresholdM: Double) {
 
 ### 4.4 计步四级降级（`core/location/step/`）
 
-依据 PRD 4.5.3。工厂实现：
+依据 PRD 4.5.3。**选择逻辑抽成纯函数**（`StepSourcePlan.decide`），便于 JVM 单测：
 
 ```kotlin
 interface StepSource { val steps: Flow<Int>; val wire: String }
 
-object StepSourceFactory {
-    fun create(ctx: Context, sensorManager: SensorManager, hasPermission: Boolean): StepSource = when {
-        !hasPermission -> UnavailableStepSource
-        sensorManager.getDefaultSensor(TYPE_STEP_COUNTER) != null -> SensorCounterStepSource(...)   // ①
-        sensorManager.getDefaultSensor(TYPE_STEP_DETECTOR) != null -> SensorDetectorStepSource(...) // ②
-        sensorManager.getDefaultSensor(TYPE_ACCELEROMETER) != null -> AccelAlgorithmStepSource(...) // ③
-        else -> UnavailableStepSource                                                               // ④
+enum class StepLevel { COUNTER, DETECTOR, ACCEL, UNAVAILABLE }
+
+object StepSourcePlan {
+    fun decide(hasPermission: Boolean, hasCounter: Boolean, hasDetector: Boolean, hasAccel: Boolean) = when {
+        hasPermission && hasCounter -> StepLevel.COUNTER      // ①
+        hasPermission && hasDetector -> StepLevel.DETECTOR   // ②
+        hasAccel -> StepLevel.ACCEL                            // ③
+        else -> StepLevel.UNAVAILABLE                           // ④
     }
 }
 ```
@@ -1095,6 +1096,12 @@ object StepSourceFactory {
 | ② `TYPE_STEP_DETECTOR` | 每事件 +1，累加 | `SENSOR_DETECTOR` |
 | ③ 加速度计自研 | 50Hz 采样 → 合加速度 → 低通去重力 → **带通 0.5–3 Hz** → 峰值检测 + 自适应阈值 + **最小步间隔 250ms**；**预热 25 步**内不计步（区间 20–30 中取定单一值，与 §4.11 参数表、测试断言对齐） | `ACCEL_ALGORITHM` |
 | ④ 不可用 | `steps = -1`，UI 显示「—」，允许手动补录 | `UNAVAILABLE` / `MANUAL` |
+
+**权限前提（PRD v1.19 §4.5.3 / F-REC-70）**：①② 需要 `ACTIVITY_RECOGNITION`（API 29+ 运行时权限）；
+**无权限时直接落到 ③**（加速度计自研算法不需要任何运行时权限），不是「完全不可用」。
+`RecordingSession` 必须传**真实授权状态**（`context.checkSelfPermission`），不得写死 `true`；
+①② 注册监听时若被系统拒绝（`SecurityException`），捕获后降级到 ③。
+
 
 **三级实现的滤波系数**（PRD 未给，本节定）：
 
@@ -1584,7 +1591,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 
 | 页面 | ViewModel | 核心 UiState | 主要 Event | Effect |
 | --- | --- | --- | --- | --- |
-| **P-01 权限引导** | `PermissionViewModel` | `perms: Map<GhPermission, PermState>`、`allGranted: Boolean`、`privacyAgreed: Boolean` | `Request(p)`、`RequestAll`、`AgreePrivacy` | `OpenAppSettings(p)`、`ToHome` |
+| **P-01 权限引导** | `PermissionViewModel` | `perms: Map<GhPermission, PermState>`、`allGranted: Boolean`、`privacyAgreed: Boolean` | `Request(p)`、`RequestAll`、`AgreePrivacy` | `OpenAppSettings(p)`、`ToHome`（**只列定位 / 通知 / 计步三项**；媒体读取权限属 PRD §10「按需」档，进照片地图页再申请） |
 | **P-02 首页地图** | `HomeViewModel` | `camera: CameraState`、`plannedRoutes: List<RouteChip>`、`hasActiveRecording: Boolean`、`layer: MapLayer`、`mapReady: Boolean` | `MoveCamera`、`Locate`、`ToggleLayer`、`PlanClicked`、`StartRecordClicked` | `OpenPlan`、`OpenRecordingSetup`、`Navigate(DeepLink)` |
 | **P-03 选点** | `PlanPickViewModel` | `pickTarget: START/END`、`start: PointUi?`、`end: PointUi?`、`query: String`、`suggestions: List<TipUi>`、`searching: Boolean`、`searchError: GhError?` | `MapTapped(p)`、`SearchChanged(q)`、`TipSelected(t)`、`PoiClicked(poi)`、`UseCurrentLocation`、`DragPoint(target, p)` | `Toast(msg)` |
 | **P-04 推荐列表** | `PlanSuggestViewModel` | `legs: List<RouteCandidateUi>`（距离/耗时/爬升/难度/是否估算）、`selectedIndex: Int`、`loading: Boolean`、`elevationUnavailable: Boolean` | `Select(i)`、`Confirm`、`Replan`、`ManualMode` | `OpenManual`、`OpenSave`、`Toast` |
@@ -1821,7 +1828,7 @@ class RecordingSession @Inject constructor(
 | 通知内容 | 「正在记录 · 距离 x.xx km」，**每 5 秒更新一次**（不是每秒，省电） |
 | 通知动作 | 暂停 / 继续 / 停止（`F-REC-52`），用 `PendingIntent.getService` + Action |
 | 停止条件 | 用户停止 + 保存/丢弃完成 → `stopSelf()` |
-| 权限降级 | 无 `ACCESS_BACKGROUND_LOCATION` → 仅前台记录，并提示（`F-REC-53`） |
+| 权限降级 | 无**精确位置**权限（只授「大致位置」等同未授）→ 不开始记录，提示并引导到系统设置改为精确位置（`F-REC-53`）；通知权限缺失 → 记录照跑，仅通知栏无卡片 |
 | 国产 ROM 引导 | 首次记录时检测厂商（`Build.MANUFACTURER`），给对应「电池优化白名单」引导文案（`F-REC-54`） |
 
 ### 6.2 定位（`core/location/`）
@@ -2584,6 +2591,8 @@ build/
 | D-37 | **平均配速公式收敛为唯一实现** `TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)`：记录落库（`RecordingSession.stop()`）、本地重算（`TripStatsCalculator.compute()`）、分段统计（`SplitsCalculator.pace()`）与盲步揭晓面板四处此前各写一份同式公式，现统一调用这一处 | 归档 `docs/archive/盲步功能设计.md` §15.2 差异 13 要求 P-20 面板补「爬升 / 均配速」；补的时候发现同一公式在仓库里有 **4 份**拷贝。同一指标多份公式 = 迟早有一处被改歪而无人察觉（正是 D-30 记的那类漂移）。抽出唯一实现后，四处行为完全等价（有单测覆盖），新增的盲步面板也不必再抄一遍 | 实现补充（2026-11-10，v0.6.2 盲步揭晓面板补齐时） |
 | D-38 | **媒体位置的三处实现层修正**：① `ACCESS_MEDIA_LOCATION` **单独申请**（不搭在媒体读取权限里），页面常驻「需要照片位置权限」说明卡 +「重新扫描」入口；② 读 EXIF 必须走 `MediaStore.setRequireOriginal(uri)`（Android 11+ 否则 provider 可能返回**抹掉 GPS** 的脱敏副本）；③ 增量比对加第二个条件 `scanTrusted`（`media_index` v6 新增列，Room **5 → 6**，迁移 `MIGRATION_5_6`） | 2026-11-10 真机反馈：用户手机里每张照片都有 GPS，照片地图扫完却显示「未找到带位置信息的照片或视频」。三处叠加导致：精确位置权限**从未被申请过**（旧实现只在媒体权限被拒时才连带申请，而 P-01 已给过 `READ_MEDIA_IMAGES`，那张引导卡永远不出现）；即便授权了，EXIF 读的是脱敏副本；即便读到了，没权限时扫出的「空位置」还会被增量比对**永久缓存**，用户后来授权也补不回来。③ 决定了「旧行一律置 0（不可信）」→ 升级后第一次扫描全量重读一次，正好把历史缓存修正掉。判定抽成纯函数 `MediaScanner.canSkipExifRead()` 并配 JVM 单测。PRD 侧同步订正 `F-MEDIA-04/05/09`（v1.18）—— 原 `F-MEDIA-05`「未授权时用模糊位置（~1km）」是**写错了**：Android 11+ 未授权是**根本没有位置**，不存在模糊位置这档降级 ⚠ **真机复测待做**：授权「精确位置」后带 GPS 的照片能否上地图、`setRequireOriginal` 是否正常返回原图、Room v5→v6 迁移在真机升级路径上是否无异常（`MigrationTest` 属仪器化测试，本机无设备） | 实现补充（2026-11-10，照片位置读取修复时） |
 
+| D-39 | **权限按「必须 / 建议 / 按需 / 删除」四档落地**：① 清单移除 `WAKE_LOCK`（屏幕常亮走 `FLAG_KEEP_SCREEN_ON`，本就不需要权限）与 `VIBRATE`（全仓无 `Vibrator` / `HapticFeedback` 调用）；② 首启引导页（P-01）**不再索取媒体读取权限** —— 媒体只服务照片地图一个功能，PRD §8.1 P-01 早就写着「媒体权限不在此页申请」，实现此前跑偏了，进照片地图页时按需申请即可（声明仍须保留，否则页内申请不了）；③ 定位判定改为**只有精确位置才算就绪** —— `ACCESS_COARSE_LOCATION` 单独持有不算数（高德 `Hight_Accuracy` 模式下只有大致位置就取不到可用定位，记录静默失效），权限回调改为查真实授权状态而非看 `grants` 回调，并按「只授了大致」/「完全没授」给两种引导（前者只能去系统设置改精确，后者可再弹一次系统框）；④ 计步权限改为**查真实授权状态**（此前写死 `hasPermission = true`），无 `ACTIVITY_RECOGNITION` 时降级到加速度计自研算法而非「完全不可用」，注册监听被拒（`SecurityException`）也降级；⑤ 权限被拒后补授权成功时**接着做完待办动作**（开始记录 / 进盲步入口），不用让用户再点一次 | 全仓盘点 16 条声明后，发现三处「声明了但没用 / 申请了但不该申请 / 判定了但判错」：① 清单里两条权限在代码中零调用，白占系统设置里的权限条目；② 首启一次性弹 4 组系统对话框，其中媒体那组服务的是一个用户可能永远不会用的功能；③ 定位判定两套口径并存——`locationGranted()` 只看 FINE（正确），而两个授权回调把 COARSE 也算 granted（错误），用户在弹窗里选「大致位置」后 App 会开始一次拿不到任何轨迹的记录，而界面显示「正在记录」；④ 计步权限写死 `true` 意味着无授权时仍去注册系统计步传感器，Android 10+ 该传感器需要 `ACTIVITY_RECOGNITION`，拿不到数据且部分 ROM 直接抛 `SecurityException`。PRD 侧同步升 **v1.19**（§10 权限清单整表重写 + `F-REC-53` / `F-MEDIA-04` / §4.5.3 订正）。判定逻辑抽成纯函数 `StepSourcePlan.decide()` 并配 6 条 JVM 单测 | 实现补充（2026-11-10，权限四档整改时） |
+
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
 ### 9.4 里程碑完成定义（DoD）
@@ -2702,3 +2711,4 @@ build/
 | v1.10 | 2026-11-10 | — | **新增「盲步」功能的设计归档（与 PRD v1.17 同步）**：盲步功能已实现、已提交、已发布为 **v0.6.1**，本版把已落地的实现规格补进本文档，使其与代码一致。<br>**新增内容**：① **§2.1.1** 新增模块 `:feature:blindwalk`（只依赖 `core:*`，不依赖任何 `feature:*`；`core:map` 新增 `core:location` 依赖）；② **§2.2.1** 新增公开接口 `TtsSpeaker`（由 `feature/recording` 上移到 `core/common/tts/`）、`WalkType` / `BlindMoveMode` / `BlindTargetKind` / `BlindTarget`；③ **§3.1** 数据库版本 **3 → 5**，迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`**（`trip` 增 `walkType` + 新建 `blind_walk` 表 + 增 `(walkType, startTime)` 索引）→ **`MIGRATION_4_5`**（`recording_state` 增 `blindContextJson` / `blindSpokenMarksJson` 两列）；④ **§3.1.1 ④** 新增 `blind_walk` 表结构（12 列，字段/类型/约束/说明全列）；⑤ **§3.2** 新增 `BlindWalkDao` 与 `TripDao.observeFinishedByType`（列表与汇总统计**同源同口径**）；⑥ **§3.5.1** 新增 4 个设置项 `blind_default_distance_m` / `blind_default_mode` / `blind_voice_enabled` / `blind_show_map`（底图**默认关闭**）及 `AppSettings.validate()` 的 clamp 规则；⑦ **§4.11** 参数总表补 9 条盲步参数；⑧ **§4.13** 盲步目标生成（圆环采样 + 步行路径规划可达性校验 + POI 兜底 + 可复现种子）与 **§4.14** 方位与到达判定（罗盘降级链三级、到达半径 20 m、播报节点 200/50 m、方向节流 30 s / 45°）；⑨ **§5.2 / §5.2.1** 新增 **P-19 盲步行走页**、**P-20 盲步揭晓面板**页面契约（按实际代码的「`UiState` + `StateFlow` + ViewModel 普通方法」范式，**无 `UiEvent` / `UiEffect` 基类**）；⑩ **§6.3** 传感器表补 `TYPE_ROTATION_VECTOR`；⑪ **§9.3** 新增 **D-31 ~ D-36** 六条实现层决策登记。<br>**本版不复制 PRD 需求正文**，一律以 `F-BLIND-01` ~ `F-BLIND-26` 编号引用 PRD。 |
 | v1.11 | 2026-11-10 | — | **盲步揭晓面板（P-20）补齐「累计爬升」与「平均配速」，`F-BLIND-11` 闭环**（实现随 **v0.6.2** 落地）。<br>**背景**：`docs/archive/盲步功能设计.md` §15.2 差异 13 与 `docs/archive/README.md` 的归档遗留表都挂着这一条 —— 设计稿 §6.3 线框与 PRD `F-BLIND-11` 都要求揭晓面板显示爬升与均配速，而 `BlindRevealSheet` 的统计区此前只接了 `distanceText` / `elapsedText`。<br>**改动**：① **§5.2.1** `BlindWalkUiState` 新增 `ascentText` / `avgPaceText` 两字段；② **§5.2.1 P-20** 统计区由 1×2 扩为 **2×2**（距离 / 运动时长 / 累计爬升 / 平均配速），距离 < 50 m 时配速显示「--」；爬升取 `SessionState.Active.ascentM`（与落库 `trip.totalAscentM` **同一个** `statAccumulator`），配速走 `TripStatsCalculator.avgPaceSecPerKm`（与记录落库**同一份**公式）；③ **§4.12** `avgPaceSecPerKm` 行补「唯一实现」落点；④ **§9.3** 新增 **D-37**（平均配速公式由 4 处拷贝收敛为 1 处）。<br>**本版不改 PRD** —— `F-BLIND-11` 的需求正文本就是对的，本次只是让实现追上需求。 |
 | v1.12 | 2026-11-10 | — | **照片位置读取修复（D-38）+ 盲步结束按钮去掉长按提示行**，PRD 同步升至 **v1.18**（订正 `F-MEDIA-04/05/09`）。<br>**背景（2026-11-10 真机反馈）**：① 用户手机里每张照片都有 GPS，点首页右上角照片地图图标、扫描全部完成后却显示「未找到带位置信息的照片或视频」；② 盲步行走页「结束本次」按钮内的小字「长按 1.5 秒直接结束」让两个并排按钮**高度不一致**。<br>**改动**：① **§3.1** 数据库版本 **5 → 6**，迁移链加 **`MIGRATION_5_6`**（`media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`）；② **§3.1.1 ②** `media_index` 表结构补 `scanTrusted` 行，「扫描增量策略」补「跳过一行必须同时满足『文件没变』与『上次扫描的位置结论可信』」，并说明**旧行一律置 0** 是修复的关键（升级后第一次扫描全量重读一次）；③ **§3.2** `MediaDao` 片段同步 `indexKeys()` 投影（含 `scanTrusted`）；④ **§5.2.1 P-19** 结束按钮去掉「按钮内常驻一行小字」的约定；⑤ **§9.3** 新增 **D-38**（精确位置权限单独申请 + `MediaStore.setRequireOriginal` + 增量比对加 `scanTrusted` 三个修正）。<br>**实现侧**：`MediaScanner` 读 EXIF 改走 `MediaStore.setRequireOriginal(uri)`；跳过判定抽成纯函数 `canSkipExifRead()` 并配 JVM 单测 `MediaScannerSkipTest`；`PhotoMapScreen` 独立申请 `ACCESS_MEDIA_LOCATION` + 常驻说明卡 + 右上角「重新扫描」；`MigrationTest` 补 v5→v6 用例。**PRD v1.18** 订正 `F-MEDIA-04/05/09` 与 §7 权限表的降级描述（Android 11+ 未授权是**根本没有位置**，不存在「模糊位置 ~1km」这档降级）。 |
+| v1.13 | 2026-11-10 | — | **权限按「必须 / 建议 / 按需 / 删除」四档整改（D-39）**，PRD 同步升至 **v1.19**。<br>**背景**：全仓盘点 16 条声明后确认三处偏差——① 首启引导页在索取**媒体读取权限**，而 PRD §8.1 的 P-01 行早就写着「媒体权限不在此页申请」（**实现跑偏，不是需求写错**）；② 清单里留着 `ACCESS_BACKGROUND_LOCATION`（早已按 N-52 移除）、`WAKE_LOCK` 与 `VIBRATE`（代码里零调用）；③ 定位判定两套口径并存——`locationGranted()` 只看 FINE（正确），两个授权回调却把 COARSE 也算 granted（错误）。<br>**改动**：① **§4.4** 计步降级改为「**无 `ACTIVITY_RECOGNITION` 权限时直接落到 ③（加速度计自研算法）**」，选择逻辑抽成纯函数 `StepSourcePlan.decide()`（含 `StepLevel` 枚举）并配 6 条 JVM 单测；② **§6.1** 权限降级行由「无 `ACCESS_BACKGROUND_LOCATION` → 仅前台记录」改为「无**精确位置**权限（只授『大致位置』等同未授）→ 不开始记录，提示并引导到系统设置改为精确位置」；③ **§5.2** P-01 契约补「首启只列定位 / 通知 / 计步三项，媒体读取权限进照片地图页再申请」；④ **§9.3** 新增 **D-39**。<br>**实现侧**：`AndroidManifest.xml` 移除 `WAKE_LOCK` / `VIBRATE`；P-01 引导页删掉媒体行（原型 `prototype/app.js` 同步）；两个定位授权回调改为查真实授权状态，提示弹窗按「只授了大致」/「完全没授」给两种入口（前者跳系统设置，后者重弹系统授权框）；`RecordingSession` 的计步权限改为 `context.checkSelfPermission` 真实判定（此前写死 `true`），`StepSourceFactory` 注册监听被拒（`SecurityException`）时降级到 ③。**PRD v1.19** 整表重写 §10 权限清单（增「档」列、补 `ACCESS_WIFI_STATE` 与 `READ_MEDIA_VISUAL_USER_SELECTED`、删 3 行），并订正 `F-REC-53` / `F-MEDIA-04` / §4.5.1 / §4.5.3 / `F-REC-70`。 |
