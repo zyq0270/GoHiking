@@ -1,0 +1,625 @@
+package com.gohiking.feature.blindwalk
+
+import android.app.Activity
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amap.api.maps.CameraUpdateFactory
+import com.amap.api.maps.MapView
+import com.amap.api.maps.MapsInitializer
+import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.Polyline
+import com.amap.api.maps.model.PolylineOptions
+import com.gohiking.core.common.format.Formatters
+import com.gohiking.core.common.tts.TtsSpeaker
+import com.gohiking.core.data.recording.RecordingSession
+import com.gohiking.core.data.recording.TripDraft
+import com.gohiking.core.database.dao.PlannedRouteDao
+import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.location.compass.CompassCardinal
+import com.gohiking.core.resources.R as CoreR
+import kotlinx.coroutines.launch
+
+/** 停止需长按 1.5 秒（与记录页 F-REC-06 同款口径，避免误触） */
+private const val STOP_HOLD_MS = 1500L
+
+/** 按住超过这个时长才把按钮文案切成「继续按住…」，避免轻点时文字闪一下 */
+private const val HOLD_SHOW_MS = 300L
+
+/** 轨迹色（PRD F-REC-03 权威色值 #E24B4A） */
+internal const val BLIND_TRACK_RED = 0xFFE24B4A.toInt()
+
+/**
+ * 盲步行走页（P-19，盲步设计文档 §6.2）。
+ *
+ * ## 「不剧透」硬规则（§6.4）
+ * - 行走页**默认不显示底图**（`blind_show_map` 默认关闭）：底图会同时暴露
+ *   「当前位置」和「已走轨迹」，开了就不算盲步了；
+ * - 行走页**不画目标点标记**；
+ * - 行走页**不画规划路径**；
+ * - **不显示目标名**；
+ * - 通知栏只显示已走距离（见 `RecordingService`）。
+ *
+ * 目标坐标只存在于 `BlindContext`（内存）与 `blind_walk` 表（本地），不进入任何 `AMap` 覆盖物。
+ */
+@Composable
+fun BlindWalkScreen(
+    session: RecordingSession,
+    viewModel: BlindWalkViewModel,
+    plannedRouteDao: PlannedRouteDao,
+    /** 返回：盲步仍在后台记录，退到后台而不是退出页面（与 P-08 同款） */
+    onBack: () -> Unit,
+    /** 盲步结束（保存或丢弃后）退出盲步页 */
+    onFinished: () -> Unit,
+    /** 「再走一个」：由调用方生成新目标并启动新一场盲步；返回 false 表示生成失败 */
+    onStartAnother: suspend () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val walkedPath by viewModel.walkedPath.collectAsStateWithLifecycle()
+    val revealPlaceName by viewModel.revealPlaceName.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var pendingDraft by remember { mutableStateOf<TripDraft?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    var holdingStop by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    // F-REC-18：屏幕常亮跟随设置
+    val keepScreenOn by session.keepScreenOn.collectAsStateWithLifecycle()
+    DisposableEffect(keepScreenOn) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOn) window?.addFlags(FLAG_KEEP_SCREEN_ON) else window?.clearFlags(FLAG_KEEP_SCREEN_ON)
+        onDispose { (context as? Activity)?.window?.clearFlags(FLAG_KEEP_SCREEN_ON) }
+    }
+
+    // 盲步语音播报（F-BLIND-08）：事件由 RecordingSession 决策，本页只负责播报
+    val ttsSpeaker = remember { TtsSpeaker(context) }
+    DisposableEffect(ttsSpeaker) { onDispose { ttsSpeaker.shutdown() } }
+    LaunchedEffect(ttsSpeaker) {
+        session.blindSpeakEvents.collect { voice ->
+            ttsSpeaker.speak(blindVoiceText(context, voice))
+        }
+    }
+
+    // 底图（blind_show_map 关闭时不创建 MapView —— 省内存与 GPU，§9 耗电要求）
+    val mapView = remember(state.showMap) {
+        if (!state.showMap) {
+            null
+        } else {
+            MapsInitializer.updatePrivacyShow(context, true, true)
+            MapsInitializer.updatePrivacyAgree(context, true)
+            MapView(context).apply {
+                onCreate(null)
+                map.uiSettings.isZoomControlsEnabled = false
+            }
+        }
+    }
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapView?.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView?.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            // 必须保证 pause → destroy 的顺序（与 RecordingScreen / MainActivity 同款修法）
+            mapView?.onPause()
+            mapView?.onDestroy()
+        }
+    }
+
+    // 轨迹绘制：**只画已走轨迹**，绝不画目标点与规划路径（§6.4）
+    val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() }
+    val trackRefs = remember { mutableListOf<Polyline>() }
+    LaunchedEffect(mapView, state.active) {
+        val aMap = mapView?.map ?: return@LaunchedEffect
+        trackRefs.forEach { it.remove() }
+        trackRefs.clear()
+        val polylines = HashMap<Int, Polyline>()
+        session.samples.collect { s ->
+            if (s.quality != 0) return@collect
+            val existing = polylines[s.segmentIndex]
+            val ll = LatLng(s.lat, s.lng)
+            if (existing == null) {
+                val pl = aMap.addPolyline(
+                    PolylineOptions().add(ll).width(trackWidthPx).color(BLIND_TRACK_RED).zIndex(10f),
+                )
+                polylines[s.segmentIndex] = pl
+                trackRefs += pl
+            } else {
+                val pts = ArrayList(existing.points)
+                pts.add(ll)
+                existing.points = pts
+            }
+            aMap.moveCamera(CameraUpdateFactory.newLatLng(ll))
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize().background(GhColors.Bg)) {
+        if (mapView != null) {
+            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        }
+
+        // ---- 顶部：返回 / 暂停·继续 / 语音开关 ----
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { onBack() }) {
+                Icon(
+                    Icons.Filled.ArrowBack,
+                    contentDescription = stringResource(CoreR.string.common_action_back),
+                    tint = GhColors.TextPrimary,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { viewModel.onToggleVoice() }) {
+                Icon(
+                    if (state.voiceEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                    contentDescription = stringResource(
+                        if (state.voiceEnabled) CoreR.string.blind_voice_on else CoreR.string.blind_voice_off,
+                    ),
+                    tint = if (state.voiceEnabled) GhColors.Primary else GhColors.TextTertiary,
+                )
+            }
+            IconButton(onClick = { viewModel.onTogglePause() }, enabled = state.active) {
+                Icon(
+                    if (state.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    contentDescription = stringResource(
+                        if (state.paused) CoreR.string.rec_action_resume else CoreR.string.rec_action_pause,
+                    ),
+                    tint = GhColors.TextPrimary,
+                )
+            }
+        }
+
+        // ---- 中部：大方向箭头 + 剩余距离 + 已走距离 ----
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // 箭头 96dp：相对设备朝向（罗盘不可用时降级为「绝对方位角 + 文字方向」）
+            val relative = state.relativeBearingDeg
+            if (relative != null) {
+                Icon(
+                    Icons.Filled.Navigation,
+                    contentDescription = null,
+                    tint = GhColors.Primary,
+                    modifier = Modifier
+                        .size(96.dp)
+                        .rotate(relative.toFloat()),
+                )
+                Spacer(Modifier.height(8.dp))
+            } else {
+                // 降级：不显示旋转箭头，显示绝对方位角 + 文字方向
+                Text(
+                    text = absoluteBearingText(state.absoluteBearingDeg),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GhColors.TextPrimary,
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+
+            Text(
+                text = if (state.active) {
+                    state.remainingDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) }
+                } else {
+                    stringResource(CoreR.string.common_stat_unknown)
+                },
+                fontSize = 48.sp,
+                fontWeight = FontWeight.Bold,
+                color = GhColors.TextPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+            Text(
+                text = stringResource(CoreR.string.blind_remaining),
+                fontSize = 13.sp,
+                color = GhColors.TextSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(CoreR.string.blind_walked) + " " +
+                    state.walkedDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) } +
+                    " · " + state.elapsedText,
+                fontSize = 13.sp,
+                color = GhColors.TextSecondary,
+            )
+
+            // 无底图时的说明行：让「看不到地图」读起来是刻意的盲行模式，而不是功能缺失
+            if (!state.showMap && state.active) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(CoreR.string.blind_map_hidden_note),
+                    fontSize = 11.sp,
+                    color = GhColors.TextTertiary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // 罗盘不可用提示（降级链③：只显示剩余距离 + 说明，不静默失败）
+            if (!state.compassAvailable && state.active) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(CoreR.string.blind_compass_unavailable),
+                    fontSize = 11.sp,
+                    color = GhColors.TextTertiary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        // ---- 底部：结束本次（点击走确认弹窗 / 长按 1.5 秒直接结束） / 再走一个 ----
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BlindCtrlButton(
+                label = stringResource(
+                    if (holdingStop) CoreR.string.rec_stop_holding else CoreR.string.blind_action_end,
+                ),
+                hint = stringResource(CoreR.string.blind_end_hint),
+                container = GhColors.Danger,
+                content = Color.White,
+                enabled = state.active && !busy,
+                modifier = Modifier.weight(1f),
+                semanticsLabel = stringResource(CoreR.string.rec_action_stop),
+                onHoldingChange = { holdingStop = it },
+                // 点击 = 弹「保存 / 丢弃」确认框（与记录页 F-REC-07 同款）
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        pendingDraft = viewModel.stop()
+                        busy = false
+                    }
+                },
+                // 长按 1.5 秒 = 跳过确认，直接结束
+                onLongPress = {
+                    scope.launch {
+                        busy = true
+                        pendingDraft = viewModel.stop()
+                        busy = false
+                    }
+                },
+            )
+            BlindCtrlButton(
+                label = stringResource(CoreR.string.blind_reveal_again),
+                container = GhColors.Surface,
+                content = GhColors.TextPrimary,
+                enabled = state.active && !busy,
+                modifier = Modifier.weight(1f),
+                border = BorderStroke(1.dp, GhColors.Line),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        // 先把当前这一场保存掉，再由调用方生成新目标
+                        val draft = viewModel.stop()
+                        if (draft != null) viewModel.save(draft)
+                        val ok = onStartAnother()
+                        busy = false
+                        if (!ok) onFinished()
+                    }
+                },
+            )
+        }
+
+        // ---- 暂停浮层 ----
+        if (state.paused) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC1B1F24),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp),
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.rec_status_paused),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+
+    // ---- 到达揭晓面板（P-20）----
+    if (state.revealed) {
+        BlindRevealSheet(
+            placeName = revealPlaceName,
+            targetLat = state.targetLat,
+            targetLng = state.targetLng,
+            walkedPath = walkedPath,
+            distanceText = state.walkedDistanceText,
+            elapsedText = state.elapsedText,
+            plannedRouteDao = plannedRouteDao,
+            onAgain = {
+                scope.launch {
+                    busy = true
+                    val draft = viewModel.stop()
+                    if (draft != null) viewModel.save(draft)
+                    val ok = onStartAnother()
+                    busy = false
+                    if (!ok) onFinished()
+                }
+            },
+            onFinish = {
+                scope.launch {
+                    busy = true
+                    val draft = viewModel.stop()
+                    if (draft != null) {
+                        val ok = viewModel.save(draft)
+                        busy = false
+                        if (ok) onFinished()
+                    } else {
+                        busy = false
+                    }
+                }
+            },
+        )
+    }
+
+    // ---- 停止确认（未到达时手动结束）----
+    pendingDraft?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text(stringResource(CoreR.string.rec_stop_confirm)) },
+            text = {
+                Column {
+                    Text(
+                        text = stringResource(CoreR.string.rec_stat_distance) + " " +
+                            Formatters.distanceText(draft.trip.distanceM),
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = stringResource(CoreR.string.rec_stat_duration) + " " +
+                            Formatters.durationText(draft.trip.movingDurationSec),
+                        fontSize = 13.sp,
+                    )
+                    if (saveFailed) {
+                        Text(
+                            text = stringResource(CoreR.string.rec_save_failed),
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            saving = true
+                            val ok = viewModel.save(draft)
+                            saving = false
+                            saveFailed = !ok
+                            if (ok) {
+                                pendingDraft = null
+                                onFinished()
+                            }
+                        }
+                    },
+                    enabled = !saving,
+                ) {
+                    Text(
+                        stringResource(
+                            if (saveFailed) CoreR.string.common_action_retry else CoreR.string.common_action_save,
+                        ),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        viewModel.discard(draft)
+                        pendingDraft = null
+                        onFinished()
+                    }
+                }) { Text(stringResource(CoreR.string.rec_action_discard)) }
+            },
+        )
+    }
+}
+
+/** 绝对方位角文案：「东北 45°」（方位词走 strings 数组本地化，§7.3） */
+@Composable
+private fun absoluteBearingText(bearingDeg: Double): String {
+    val cardinals = stringArrayResource(CoreR.array.blind_cardinals)
+    val name = cardinals.getOrElse(CompassCardinal.index(bearingDeg)) { cardinals.firstOrNull() ?: "" }
+    val deg = Math.round(bearingDeg) % 360
+    return "$name $deg°"
+}
+
+/**
+ * 底部按钮。
+ *
+ * - 传入 [onLongPress] 时**同时**支持点击与长按：
+ *   - 抬起时未达长按阈值 → 触发 [onClick]（走确认弹窗）；
+ *   - 按住 ≥1.5 秒 → 触发 [onLongPress]（跳过确认直接结束）。
+ *   两者必须共用同一套手势判定：若同时挂 `clickable` 与 `pointerInput`，
+ *   长按抬手会**再触发一次点击**，导致结束流程跑两遍。
+ * - 未传入 [onLongPress] 时退化为普通 `clickable` 按钮。
+ */
+@Composable
+private fun BlindCtrlButton(
+    label: String,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    /** 按钮下方的次要说明（长按提示） */
+    hint: String? = null,
+    onClick: () -> Unit = {},
+    onLongPress: (() -> Unit)? = null,
+    onHoldingChange: (Boolean) -> Unit = {},
+    border: BorderStroke? = null,
+    semanticsLabel: String? = null,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    // 单独取一个别名：semantics 块里的 `onClick` 语义动作与本参数同名，
+    // 直接写 `onClick()` 会与语义动作名撞名，取别名后无歧义。
+    val clickAction = onClick
+    Box(
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(if (enabled) container else container.copy(alpha = 0.55f))
+            .then(if (border != null) Modifier.border(border, shape) else Modifier)
+            .then(
+                if (onLongPress == null) {
+                    Modifier.clickable(enabled = enabled, onClick = onClick)
+                } else {
+                    Modifier.pointerInput(enabled) {
+                        if (!enabled) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            val start = System.currentTimeMillis()
+                            var fired = false
+                            var holdingShown = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val elapsed = System.currentTimeMillis() - start
+                                    if (!event.changes.any { it.pressed }) {
+                                        // 抬手：未达长按阈值 → 视为点击
+                                        if (!fired && elapsed < STOP_HOLD_MS) onClick()
+                                        break
+                                    }
+                                    // 按住超过提示阈值才把文案切成「继续按住…」，
+                                    // 避免轻点时按钮文字闪一下
+                                    if (!holdingShown && elapsed >= HOLD_SHOW_MS) {
+                                        holdingShown = true
+                                        onHoldingChange(true)
+                                    }
+                                    if (!fired && elapsed >= STOP_HOLD_MS) {
+                                        fired = true
+                                        onLongPress()
+                                    }
+                                }
+                            } finally {
+                                // 手势协程被取消（组合离开/手势打断）时必须复位，
+                                // 否则按钮文案永久卡在「松手结束」
+                                onHoldingChange(false)
+                            }
+                        }
+                    }
+                },
+            )
+            .then(
+                if (semanticsLabel == null) {
+                    Modifier
+                } else {
+                    // L-15：长按是唯一触发路径时，TalkBack 用户无法触发 →
+                    // 补一个无障碍侧的等价动作（双击即触发），触摸行为保持不变。
+                    Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = semanticsLabel
+                        onClick {
+                            if (enabled) {
+                                clickAction()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                },
+            )
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text = label, color = content, fontSize = 13.sp, maxLines = 1)
+            if (hint != null) {
+                Text(
+                    text = hint,
+                    color = content.copy(alpha = 0.75f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}

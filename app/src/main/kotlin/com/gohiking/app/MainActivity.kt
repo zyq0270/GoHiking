@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Landscape
@@ -89,6 +90,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.LocationSource
@@ -121,9 +125,20 @@ import com.gohiking.core.elevation.ElevationRepository
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.designsystem.theme.GhTheme
 import com.gohiking.core.location.LocationProvider
+import com.gohiking.core.location.LocationFix
+import com.gohiking.core.common.result.GhResult
+import com.gohiking.core.data.recording.BlindContext
+import com.gohiking.core.map.blind.BlindDestinationGenerator
+import com.gohiking.core.map.blind.BlindTargetResolver
 import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.map.search.AmapSearchClient
+import com.gohiking.core.model.BlindMoveMode
+import com.gohiking.core.model.BlindTarget
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.feature.blindwalk.BlindDistanceTier
+import com.gohiking.feature.blindwalk.BlindStartDialog
+import com.gohiking.feature.blindwalk.BlindWalkScreen
+import com.gohiking.feature.blindwalk.BlindWalkViewModel
 import com.gohiking.feature.history.HistoryListScreen
 import com.gohiking.feature.history.TripDetailScreen
 import com.gohiking.feature.io.ImportPreviewDialog
@@ -236,9 +251,39 @@ private fun Root(
     var showAbout by rememberSaveable { mutableStateOf(false) } // P-15
     var showPlanDetailId by rememberSaveable { mutableStateOf<String?>(null) } // 需求③：计划详情编辑
     var showWizard by rememberSaveable { mutableStateOf(false) } // 新建计划向导
+    // 盲步（盲步 F-BLIND-01）：盲步行走页（P-19）。与普通记录页互斥，靠这个标志位优先。
+    var showBlindWalk by rememberSaveable { mutableStateOf(false) }
+    // 盲步入口对话框（距离档位 + 运动方式）
+    var showBlindDialog by rememberSaveable { mutableStateOf(false) }
+    // 同一天同一街区内的第几次盲步（0 起）：「再走一个」时 +1 → 目标不同（§5.2 可复现种子）
+    var blindRunIndex by rememberSaveable { mutableStateOf(0) }
+    // H-05：权限回调共享 ON_START 阶段，此时 startForegroundService 在 Android 12+ 可能被拒。
+    // 延到下一个组合帧（ON_RESUME 之后）再启动，降级为「服务起不来但不崩」。
+    //
+    // ⚠ 这个标志位放在 **Root** 而不是首页地图里：首页地图在开始记录 / 进入盲步后会离开组合，
+    // 放在那里的 LaunchedEffect 可能还没来得及跑就被销毁 → 前台服务起不来 → 退到后台即被回收。
+    var pendingServiceStart by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingServiceStart) {
+        if (!pendingServiceStart) return@LaunchedEffect
+        pendingServiceStart = false
+        runCatching { RecordingService.start(context) }
+            .onFailure { Timber.w(it, "RecordingService.start 失败") }
+    }
     val sessionState by session.state.collectAsStateWithLifecycle()
     val searchClient = remember { AmapSearchClient(context) }
     val routeClient = remember { RouteSearchClient(context) }
+    // 盲步目标生成器（core:map 无 Hilt，高德客户端由调用方构造传入 —— 与 PlanScreen 同款范式）
+    val blindGenerator = remember {
+        BlindDestinationGenerator(
+            routeSearch = routeClient,
+            searchClient = searchClient,
+            // POI 兜底关键词走资源（core/resources 的 string-array；两侧都是中文，
+            // 因为它是对高德数据源的查询词而非 UI 文案 —— 见盲步设计文档 §5.1.2）
+            poiFallbackKeywords = context.resources
+                .getStringArray(CoreR.array.blind_poi_fallback_keywords)
+                .toList(),
+        )
+    }
     // F-REC-63：气压计探测（海拔打点间隔下限 30m 的提示依据）
     val hasBarometer = remember {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_SENSOR_BAROMETER)
@@ -448,6 +493,7 @@ private fun Root(
             showWizard -> showWizard = false
             showPlan -> showPlan = false
             showPhotoMap -> showPhotoMap = false
+            showBlindWalk -> showBlindWalk = false
             showAbout -> showAbout = false
             currentTab != "map" -> currentTab = "map" // Tab 页返回 → 先回地图 Tab
             else -> {
@@ -470,6 +516,62 @@ private fun Root(
             (context as? Activity)?.moveTaskToBack(true)
         } else {
             goBack()
+        }
+    }
+
+    // ---- 盲步（盲步 F-BLIND-01~04）----
+    /**
+     * 取当前位置用于生成盲步目标。
+     *
+     * 会话停止时会停掉定位源（省电），因此这里按需**临时启动**一次定位；
+     * 但**不主动 stop** —— 首页地图的蓝点缓存可能正在用它，贸然停掉会让蓝点冻结。
+     */
+    suspend fun resolveBlindLocation(): LocationFix? = try {
+        runCatching { locationProvider.start(1000) }
+        withTimeoutOrNull(8_000) { locationProvider.fixes.first() }
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** 开始一场盲步（复用 RecordingSession，只是多一个「隐藏目标」上下文） */
+    fun startBlindWith(target: BlindTarget) {
+        session.start(
+            name = "", // 空名 → stop() 时按「盲步 · <地点名>」/「盲步 · 未揭晓」命名
+            plannedRouteId = null,
+            blindContext = BlindContext.from(target),
+        )
+        showBlindWalk = true
+        pendingServiceStart = true // H-05：延后到 ON_RESUME 之后启动前台服务
+        blindRunIndex += 1
+    }
+
+    /** 「再走一个」：定位 → 生成新目标 → 启动新一场；失败返回 false（调用方负责退出盲步页） */
+    suspend fun startAnotherBlindWalk(): Boolean {
+        val fix = resolveBlindLocation() ?: return false
+        val settings = settingsRepository.settings.first()
+        val tier = BlindDistanceTier.ofDistance(settings.blindDefaultDistanceM)
+        val mode = if (settings.blindDefaultMode == AppSettings.BLIND_MODE_BIKE) {
+            BlindMoveMode.BIKE
+        } else {
+            BlindMoveMode.WALK
+        }
+        val seed = BlindTargetResolver.dailySeed(
+            fix.lat,
+            fix.lng,
+            java.time.LocalDate.now().toEpochDay(),
+            blindRunIndex,
+        )
+        return when (val r = blindGenerator.generate(fix.lat, fix.lng, tier.rangeM, mode, seed)) {
+            is GhResult.Ok -> {
+                startBlindWith(r.value)
+                true
+            }
+            is GhResult.Err -> {
+                Timber.w("盲步目标生成失败：再走一个")
+                false
+            }
         }
     }
 
@@ -506,8 +608,57 @@ private fun Root(
         )
     }
 
+    // 盲步：会话是盲步（含崩溃恢复）时必须回到盲步行走页，而不是普通记录页。
+    // 这里只置 true 不置 false —— 结束/保存流程由 onFinished 显式关闭。
+    LaunchedEffect(sessionState) {
+        val active = sessionState as? SessionState.Active
+        if (active?.blindContext != null && !showBlindWalk) {
+            showBlindWalk = true
+        }
+    }
+
+    // ---- 盲步入口对话框（盲步 F-BLIND-01~03）：距离档位 + 运动方式 ----
+    if (showBlindDialog) {
+        val blindSettings by settingsRepository.settings.collectAsStateWithLifecycle(AppSettings())
+        BlindStartDialog(
+            generator = blindGenerator,
+            defaultDistanceM = blindSettings.blindDefaultDistanceM,
+            defaultMode = if (blindSettings.blindDefaultMode == AppSettings.BLIND_MODE_BIKE) {
+                BlindMoveMode.BIKE
+            } else {
+                BlindMoveMode.WALK
+            },
+            resolveCurrentLocation = { resolveBlindLocation() },
+            seedIndex = blindRunIndex,
+            onStart = { target ->
+                showBlindDialog = false
+                startBlindWith(target)
+            },
+            onDismiss = { showBlindDialog = false },
+        )
+    }
+
     if (showPermGuide) {
         PermissionGuideScreen(onDone = { showPermGuide = false })
+    } else if (showBlindWalk) {
+        // 盲步行走页（P-19）。
+        // ⚠ 必须**优先于**普通记录页分支：盲步复用 RecordingSession，会话期间 sessionState
+        // 与普通记录完全一样；不加这个优先分支，盲步一开始记录就会被 RecordingScreen 接管，
+        // 用户看到的是普通记录页而不是盲步行走页（盲步设计文档 §6.5.1）。
+        val blindViewModel: BlindWalkViewModel = viewModel(
+            factory = viewModelFactory {
+                initializer { BlindWalkViewModel(session, settingsRepository, searchClient) }
+            },
+        )
+        BlindWalkScreen(
+            session = session,
+            viewModel = blindViewModel,
+            plannedRouteDao = plannedRouteDao,
+            onBack = { (context as? Activity)?.moveTaskToBack(true) }, // 记录仍在后台进行
+            onFinished = { showBlindWalk = false },
+            onStartAnother = { startAnotherBlindWalk() },
+            modifier = modifier,
+        )
     } else if (sessionState !is SessionState.Idle) {
         RecordingScreen(
             session = session,
@@ -620,6 +771,8 @@ private fun Root(
                     onOpenPlan = { showWizard = true }, // P-02 搜索条 → 向导步骤①
                     onOpenPlanTab = { currentTab = "plan" },
                     onOpenPhotoMap = { showPhotoMap = true },
+                    onRequestServiceStart = { pendingServiceStart = true }, // H-05
+                    onOpenBlindWalk = { showBlindDialog = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -768,6 +921,10 @@ private fun MapVerifyScreen(
     onOpenPhotoMap: () -> Unit = {}, // P-12 照片地图（M4-B2）
     locationProvider: LocationProvider, // P-02 定位按钮/蓝点：复用全局 SwitchingLocationProvider
     plannedRouteDao: PlannedRouteDao, // 开始记录弹窗：计划列表 + 最近推荐
+    /** 请求启动前台服务（H-05：延后到 ON_RESUME 之后；标志位在 Root，避免本页面离开组合后失效） */
+    onRequestServiceStart: () -> Unit = {},
+    /** 盲步（盲步 F-BLIND-01）：打开入口对话框 */
+    onOpenBlindWalk: () -> Unit = {},
     bottomInset: Dp = 0.dp, // Tab 模式：底部 tabbar 高度（homebar/chip 抬升）
 ) {
     val context = LocalContext.current
@@ -787,6 +944,8 @@ private fun MapVerifyScreen(
     var lastMapClickAtMs by remember { mutableLongStateOf(0L) }
     var showStartDialog by rememberSaveable { mutableStateOf(false) } // F-REC-02：开始前可选命名
     var startName by rememberSaveable { mutableStateOf("") }
+    // 盲步：权限授权完成后才打开入口对话框（盲步 F-BLIND-01）
+    var pendingBlindStart by remember { mutableStateOf(false) }
 
     // L-28：权限状态为局部变量（每次授权回调只触发一次重组）
     fun locationGranted(): Boolean =
@@ -794,15 +953,6 @@ private fun MapVerifyScreen(
             PackageManager.PERMISSION_GRANTED
 
     var showPermissionHint by remember { mutableStateOf(false) }
-    // H-05：权限回调共享 ON_START 阶段，此时 startForegroundService 在 Android 12+ 可能被拒。
-    // 延到下一个组合帧（ON_RESUME 之后）再启动，降级为「服务起不来但不崩」。
-    var pendingServiceStart by remember { mutableStateOf(false) }
-    LaunchedEffect(pendingServiceStart) {
-        if (!pendingServiceStart) return@LaunchedEffect
-        pendingServiceStart = false
-        runCatching { RecordingService.start(context) }
-            .onFailure { Timber.w(it, "RecordingService.start 失败") }
-    }
 
     fun log(text: String) {
         lastEvent = text
@@ -927,7 +1077,7 @@ private fun MapVerifyScreen(
         session.start(pendingStartName.trim(), plannedRouteId = pendingPlanId) // 空名 → stop() 日期时间命名（F-REC-08）
         pendingPlanId = null
         pendingStartName = ""
-        pendingServiceStart = true // H-05：延后到 ON_RESUME 之后
+        onRequestServiceStart() // H-05：延后到 ON_RESUME 之后
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -936,7 +1086,13 @@ private fun MapVerifyScreen(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
-            doStart()
+            if (pendingBlindStart) {
+                // 盲步入口：权限到位后直接打开盲步入口对话框
+                pendingBlindStart = false
+                onOpenBlindWalk()
+            } else {
+                doStart()
+            }
         } else {
             showPermissionHint = true
         }
@@ -1117,7 +1273,7 @@ private fun MapVerifyScreen(
             )
         }
 
-        // ---- P-02 底部：计划线路（白）/ 开始记录（红）----
+        // ---- P-02 底部：计划线路（白）/ 盲步（蓝）/ 开始记录（红）----
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1134,6 +1290,30 @@ private fun MapVerifyScreen(
                 border = BorderStroke(1.dp, GhColors.Line),
                 onClick = onOpenPlanTab, // 原型 data-go="p07"：计划线路列表（Tab 模式切 Tab）
                 modifier = Modifier.weight(1f),
+            )
+            // 盲步入口（盲步 F-BLIND-01）：与「开始记录」并列
+            GhPillButton(
+                text = stringResource(CoreR.string.blind_entry),
+                icon = Icons.Filled.Explore,
+                container = GhColors.Primary,
+                content = Color.White,
+                onClick = {
+                    if (locationGranted()) {
+                        onOpenBlindWalk()
+                    } else {
+                        // 定位权限未授予：先申请，授权后自动打开入口对话框（不崩溃，§8.2）
+                        pendingBlindStart = true
+                        permissionLauncher.launch(
+                            buildList {
+                                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                                if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.ACTIVITY_RECOGNITION)
+                            }.toTypedArray(),
+                        )
+                    }
+                },
+                modifier = Modifier.weight(0.9f),
             )
             GhPillButton(
                 text = stringResource(CoreR.string.home_start_record),

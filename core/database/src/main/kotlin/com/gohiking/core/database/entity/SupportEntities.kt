@@ -30,6 +30,11 @@ data class RecordingStateEntity(
     val statAnchorM: Double?, // 统计累加器锚点海拔（3m/10m 阈值法，恢复时回灌；DEV 决策 5）
     val markAnchorM: Double?, // 打点累加器锚点海拔（100m 阈值法）
     val movingSecBySegmentJson: String, // 逐段运动秒数 JSON（key=segmentIndex；DEV §4.12）
+    // 盲步上下文 JSON（盲步 F-BLIND-17）：崩溃恢复后**目标点不变**。
+    // 普通记录为 null。
+    val blindContextJson: String?,
+    // 盲步播报基准 JSON（盲步 F-BLIND-17）：崩溃恢复后 200m / 50m 节点**不重复播报**。
+    val blindSpokenMarksJson: String?,
     val updatedAt: Long,
 )
 

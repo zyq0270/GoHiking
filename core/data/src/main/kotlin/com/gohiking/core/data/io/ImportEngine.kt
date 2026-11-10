@@ -237,6 +237,33 @@ class ImportEngine(private val sink: ImportSink) {
         val endTime = IoCodecs.fromIso(t.endTime, startTime)
         val stats = t.stats
 
+        // 盲步信息（盲步 F-BLIND-16）：坐标随 crs 一起转回 GCJ-02。
+        // 缺坐标的盲步段直接丢弃（绝不写 0,0 —— 与标记同理，PRD 红线「绝不编造」）。
+        val blindWalkEntity = t.blindWalk?.let { bw ->
+            val target = bw.targetLat?.let { la -> bw.targetLng?.let { lo -> toGcj(la, lo) } }
+            val start = bw.startLat?.let { la -> bw.startLng?.let { lo -> toGcj(la, lo) } }
+            if (target == null || start == null) {
+                Timber.w("导入跳过盲步信息（缺目标或起点坐标）tripId=%s", t.id)
+                null
+            } else {
+                com.gohiking.core.database.entity.BlindWalkEntity(
+                    tripId = t.id,
+                    targetLat = target.first,
+                    targetLng = target.second,
+                    targetLabel = bw.targetLabel,
+                    targetKind = bw.targetKind ?: "COORDINATE",
+                    startLat = start.first,
+                    startLng = start.second,
+                    plannedDistM = bw.plannedDistM ?: 0.0,
+                    plannedPathM = bw.plannedPathM,
+                    seed = bw.seed ?: 0L,
+                    mode = bw.mode ?: "WALK",
+                    createdAt = bw.createdAt ?: System.currentTimeMillis(),
+                    revealedAt = bw.revealedAt,
+                )
+            }
+        }
+
         val tripEntity = TripEntity(
             id = t.id,
             name = t.name,
@@ -266,6 +293,14 @@ class ImportEngine(private val sink: ImportSink) {
             // 导入的是历史归档，本就不该有进行中的记录，非终态一律纠正为 FINISHED。
             status = normalizeStatus(t.status),
             createdAt = System.currentTimeMillis(),
+            // 记录类型（盲步 F-BLIND-18）：文件里写了就用；没写但带盲步段 → 视为 BLIND。
+            // 未知值降级为 NORMAL（PRD 7.5：枚举落库为 String，未知值降级）。
+            walkType = when (t.walkType) {
+                "BLIND" -> "BLIND"
+                "NORMAL" -> "NORMAL"
+                null -> if (blindWalkEntity != null) "BLIND" else "NORMAL"
+                else -> "NORMAL"
+            },
         )
 
         // 轨迹点：按 fields 顺序解列；distanceM 逐段重算（导出不含该字段）
@@ -374,7 +409,7 @@ class ImportEngine(private val sink: ImportSink) {
                 sizeBytes = null,
             )
         }
-        return TripBundle(tripEntity, points, markers, media)
+        return TripBundle(tripEntity, points, markers, media, blindWalkEntity)
     }
 
     private fun TripBundle.reid(newId: String): TripBundle = TripBundle(
@@ -382,6 +417,8 @@ class ImportEngine(private val sink: ImportSink) {
         points = points.map { it.copy(id = 0, tripId = newId) },
         markers = markers.map { it.copy(id = UUID.randomUUID().toString(), tripId = newId) },
         media = media.map { it.copy(id = UUID.randomUUID().toString(), tripId = newId) },
+        // 盲步信息随行程一起换 id（否则外键指向不存在的行程）
+        blindWalk = blindWalk?.copy(tripId = newId),
     )
 
     internal fun toRouteBundle(envelope: PlannedRouteEnvelope): PlannedRouteBundle {

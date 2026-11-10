@@ -35,8 +35,22 @@ class TripRepository @Inject constructor(
     /** FINISHED 行程流（列表页，DEV 决策 13：只有 FINISHED 进列表与统计） */
     fun observeFinished(): Flow<List<TripEntity>> = db.tripDao().observeFinished()
 
+    /**
+     * 按记录类型筛选的行程流（盲步 F-BLIND-18）。
+     * @param walkType null = 不过滤；否则 "NORMAL" / "BLIND"
+     */
+    fun observeFinishedByType(walkType: String?): Flow<List<TripEntity>> =
+        db.tripDao().observeFinishedByType(walkType)
+
     /** 列表汇总（记录数/总距离/总时长/总爬升投影） */
     fun observeSummary(): Flow<TripSummaryRow> = db.tripDao().observeSummary()
+
+    /**
+     * 按记录类型筛选的汇总（盲步 F-BLIND-18）。
+     * 与 [observeFinishedByType] 用同一套 WHERE 条件，保证「列表条数与汇总口径一致」（A-8）。
+     */
+    fun observeSummaryByType(walkType: String?): Flow<TripSummaryRow> =
+        db.tripDao().observeSummaryByType(walkType)
 
     suspend fun byId(id: String): TripEntity? = db.tripDao().byId(id)
 

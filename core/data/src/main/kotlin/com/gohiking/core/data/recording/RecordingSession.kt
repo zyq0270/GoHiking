@@ -15,6 +15,11 @@ import com.gohiking.core.data.alert.AlertSettings
 import com.gohiking.core.data.alert.AlertSettingsProvider
 import com.gohiking.core.data.alert.AlertVoice
 import com.gohiking.core.data.alert.MarkerDraft
+import com.gohiking.core.data.blind.BlindSample
+import com.gohiking.core.data.blind.BlindSpokenMarks
+import com.gohiking.core.data.blind.BlindVoice
+import com.gohiking.core.data.blind.BlindVoiceEngine
+import com.gohiking.core.data.blind.BlindVoiceSettings
 import com.gohiking.core.data.stats.CalorieCalculator
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.location.LocationProvider
@@ -22,6 +27,8 @@ import com.gohiking.core.location.altitude.AltitudeFusion
 import com.gohiking.core.location.altitude.AltitudeFuserFactory
 import com.gohiking.core.location.altitude.RealAltitudeFuserFactory
 import com.gohiking.core.location.altitude.ThresholdAccumulator
+import com.gohiking.core.location.compass.CompassProvider
+import com.gohiking.core.location.compass.CompassProviderFactory
 import com.gohiking.core.location.geo.GeoMath
 import com.gohiking.core.location.sampler.TrackSampler
 import com.gohiking.core.location.step.StepSource
@@ -47,6 +54,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -72,6 +81,12 @@ class RecordingSession @Inject constructor(
     private val settingsRepository: SettingsRepository,
     // H-3/D10：海拔融合器有逐场状态 → 注入**工厂**，每场 start()/恢复时新建，绝不跨场继承
     private val altitudeFuserFactory: AltitudeFuserFactory = RealAltitudeFuserFactory,
+    // 盲步 F-BLIND-06：设备朝向（罗盘）。不用 LocationFix.bearing —— 那是 GPS 航迹方向，
+    // 站着不动时无意义，原地转身也不变，用它画箭头会给出错误指引。
+    // 用**工厂**而非单例：旋转向量坐标重映射依赖当前屏幕旋转，且传感器监听只在盲步期间存活。
+    // ⚠ 不给默认值：Dagger 对 Kotlin 默认参数与 @Provides 绑定的优先级并非本仓可依赖的行为，
+    // 去掉默认值可强制走唯一的绑定来源（core/data/di/AppModule.kt#provideCompassProviderFactory）。
+    private val compassProviderFactory: CompassProviderFactory,
 ) {
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
     val state: StateFlow<SessionState> = _state.asStateFlow()
@@ -98,6 +113,23 @@ class RecordingSession @Inject constructor(
 
     /** 提醒播报事件（M3-B TTS 消费；已按 voiceEnabled 裁剪，F-ALERT-06） */
     val speakEvents: SharedFlow<AlertVoice> = _speakEvents.asSharedFlow()
+
+    // —— 盲步（F-BLIND-08）：语音播报事件 ——
+    private val _blindSpeakEvents = MutableSharedFlow<BlindVoice>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** 盲步播报事件（剩余距离节点 / 到达 / 方向）；由盲步行走页消费并播报 */
+    val blindSpeakEvents: SharedFlow<BlindVoice> = _blindSpeakEvents.asSharedFlow()
+
+    /** 罗盘订阅任务（仅盲步行走期间存在；离开即取消，避免陀螺仪后台空转耗电） */
+    private var compassJob: Job? = null
+    /** 当前场次的罗盘实例（工厂产出，结束即 close 释放传感器监听） */
+    private var compassProvider: CompassProvider? = null
+    /** 最新设备朝向（度，正北为 0）；null = 罗盘不可用 */
+    @Volatile
+    private var deviceHeadingDeg: Double? = null
 
     // 提醒引擎（DEV §4.9）：海拔打点累加器与统计累加器独立（冻结决策 5）
     private var alertEngine = AlertEngine(alertSettingsProvider.settings.value)
@@ -127,6 +159,22 @@ class RecordingSession @Inject constructor(
     private var movingSecBySegment = mutableMapOf<Int, Long>() // 逐段运动秒数（DEV 决策 14 / §4.12）
     private var lastSampleTsMs: Long? = null
     private var maxSpeedMps: Double? = null
+
+    // —— 盲步（F-BLIND-15）——
+    /** 盲步上下文；null = 普通记录 */
+    private var blindContext: BlindContext? = null
+    /** 是否已到达揭晓 */
+    private var revealed = false
+    /** 盲步播报基准（剩余距离节点已播报的值；崩溃恢复需回灌） */
+    private var blindSpokenMarks: BlindSpokenMarks = BlindSpokenMarks()
+
+    /** 盲步播报引擎（纯逻辑，便于单测） */
+    private val blindVoiceEngine = BlindVoiceEngine(BlindVoiceSettings(enabled = true))
+
+    /** 盲步语音开关（跟随设置项，随设置变更即时生效；F-BLIND-09） */
+    private val blindVoiceEnabled: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.blindVoiceEnabled }
+        .stateIn(scope, SharingStarted.Eagerly, true)
 
     private var sampler = TrackSampler()
     private var statAccumulator = ThresholdAccumulator(10.0) // 无气压计阈值 10m；有气压计 3m（§4.3.1）
@@ -162,6 +210,10 @@ class RecordingSession @Inject constructor(
     private val bufferLock = Any()
     // markers 被 UI 线程（markSummit/dropMarker）与 Default 线程（addAlertMarker）并发写
     private val markersLock = Any()
+    // stop() 是 suspend 且中途有 IO，串行化「停止」这一动作：
+    // 盲步行走页的「结束本次」既有点击又有长按，两条路径可能几乎同时进来；
+    // 没有这把锁时两个调用都会通过 `as? SessionState.Active` 判断，产出两份 draft。
+    private val stopMutex = Mutex()
     private var lastFlushAtMs: Long = 0
     private var lastStatePersistAtMs: Long = 0
 
@@ -171,7 +223,7 @@ class RecordingSession @Inject constructor(
     val droppedCount: Int get() = locationProvider.droppedCount
 
     /** —— 开始记录（F-REC-01/02）—— */
-    fun start(name: String, plannedRouteId: String?) {
+    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {
         if (_state.value !is SessionState.Idle && _state.value !is SessionState.Finished) return
         // 气压计探测（DEV §4.4）：Sensor.TYPE_PRESSURE 定义在 Sensor 类上，
         // 通过 SensorManager.getDefaultSensor 判断气压计是否可用
@@ -182,6 +234,9 @@ class RecordingSession @Inject constructor(
         this.plannedRouteId = plannedRouteId
         this.planName = null
         this.name = name
+        this.blindContext = blindContext
+        this.revealed = false
+        this.blindSpokenMarks = BlindSpokenMarks()
         startedAtMs = System.currentTimeMillis()
         currentSegment = 0
         lastPausedAtMs = null
@@ -234,9 +289,16 @@ class RecordingSession @Inject constructor(
             pointCount = 0,
             alertsEnabled = alertSettingsProvider.settings.value.masterEnabled,
             markers = emptyList(),
+            walkType = if (blindContext != null) "BLIND" else "NORMAL",
+            blindContext = blindContext,
+            remainingDistanceM = blindContext?.straightDistanceM ?: 0.0,
         )
         startLocationCollection()
-        Timber.i("记录开始 id=%s hasBarometer=%s", tripId, hasBarometer)
+        startCompassIfBlind()
+        Timber.i(
+            "记录开始 id=%s hasBarometer=%s walkType=%s",
+            tripId, hasBarometer, if (blindContext != null) "BLIND" else "NORMAL",
+        )
     }
 
     /** —— 暂停（F-REC-04）：停止定位省电；anchor 与累加值保留 —— */
@@ -253,6 +315,7 @@ class RecordingSession @Inject constructor(
         altitudeFuser?.onSessionPause()
         stepSource?.pause()
         unregisterPressureListener()
+        stopCompass() // 暂停期间不采方向（省电，且暂停时方向无意义）
         scope.launch { flushBuffer(force = true) }
         scope.launch { persistSessionState() }
         _state.value = s.copy(status = "PAUSED", pausedAtMs = lastPausedAtMs)
@@ -275,6 +338,7 @@ class RecordingSession @Inject constructor(
         stepSource?.resume()
         if (hasBarometer) registerPressureListener()
         startLocationCollection()
+        startCompassIfBlind()
         _state.value = s.copy(
             status = "RECORDING",
             pausedAtMs = null,
@@ -300,8 +364,8 @@ class RecordingSession @Inject constructor(
     }
 
     /** —— 停止（F-REC-06/07）：产出 TripDraft；save 落库 / discard 丢弃 —— */
-    suspend fun stop(): TripDraft? {
-        val s = _state.value as? SessionState.Active ?: return null
+    suspend fun stop(): TripDraft? = stopMutex.withLock {
+        val s = _state.value as? SessionState.Active ?: return@withLock null
         if (s.isRecording) {
             locationProvider.stop()
             tickJob?.cancel()
@@ -333,14 +397,22 @@ class RecordingSession @Inject constructor(
         } else {
             null
         }
+        // 盲步上下文取局部快照：blindContext 是可变属性，不能 smart cast
+        val blind = blindContext
+        // F-REC-08：未命名（空）→ 关联计划线路取计划名，否则日期 + 时间命名（F-PLAN-44）
+        // 盲步（F-BLIND-16）：用「盲步 · <地点名>」，未揭晓则「盲步 · 未揭晓」
+        val autoName = if (blind != null) {
+            blind.targetLabel?.takeIf { it.isNotBlank() }
+                ?.let { context.getString(com.gohiking.core.resources.R.string.blind_trip_name, it) }
+                ?: context.getString(com.gohiking.core.resources.R.string.blind_trip_name_unrevealed)
+        } else {
+            planName ?: DATE_TIME_FORMAT.format(
+                java.time.Instant.ofEpochMilli(startedAtMs).atZone(java.time.ZoneId.systemDefault())
+            )
+        }
         val trip = TripEntity(
             id = s.tripId,
-            // F-REC-08：未命名（空）→ 关联计划线路取计划名，否则日期 + 时间命名（F-PLAN-44）
-            name = s.name.ifBlank {
-                planName ?: DATE_TIME_FORMAT.format(
-                    java.time.Instant.ofEpochMilli(startedAtMs).atZone(java.time.ZoneId.systemDefault())
-                )
-            },
+            name = s.name.ifBlank { autoName },
             note = null,
             plannedRouteId = plannedRouteId,
             startTime = startedAtMs,
@@ -363,13 +435,33 @@ class RecordingSession @Inject constructor(
             hasBarometer = hasBarometer,
             status = "FINISHED",
             createdAt = now,
+            walkType = if (blind != null) "BLIND" else "NORMAL",
         )
+        // 盲步信息（F-BLIND-16）：与 trip 同事务落库
+        val blindEntity = blind?.let { bc ->
+            com.gohiking.core.database.entity.BlindWalkEntity(
+                tripId = s.tripId,
+                targetLat = bc.targetLat,
+                targetLng = bc.targetLng,
+                targetLabel = bc.targetLabel,
+                targetKind = bc.targetKind,
+                startLat = bc.startLat,
+                startLng = bc.startLng,
+                plannedDistM = bc.straightDistanceM,
+                plannedPathM = bc.pathDistanceM,
+                seed = bc.seed,
+                mode = bc.mode,
+                createdAt = startedAtMs,
+                revealedAt = if (revealed) now else null,
+            )
+        }
         val finalMarkers = synchronized(markersLock) { markers.toList() }
         val draft = TripDraft(
             trip = trip,
             markers = finalMarkers,
             droppedCount = droppedCount,
             pointCount = pointCount,
+            blindWalk = blindEntity,
         )
         collectJob?.cancel()
         collectJob = null
@@ -379,18 +471,21 @@ class RecordingSession @Inject constructor(
         stepsCollectJob = null
         releaseStepSource()
         unregisterPressureListener()
+        stopCompass()
         tripId = null
         _state.value = SessionState.Finished(draft)
         Timber.i("记录停止 distance=%.1fm points=%d markers=%d", distance, pointCount, finalMarkers.size)
-        return draft
+        return@withLock draft
     }
 
-    /** 保存：一个大事务 insert trip → insert markers → delete recording_state（DEV §3.4） */
+    /** 保存：一个大事务 insert trip → insert markers → insert blind_walk → delete recording_state（DEV §3.4） */
     suspend fun save(draft: TripDraft): Boolean = withContext(Dispatchers.IO) {
         try {
             db.withTransaction {
                 db.tripDao().insert(draft.trip)
                 if (draft.markers.isNotEmpty()) db.markerDao().insertAll(draft.markers)
+                // 盲步信息与 trip 同事务：半截数据（trip 有、blind_walk 无）会让揭晓页拿不到目标
+                draft.blindWalk?.let { db.blindWalkDao().insert(it) }
                 db.recordingStateDao().clear()
             }
             _state.value = SessionState.Idle
@@ -468,6 +563,16 @@ class RecordingSession @Inject constructor(
         )
         altitudeFuser = altitudeFuserFactory.create(snap.hasBarometer)
             .also { it.restoreRef(snap.altitudeRefM, snap.pressureRefHpa) }
+        // 盲步崩溃恢复（盲步 F-BLIND-17）：目标点不变、播报基准不重复播（A-10）。
+        // 解析失败按「普通记录」处理 —— 宁可丢掉盲步上下文，也不能让会话恢复失败。
+        val restoredBlind = snap.blindContextJson?.let { raw ->
+            runCatching { Json.decodeFromString(BlindContext.serializer(), raw) }.getOrNull()
+        }
+        blindContext = restoredBlind
+        revealed = false
+        blindSpokenMarks = snap.blindSpokenMarksJson?.let { raw ->
+            runCatching { Json.decodeFromString(BlindSpokenMarks.serializer(), raw) }.getOrNull()
+        } ?: BlindSpokenMarks()
         currentSteps = -1
         stepSource = StepSourceFactory.create(context, hasPermission = true).also { src ->
             stepsCollectJob?.cancel()
@@ -493,16 +598,133 @@ class RecordingSession @Inject constructor(
             pointCount = 0,
             alertsEnabled = alertSettingsProvider.settings.value.masterEnabled,
             markers = restoredMarkers, // N-30
+            // 盲步崩溃恢复（盲步 F-BLIND-17）：恢复后仍是盲步记录，类型与上下文都要延续
+            walkType = if (restoredBlind != null) "BLIND" else "NORMAL",
+            blindContext = restoredBlind,
+            remainingDistanceM = restoredBlind?.straightDistanceM ?: 0.0,
         )
         startLocationCollection()
+        startCompassIfBlind()
         Timber.w(
-            "崩溃恢复 tripId=%s segment=%d markers=%d",
-            snap.tripId, snap.currentSegment + 1, restoredMarkers.size,
+            "崩溃恢复 tripId=%s segment=%d markers=%d blind=%s",
+            snap.tripId, snap.currentSegment + 1, restoredMarkers.size, restoredBlind != null,
         )
         return true
     }
 
     // —— 内部 ——
+
+    /**
+     * 盲步到达判定（盲步 F-BLIND-10）。
+     *
+     * 阈值规则：基础半径 20 m；**定位精度比阈值还小时收紧到实际精度**。
+     * 精度差（> 20 m）时**不放大**阈值 —— 放大只会导致还没到就揭晓，
+     * 且揭晓地点与实际位置严重不符。收紧是唯一安全的选择。
+     */
+    private fun isBlindArrived(remainingM: Double, accuracyM: Float): Boolean {
+        val threshold = if (accuracyM < BLIND_ARRIVE_MIN_RADIUS_M) {
+            accuracyM.toDouble()
+        } else {
+            BLIND_ARRIVE_RADIUS_M
+        }
+        return remainingM <= threshold
+    }
+
+    /** 盲步播报与到达事件派发（盲步 F-BLIND-08） */
+    private fun emitBlindVoice(
+        remainingM: Double,
+        absoluteBearingDeg: Double,
+        fix: com.gohiking.core.location.LocationFix,
+        s: SessionState.Active,
+    ) {
+        val relative = s.relativeBearingDeg
+        val voiceOn = blindVoiceEnabled.value
+        val result = blindVoiceEngine.onSample(
+            BlindSample(
+                remainingDistanceM = remainingM,
+                relativeBearingDeg = relative,
+                timestampMs = fix.timestampMs,
+            ),
+            blindSpokenMarks,
+        )
+        blindSpokenMarks = result.marks
+        if (voiceOn) {
+            result.events.forEach { _blindSpeakEvents.tryEmit(it) }
+        }
+
+        // 到达：判定一次就锁定（revealed 粘滞），避免定位抖动反复触发
+        if (!revealed && isBlindArrived(remainingM, fix.accuracyM)) {
+            revealed = true
+            val arrived = blindVoiceEngine.onArrived(blindContext?.targetLabel, blindSpokenMarks)
+            blindSpokenMarks = arrived.marks
+            if (voiceOn) {
+                arrived.events.forEach { _blindSpeakEvents.tryEmit(it) }
+            }
+            val cur = _state.value as? SessionState.Active
+            if (cur != null) _state.value = cur.copy(revealed = true)
+            Timber.i("盲步到达 revealed=true remaining=%.1fm", remainingM)
+        }
+    }
+
+    /**
+     * 盲步才订阅罗盘（盲步 F-BLIND-06）。
+     *
+     * **只在盲步行走时注册**：陀螺仪一直转，普通记录期间挂着纯属浪费电。
+     * 暂停时也停 —— 暂停期间定位已停，方向提示没有意义。
+     */
+    private fun startCompassIfBlind() {
+        stopCompass()
+        if (blindContext == null) return
+        val provider = try {
+            compassProviderFactory.create()
+        } catch (t: Throwable) {
+            Timber.w(t, "罗盘创建失败，降级为绝对方位角")
+            null
+        }
+        if (provider == null || !provider.available) {
+            deviceHeadingDeg = null
+            provider?.close()
+            setCompassAvailable(false)
+            return
+        }
+        compassProvider = provider
+        setCompassAvailable(true)
+        compassJob = scope.launch {
+            try {
+                provider.headingDeg.collect { heading ->
+                    deviceHeadingDeg = heading
+                    // 罗盘变化时刷新相对角（相对角 = 目标方位角 − 设备朝向）
+                    val s = _state.value as? SessionState.Active ?: return@collect
+                    val relative = if (heading == null) {
+                        null
+                    } else {
+                        GeoMath.normalizeBearingDeg(s.absoluteBearingDeg - heading)
+                    }
+                    _state.value = s.copy(relativeBearingDeg = relative)
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Timber.w(t, "罗盘订阅失败，降级为绝对方位角")
+                setCompassAvailable(false)
+            }
+        }
+    }
+
+    /** 把罗盘可用性写回状态（UI 据此决定「相对箭头」还是「绝对方位角 + 文字」） */
+    private fun setCompassAvailable(available: Boolean) {
+        val cur = _state.value as? SessionState.Active ?: return
+        if (cur.compassAvailable == available) return
+        _state.value = cur.copy(compassAvailable = available)
+    }
+
+    private fun stopCompass() {
+        compassJob?.cancel()
+        compassJob = null
+        deviceHeadingDeg = null
+        // 释放传感器监听：陀螺仪空转耗电严重，离开盲步必须注销
+        compassProvider?.close()
+        compassProvider = null
+    }
 
     /** 气压采样 → AltitudeFuser（仅 hasBarometer 时注册；暂停期间注销） */
     private fun registerPressureListener() {
@@ -648,6 +870,19 @@ class RecordingSession @Inject constructor(
         pointCount += 1
         val s = _state.value as? SessionState.Active
         if (s != null) {
+            // —— 盲步：距目标的剩余距离与方位（F-BLIND-05/06）——
+            // 与轨迹点同源（同一个 fix），保证「通知栏 / 行走页 / 揭晓页」三处数值永远一致。
+            val blind = blindContext
+            val remaining = if (blind != null) {
+                GeoMath.distanceMeters(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
+            } else {
+                s.remainingDistanceM
+            }
+            val absoluteBearing = if (blind != null) {
+                GeoMath.bearingDeg(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
+            } else {
+                s.absoluteBearingDeg
+            }
             _state.value = s.copy(
                 distanceM = distanceM,
                 ascentM = statAccumulator.ascent,
@@ -661,7 +896,14 @@ class RecordingSession @Inject constructor(
                 currentAltitudeM = if (sample.quality == 0) altitude else s.currentAltitudeM,
                 stepCount = currentSteps,
                 stepWire = stepSource?.wire ?: StepWire.UNAVAILABLE,
+                remainingDistanceM = remaining,
+                absoluteBearingDeg = absoluteBearing,
+                revealed = revealed || (blind != null && isBlindArrived(remaining, fix.accuracyM)),
             )
+            // 盲步播报与到达（F-BLIND-08/10）：只在有效点触发
+            if (blind != null && sample.quality == 0) {
+                emitBlindVoice(remaining, absoluteBearing, fix, s)
+            }
         }
         // emit 采样事件给地图绘制（失败即丢，不影响记录主链路）
         _samples.tryEmit(
@@ -790,6 +1032,15 @@ class RecordingSession @Inject constructor(
                     markAnchorM = alertEngine.currentElevationAnchor(),
                     movingSecBySegmentJson = movingSecBySegment.entries
                         .joinToString(",", prefix = "{", postfix = "}") { (k, v) -> "\"$k\":$v" },
+                    // 盲步崩溃恢复（盲步 F-BLIND-17）：目标上下文 + 播报基准
+                    blindContextJson = blindContext?.let { ctx ->
+                        runCatching { Json.encodeToString(BlindContext.serializer(), ctx) }.getOrNull()
+                    },
+                    blindSpokenMarksJson = blindContext?.let {
+                        runCatching {
+                            Json.encodeToString(BlindSpokenMarks.serializer(), blindSpokenMarks)
+                        }.getOrNull()
+                    },
                     updatedAt = lastStatePersistAtMs,
                 ),
             )
@@ -815,5 +1066,13 @@ class RecordingSession @Inject constructor(
         // Active 状态下每秒 bump 一次，驱动 UI 时长/速度刷新（copy 相同值也触发 collector）
         val s = _state.value as? SessionState.Active ?: return
         _state.value = s.copy()
+    }
+
+    private companion object {
+        /** 盲步到达基础半径（米；盲步 F-BLIND-10） */
+        const val BLIND_ARRIVE_RADIUS_M = 20.0
+
+        /** 定位精度优于该值时按实际精度收紧阈值（米） */
+        const val BLIND_ARRIVE_MIN_RADIUS_M = 10.0f
     }
 }

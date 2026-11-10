@@ -277,6 +277,84 @@
     <string name="hist_splits_km">Km %1$d</string>
     <string name="hist_splits_gain_no">Gain %1$d</string>
 
+    <!-- 盲步 blind_* / tts_blind_*（盲步 F-BLIND-01~26） -->
+    <string name="blind_entry">Blind walk</string>
+    <string name="blind_entry_desc">Random destination · follow the arrow</string>
+    <string name="blind_distance_short">Short</string>
+    <string name="blind_distance_medium">Medium</string>
+    <string name="blind_distance_long">Long</string>
+    <string name="blind_distance_tier">Distance tier</string>
+    <string name="blind_move_mode">Movement mode</string>
+    <string name="blind_location_failed">Location unavailable — can\'t create a destination</string>
+    <string name="blind_action_end">Finish</string>
+    <!-- Hold hint for the finish button (tap = confirm dialog, hold 1.5 s = end immediately) -->
+    <string name="blind_end_hint">Hold 1.5 s to end now</string>
+    <!-- Shown when the map is off: makes the missing map read as a deliberate blind mode -->
+    <string name="blind_map_hidden_note">Blind mode · direction and distance only</string>
+    <string name="blind_filter_all">All</string>
+    <string name="blind_reveal_coord">Lat %1$s · Lng %2$s</string>
+    <string name="blind_reveal_plan_saved">Saved as a planned route</string>
+    <!-- 盲步进行中的通知标题（只显示已走距离，不剧透目标，盲步 F-BLIND-17） -->
+    <string name="rec_notif_blind">Blind walk</string>
+    <!-- 八向方位词：0=北 1=东北 2=东 3=东南 4=南 5=西南 6=西 7=西北 -->
+    <string-array name="blind_cardinals">
+        <item>N</item>
+        <item>NE</item>
+        <item>E</item>
+        <item>SE</item>
+        <item>S</item>
+        <item>SW</item>
+        <item>W</item>
+        <item>NW</item>
+    </string-array>
+    <string name="blind_mode_walk">Walking</string>
+    <string name="blind_mode_bike">Cycling</string>
+    <string name="blind_remaining">Remaining</string>
+    <string name="blind_walked">Walked</string>
+    <string name="blind_compass_unavailable">No orientation sensor — distance only</string>
+    <string name="blind_arrive_radius">Arrival radius</string>
+    <string name="blind_reveal_title">You made it</string>
+    <string name="blind_reveal_unknown_place">Unknown place</string>
+    <string name="blind_reveal_again">Walk again</string>
+    <string name="blind_reveal_finish">Finish &amp; save</string>
+    <string name="blind_reveal_save_plan">Save as planned route</string>
+    <string name="blind_generating">Finding a destination…</string>
+    <string name="blind_generate_failed">No reachable destination nearby. Try elsewhere.</string>
+    <string name="blind_history_badge">Blind walk</string>
+    <string name="blind_history_filter">Blind walk</string>
+    <string name="blind_trip_name">Blind walk · %1$s</string>
+    <string name="blind_trip_name_unrevealed">Blind walk · Unrevealed</string>
+    <string name="blind_night_hint">It\'s dark out there. Stay safe.</string>
+    <string name="blind_voice_on">Voice guidance</string>
+    <string name="blind_voice_off">Voice guidance off</string>
+    <string name="blind_settings_group">Blind walk</string>
+    <string name="blind_setting_default_distance">Default distance</string>
+    <string name="blind_setting_default_mode">Default mode</string>
+    <string name="blind_setting_voice">Voice guidance</string>
+    <string name="blind_setting_show_map">Show map while walking (reveals your position)</string>
+    <!-- POI 兜底关键词：不是 UI 文案，是对高德 POI 数据源的查询词，两侧都放中文 -->
+    <string-array name="blind_poi_fallback_keywords">
+        <item>公园</item>
+        <item>广场</item>
+        <item>路口</item>
+        <item>停车场</item>
+        <item>景区</item>
+        <item>学校</item>
+        <item>医院</item>
+        <item>超市</item>
+    </string-array>
+    <string name="tts_blind_remaining">%1$d meters to go</string>
+    <string name="tts_blind_arrived">You have arrived</string>
+    <string name="tts_blind_arrived_place">You have arrived at %1$s</string>
+    <string name="tts_blind_direction_front">Target ahead</string>
+    <string name="tts_blind_direction_front_right">Target ahead and to the right</string>
+    <string name="tts_blind_direction_right">Target to the right</string>
+    <string name="tts_blind_direction_back_right">Target behind and to the right</string>
+    <string name="tts_blind_direction_back">Target behind</string>
+    <string name="tts_blind_direction_back_left">Target behind and to the left</string>
+    <string name="tts_blind_direction_left">Target to the left</string>
+    <string name="tts_blind_direction_front_left">Target ahead and to the left</string>
+
     <!-- 计划 plan_*（P-03 选点与搜索，F-PLAN-01~09） -->
     <string name="error_generic">Something went wrong. Please try again.</string>
 

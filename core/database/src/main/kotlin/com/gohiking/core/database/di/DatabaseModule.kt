@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.MIGRATIONS
+import com.gohiking.core.database.dao.BlindWalkDao
 import com.gohiking.core.database.dao.ElevationCacheDao
 import com.gohiking.core.database.dao.MarkerDao
 import com.gohiking.core.database.dao.MediaDao
@@ -43,4 +44,6 @@ object DatabaseModule {
     @Provides fun recordingStateDao(db: GhDatabase): RecordingStateDao = db.recordingStateDao()
 
     @Provides fun elevationCacheDao(db: GhDatabase): ElevationCacheDao = db.elevationCacheDao()
+
+    @Provides fun blindWalkDao(db: GhDatabase): BlindWalkDao = db.blindWalkDao()
 }

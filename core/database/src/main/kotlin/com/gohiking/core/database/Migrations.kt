@@ -66,7 +66,55 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+/**
+ * 盲步功能（盲步 F-BLIND-16）：
+ * - trip 表增 walkType 列，区分普通记录与盲步记录（历史页可筛选，F-BLIND-18）
+ * - 新建 blind_walk 表，承载盲步的目标与揭晓信息
+ * - 增 (walkType, startTime) 索引，让「按类型筛选 + 按时间排序」同走一个索引
+ *
+ * ⚠ 迁移只做「加列 + 建表 + 加索引」，不动任何既有列的类型与可空性。
+ * ⚠ 加列带 DEFAULT 'NORMAL'，既有记录迁移后一律为普通记录。
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `trip` ADD COLUMN `walkType` TEXT NOT NULL DEFAULT 'NORMAL'")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `blind_walk` (" +
+                "`tripId` TEXT NOT NULL, " +
+                "`targetLat` REAL NOT NULL, `targetLng` REAL NOT NULL, " +
+                "`targetLabel` TEXT, `targetKind` TEXT NOT NULL, " +
+                "`startLat` REAL NOT NULL, `startLng` REAL NOT NULL, " +
+                "`plannedDistM` REAL NOT NULL, `plannedPathM` REAL, " +
+                "`seed` INTEGER NOT NULL, `mode` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, `revealedAt` INTEGER, " +
+                "PRIMARY KEY(`tripId`), " +
+                "FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_trip_walkType_startTime` ON `trip` (`walkType`, `startTime`)",
+        )
+    }
+}
+
+/**
+ * 盲步崩溃恢复（盲步 F-BLIND-17）：recording_state 增两列。
+ * - `blindContextJson`：盲步目标上下文（目标坐标 / 起点 / 种子 / 模式）
+ *   → 记录中杀进程后恢复，**目标点不变**（A-10）；
+ * - `blindSpokenMarksJson`：播报基准（200m / 50m / 已到达 / 上次方向播报）
+ *   → 恢复后**不重复播报**已播过的节点（A-10）。
+ *
+ * ⚠ 只加可空列，不动任何既有列的类型与可空性；普通记录写入 null。
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `blindContextJson` TEXT")
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `blindSpokenMarksJson` TEXT")
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
+    MIGRATION_3_4,
+    MIGRATION_4_5,
 )

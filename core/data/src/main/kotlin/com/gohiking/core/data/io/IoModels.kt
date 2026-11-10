@@ -148,6 +148,28 @@ data class MediaJson(
     val durationMs: Long? = null,
 )
 
+/**
+ * 盲步信息（盲步 F-BLIND-16）。
+ *
+ * 独立段而非往 trip 里塞 6 列：trip 是所有记录的公共表，盲步字段只对一部分记录有意义。
+ * 坐标随 `trip.crs` 一起转换（导出 WGS-84 时逐点转换，导入时转回 GCJ-02）。
+ */
+@Serializable
+data class BlindWalkJson(
+    val targetLat: Double? = null,
+    val targetLng: Double? = null,
+    val targetLabel: String? = null,
+    val targetKind: String? = null, // POI / REVERSE_GEOCODE / COORDINATE
+    val startLat: Double? = null,
+    val startLng: Double? = null,
+    val plannedDistM: Double? = null,
+    val plannedPathM: Double? = null, // 路径规划失败时为 null（绝不写 0）
+    val seed: Long? = null,
+    val mode: String? = null, // WALK / BIKE
+    val createdAt: Long? = null,
+    val revealedAt: Long? = null, // null = 未揭晓
+)
+
 /** splits 为计算型字段透传（F-IO-09 默认全含；导入不落库，冻结决策 14） */
 @Serializable
 data class TripJson(
@@ -164,6 +186,7 @@ data class TripJson(
     val endTime: String? = null,
     val status: String? = null,
     val hasBarometer: Boolean? = null,
+    val walkType: String? = null, // NORMAL / BLIND（盲步 F-BLIND-18）
     val stats: TripStatsJson? = null,
     val legs: TripLegsJson? = null,
     val segments: List<SegmentJson> = emptyList(),
@@ -171,6 +194,7 @@ data class TripJson(
     val markers: List<MarkerJson> = emptyList(),
     val alertSettings: AlertSettingsJson? = null,
     val plannedRoute: PlannedRouteJson? = null,
+    val blindWalk: BlindWalkJson? = null,
     val media: List<MediaJson> = emptyList(),
     val splits: JsonElement? = null,
 )
@@ -259,6 +283,8 @@ data class TripBundle(
     val points: List<com.gohiking.core.database.entity.TrackPointEntity>,
     val markers: List<com.gohiking.core.database.entity.MarkerEntity>,
     val media: List<com.gohiking.core.database.entity.MediaRefEntity>,
+    /** 盲步信息（盲步 F-BLIND-16）；普通记录为 null */
+    val blindWalk: com.gohiking.core.database.entity.BlindWalkEntity? = null,
 )
 
 data class PlannedRouteBundle(

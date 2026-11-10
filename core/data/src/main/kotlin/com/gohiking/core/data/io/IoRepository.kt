@@ -219,6 +219,8 @@ class IoRepository @Inject constructor(
             ),
             splits = splitsJson(tripId, trip.hasBarometer),
             generator = generator,
+            // 盲步信息（盲步 F-BLIND-16）：普通记录为 null
+            blindWalk = db.blindWalkDao().byTripId(tripId),
         )
     }
 

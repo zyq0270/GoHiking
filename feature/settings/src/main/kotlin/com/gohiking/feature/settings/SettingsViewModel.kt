@@ -235,6 +235,32 @@ class SettingsViewModel(
                 ),
             ),
         ),
+        // 盲步（盲步 F-BLIND-21）
+        SettingGroupUi(
+            titleRes = R.string.blind_settings_group,
+            items = listOf(
+                SettingItemUi.Number(
+                    key = "blind_default_distance",
+                    titleRes = R.string.blind_setting_default_distance,
+                    value = s.blindDefaultDistanceM,
+                    min = AppSettings.BLIND_DISTANCE_RANGE.first,
+                    max = AppSettings.BLIND_DISTANCE_RANGE.last,
+                    step = AppSettings.BLIND_DISTANCE_STEP,
+                    suffixRes = R.string.set_unit_m,
+                ),
+                SettingItemUi.Select(
+                    key = "blind_default_mode",
+                    titleRes = R.string.blind_setting_default_mode,
+                    options = listOf(
+                        OptionUi(AppSettings.BLIND_MODE_WALK, R.string.blind_mode_walk),
+                        OptionUi(AppSettings.BLIND_MODE_BIKE, R.string.blind_mode_bike),
+                    ),
+                    selected = s.blindDefaultMode,
+                ),
+                SettingItemUi.Switch("blind_voice", R.string.blind_setting_voice, s.blindVoiceEnabled),
+                SettingItemUi.Switch("blind_show_map", R.string.blind_setting_show_map, s.blindShowMap),
+            ),
+        ),
     )
 
     /**
@@ -271,6 +297,9 @@ class SettingsViewModel(
                     repository.setIoExtraFormats(if (checked) setOf("GPX") else emptySet())
                 "io_backup_media" -> repository.setIoBackupIncludeMedia(checked)
                 "io_backup_checksum" -> repository.setIoBackupIncludeChecksum(checked)
+                // 盲步（盲步 F-BLIND-21）
+                "blind_voice" -> repository.setBlindVoiceEnabled(checked)
+                "blind_show_map" -> repository.setBlindShowMap(checked)
             }
         }
     }
@@ -290,6 +319,8 @@ class SettingsViewModel(
                 "map_track_width" -> repository.setMapTrackWidth(value)
                 "io_export_crs" -> repository.setIoExportCrs(value)
                 "io_conflict_policy" -> repository.setIoImportConflictPolicy(value)
+                // 盲步（盲步 F-BLIND-21）
+                "blind_default_mode" -> repository.setBlindDefaultMode(value)
             }
         }
     }
@@ -300,6 +331,8 @@ class SettingsViewModel(
                 "body_weight_kg" -> repository.setBodyWeightKg(value)
                 "alert_distance_interval" -> repository.setAlertDistanceIntervalM(value)
                 "alert_altitude_interval" -> repository.setAlertAltitudeIntervalM(value)
+                // 盲步（盲步 F-BLIND-21）
+                "blind_default_distance" -> repository.setBlindDefaultDistanceM(value)
             }
         }
     }

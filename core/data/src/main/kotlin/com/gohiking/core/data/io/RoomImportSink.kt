@@ -31,12 +31,16 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
                 db.trackPointDao().deleteOf(bundle.trip.id)
                 db.markerDao().deleteOf(bundle.trip.id)
                 db.mediaDao().deleteRefsOf(bundle.trip.id)
+                // 盲步信息随行程一起删（外键 CASCADE 也会兜底，显式删除避免遗留）
+                db.blindWalkDao().deleteOf(bundle.trip.id)
                 db.tripDao().deleteById(bundle.trip.id)
             }
             db.tripDao().insert(bundle.trip)
             if (bundle.points.isNotEmpty()) db.trackPointDao().insertAll(bundle.points)
             if (bundle.markers.isNotEmpty()) db.markerDao().insertAll(bundle.markers)
             bundle.media.forEach { db.mediaDao().insertRef(it) }
+            // 盲步信息与行程同事务（盲步 F-BLIND-16）
+            bundle.blindWalk?.let { db.blindWalkDao().insert(it) }
         }
     }
 

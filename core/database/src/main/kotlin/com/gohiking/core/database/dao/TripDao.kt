@@ -21,6 +21,20 @@ interface TripDao {
     @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC")
     fun observeFinished(): Flow<List<TripEntity>>
 
+    /**
+     * 按记录类型筛选（盲步 F-BLIND-18）。
+     * @param walkType null = 不过滤（全部）；否则 "NORMAL" / "BLIND"
+     *
+     * 走 DAO 而非内存过滤：列表与汇总统计必须用同一套 WHERE 条件，
+     * 否则「列表筛了但汇总没筛」会出现口径不一致（DEV §4.12 口径纪律）。
+     */
+    @Query(
+        "SELECT * FROM trip WHERE status = 'FINISHED' " +
+            "AND (:walkType IS NULL OR walkType = :walkType) " +
+            "ORDER BY startTime DESC",
+    )
+    fun observeFinishedByType(walkType: String?): Flow<List<TripEntity>>
+
     /** 导出全量用（F-IO-02）：所有 FINISHED 记录 */
     @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC")
     suspend fun finishedAll(): List<TripEntity>
@@ -40,6 +54,18 @@ interface TripDao {
             "FROM trip WHERE status = 'FINISHED'",
     )
     fun observeSummary(): Flow<TripSummaryRow>
+
+    /**
+     * 按记录类型的汇总统计（盲步 F-BLIND-18）。
+     *
+     * 与 [observeFinishedByType] 用**同一套 WHERE 条件** —— 列表筛了汇总没筛会出现口径不一致。
+     */
+    @Query(
+        "SELECT COUNT(*) AS c, COALESCE(SUM(distanceM),0) AS d, " +
+            "COALESCE(SUM(durationSec),0) AS t, COALESCE(SUM(totalAscentM),0) AS a " +
+            "FROM trip WHERE status = 'FINISHED' AND (:walkType IS NULL OR walkType = :walkType)",
+    )
+    fun observeSummaryByType(walkType: String?): Flow<TripSummaryRow>
 
     @Query("DELETE FROM trip WHERE id = :id")
     suspend fun deleteById(id: String)

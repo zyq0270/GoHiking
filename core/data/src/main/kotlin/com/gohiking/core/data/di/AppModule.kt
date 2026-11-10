@@ -10,6 +10,8 @@ import com.gohiking.core.location.source.AmapLocationSource
 import com.gohiking.core.location.source.FusedLocationSource
 import com.gohiking.core.location.altitude.AltitudeFuserFactory
 import com.gohiking.core.location.altitude.RealAltitudeFuserFactory
+import com.gohiking.core.location.compass.CompassProviderFactory
+import com.gohiking.core.location.compass.RotationVectorCompassProvider
 import com.gohiking.core.location.source.SwitchingLocationProvider
 import dagger.Module
 import dagger.Provides
@@ -62,6 +64,17 @@ object AppModule {
     @Provides
     @Singleton
     fun provideAltitudeFuserFactory(): AltitudeFuserFactory = RealAltitudeFuserFactory
+
+    /**
+     * 罗盘**工厂**（盲步 F-BLIND-06）：每场盲步新建一个 [RotationVectorCompassProvider]
+     * ——它构造时读取当前屏幕旋转做坐标重映射，且传感器监听只应在盲步行走期间存活。
+     * 设备没有 `TYPE_ROTATION_VECTOR` 时工厂仍返回实例，由实现自己把 `available` 报 false，
+     * UI 走「绝对方位角 + 文字方向」降级链（不静默失败）。
+     */
+    @Provides
+    @Singleton
+    fun provideCompassProviderFactory(@ApplicationContext context: Context): CompassProviderFactory =
+        CompassProviderFactory { RotationVectorCompassProvider.create(context) }
 }
 
 @Module

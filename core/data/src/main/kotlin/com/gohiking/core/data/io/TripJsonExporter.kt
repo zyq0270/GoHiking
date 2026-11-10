@@ -1,5 +1,6 @@
 package com.gohiking.core.data.io
 
+import com.gohiking.core.database.entity.BlindWalkEntity
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.MediaRefEntity
 import com.gohiking.core.database.entity.PlannedLegEntity
@@ -33,6 +34,8 @@ object TripJsonExporter {
         splits: JsonObject? = null,
         generator: GeneratorInfo? = null,
         exportedAtMs: Long = System.currentTimeMillis(),
+        /** 盲步信息（盲步 F-BLIND-16）；普通记录为 null */
+        blindWalk: BlindWalkEntity? = null,
     ): TripEnvelope {
         val convert: (Double, Double) -> Pair<Double, Double> = when (crs) {
             "WGS-84" -> { lat, lng -> CoordinateConverter.gcj02ToWgs84(lat, lng) }
@@ -85,6 +88,7 @@ object TripJsonExporter {
                 endTime = IoCodecs.toIso(trip.endTime),
                 status = trip.status,
                 hasBarometer = trip.hasBarometer,
+                walkType = trip.walkType,
                 stats = stats,
                 // L-11：PRD 7.3 的 trip.legs 此前只声明、从不导出（恒为 null），与 schema 不符。
                 // 这里复用 F-REC-37 的上下山切分（以时间上最后一个 SUMMIT 为界）填充。
@@ -96,6 +100,7 @@ object TripJsonExporter {
                 markers = markers.sortedBy { it.timestamp }.map { m -> m.toMarkerJson(convert) },
                 alertSettings = alertSettings,
                 plannedRoute = plannedRoute?.toJson(plannedLegs, plannedWaypoints, convert),
+                blindWalk = blindWalk?.toBlindWalkJson(convert),
                 media = media.map { it.toMediaJson(convert) },
                 splits = splits,
             ),
@@ -192,6 +197,26 @@ object TripJsonExporter {
             uri = uri,
             note = note,
             durationMs = durationMs,
+        )
+    }
+
+    /** 盲步信息 → JSON（坐标随 crs 一起转换，盲步 F-BLIND-16） */
+    private fun BlindWalkEntity.toBlindWalkJson(convert: (Double, Double) -> Pair<Double, Double>): BlindWalkJson {
+        val (tLat, tLng) = convert(targetLat, targetLng)
+        val (sLat, sLng) = convert(startLat, startLng)
+        return BlindWalkJson(
+            targetLat = tLat,
+            targetLng = tLng,
+            targetLabel = targetLabel,
+            targetKind = targetKind,
+            startLat = sLat,
+            startLng = sLng,
+            plannedDistM = plannedDistM,
+            plannedPathM = plannedPathM,
+            seed = seed,
+            mode = mode,
+            createdAt = createdAt,
+            revealedAt = revealedAt,
         )
     }
 

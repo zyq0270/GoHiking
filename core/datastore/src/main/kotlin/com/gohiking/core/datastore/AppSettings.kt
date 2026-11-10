@@ -40,6 +40,13 @@ data class AppSettings(
     val barometerHintShown: Boolean = false, // F-REC-62（只弹一次）
     val stepAlgorithmWarnAccepted: Boolean = false, // F-REC-71
     val manualAltitudeCalibrationM: Double? = null, // F-REC-64
+    // 盲步（盲步 F-BLIND-21）
+    val blindDefaultDistanceM: Int = 1500, // 默认目标直线距离（米）；300–5000，步进 100
+    val blindDefaultMode: String = "WALK", // WALK / BIKE
+    val blindVoiceEnabled: Boolean = true, // 盲步语音播报开关（与提醒语音相互独立）
+    // 默认 **关闭**：底图会暴露位置（定位点 + 已走轨迹），开了就不算「盲」了。
+    // 想看底图的用户可在设置里显式打开。
+    val blindShowMap: Boolean = false, // 行走页是否显示底图（默认关闭 = 真盲步）
 ) {
     companion object {
         const val LANGUAGE_SYSTEM = "system"
@@ -51,6 +58,12 @@ data class AppSettings(
         const val ALTITUDE_INTERVAL_STEP = 10
         const val ALTITUDE_INTERVAL_MIN_NO_BAROMETER = 30 // F-REC-63
         val BODY_WEIGHT_RANGE = 30..200
+
+        // 盲步（盲步 F-BLIND-21）
+        val BLIND_DISTANCE_RANGE = 300..5000
+        const val BLIND_DISTANCE_STEP = 100
+        const val BLIND_MODE_WALK = "WALK"
+        const val BLIND_MODE_BIKE = "BIKE"
     }
 
     /**
@@ -64,7 +77,18 @@ data class AppSettings(
         val altMin = if (hasBarometer) ALTITUDE_INTERVAL_RANGE.first else ALTITUDE_INTERVAL_MIN_NO_BAROMETER
         val altitude = ((alertAltitudeIntervalM / a) * a).coerceIn(altMin, ALTITUDE_INTERVAL_RANGE.last)
         val weight = bodyWeightKg.coerceIn(BODY_WEIGHT_RANGE.first, BODY_WEIGHT_RANGE.last)
-        return copy(alertDistanceIntervalM = distance, alertAltitudeIntervalM = altitude, bodyWeightKg = weight)
+        // 盲步默认距离：步进 100 并 clamp 到 300–5000
+        val bs = BLIND_DISTANCE_STEP
+        val blindDist = ((blindDefaultDistanceM / bs) * bs)
+            .coerceIn(BLIND_DISTANCE_RANGE.first, BLIND_DISTANCE_RANGE.last)
+        val blindMode = if (blindDefaultMode == BLIND_MODE_BIKE) BLIND_MODE_BIKE else BLIND_MODE_WALK
+        return copy(
+            alertDistanceIntervalM = distance,
+            alertAltitudeIntervalM = altitude,
+            bodyWeightKg = weight,
+            blindDefaultDistanceM = blindDist,
+            blindDefaultMode = blindMode,
+        )
     }
 }
 
@@ -98,4 +122,9 @@ object SettingsKeys {
     const val BAROMETER_HINT_SHOWN = "barometer_hint_shown"
     const val STEP_ALGORITHM_WARN_ACCEPTED = "step_algorithm_warn_accepted"
     const val MANUAL_ALTITUDE_CALIBRATION_M = "manual_altitude_calibration_m"
+    // 盲步（盲步 F-BLIND-21）
+    const val BLIND_DEFAULT_DISTANCE_M = "blind_default_distance_m"
+    const val BLIND_DEFAULT_MODE = "blind_default_mode"
+    const val BLIND_VOICE_ENABLED = "blind_voice_enabled"
+    const val BLIND_SHOW_MAP = "blind_show_map"
 }

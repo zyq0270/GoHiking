@@ -17,6 +17,8 @@ import androidx.room.PrimaryKey
         Index(value = ["startTime"]),
         Index(value = ["status", "startTime"]),
         Index(value = ["name", "startTime"]),
+        // 盲步 F-BLIND-18：历史页按类型筛选 + 按 startTime 排序同走此索引
+        Index(value = ["walkType", "startTime"]),
     ],
 )
 data class TripEntity(
@@ -44,6 +46,9 @@ data class TripEntity(
     val hasBarometer: Boolean,
     val status: String,
     val createdAt: Long,
+    // 盲步 F-BLIND-16：NORMAL 普通记录 / BLIND 盲步记录。枚举落库为 String（DEV §3.3）。
+    // 既有记录迁移时为 NORMAL。
+    val walkType: String = "NORMAL",
 )
 
 /**

@@ -276,6 +276,84 @@
     <string name="hist_splits_km">第 %1$d 公里</string>
     <string name="hist_splits_gain_no">第 %1$d 段</string>
 
+    <!-- 盲步 blind_* / tts_blind_*（盲步 F-BLIND-01~26） -->
+    <string name="blind_entry">盲步</string>
+    <string name="blind_entry_desc">随机目的地 · 只看方向和距离</string>
+    <string name="blind_distance_short">短途</string>
+    <string name="blind_distance_medium">中途</string>
+    <string name="blind_distance_long">长途</string>
+    <string name="blind_distance_tier">距离档位</string>
+    <string name="blind_move_mode">运动方式</string>
+    <string name="blind_location_failed">定位失败，无法生成盲步目的地</string>
+    <string name="blind_action_end">结束本次</string>
+    <!-- 结束按钮的长按提示（点击走确认弹窗，长按 1.5 秒直接结束） -->
+    <string name="blind_end_hint">长按 1.5 秒直接结束</string>
+    <!-- 无底图时的说明行：让「看不到地图」显得是刻意的盲行模式，而不是功能缺失 -->
+    <string name="blind_map_hidden_note">盲行模式 · 只显示方向和距离</string>
+    <string name="blind_filter_all">全部</string>
+    <string name="blind_reveal_coord">北纬 %1$s · 东经 %2$s</string>
+    <string name="blind_reveal_plan_saved">已存为计划线路</string>
+    <!-- 盲步进行中的通知标题（只显示已走距离，不剧透目标，盲步 F-BLIND-17） -->
+    <string name="rec_notif_blind">盲步进行中</string>
+    <!-- 八向方位词：0=北 1=东北 2=东 3=东南 4=南 5=西南 6=西 7=西北 -->
+    <string-array name="blind_cardinals">
+        <item>北</item>
+        <item>东北</item>
+        <item>东</item>
+        <item>东南</item>
+        <item>南</item>
+        <item>西南</item>
+        <item>西</item>
+        <item>西北</item>
+    </string-array>
+    <string name="blind_mode_walk">步行</string>
+    <string name="blind_mode_bike">骑行</string>
+    <string name="blind_remaining">还剩</string>
+    <string name="blind_walked">已走</string>
+    <string name="blind_compass_unavailable">设备无方向传感器，仅显示距离</string>
+    <string name="blind_arrive_radius">到达范围</string>
+    <string name="blind_reveal_title">已到达</string>
+    <string name="blind_reveal_unknown_place">未知地点</string>
+    <string name="blind_reveal_again">再走一个</string>
+    <string name="blind_reveal_finish">结束并保存</string>
+    <string name="blind_reveal_save_plan">存为计划线路</string>
+    <string name="blind_generating">正在寻找目的地…</string>
+    <string name="blind_generate_failed">附近没有找到可达的目的地，换个位置试试。</string>
+    <string name="blind_history_badge">盲步</string>
+    <string name="blind_history_filter">盲步</string>
+    <string name="blind_trip_name">盲步 · %1$s</string>
+    <string name="blind_trip_name_unrevealed">盲步 · 未揭晓</string>
+    <string name="blind_night_hint">天已经黑了，注意安全。</string>
+    <string name="blind_voice_on">语音引导</string>
+    <string name="blind_voice_off">语音引导已关闭</string>
+    <string name="blind_settings_group">盲步</string>
+    <string name="blind_setting_default_distance">默认距离</string>
+    <string name="blind_setting_default_mode">默认方式</string>
+    <string name="blind_setting_voice">语音引导</string>
+    <string name="blind_setting_show_map">行走时显示底图（会暴露位置）</string>
+    <!-- POI 兜底关键词：不是 UI 文案，是对高德 POI 数据源的查询词，两侧都放中文 -->
+    <string-array name="blind_poi_fallback_keywords">
+        <item>公园</item>
+        <item>广场</item>
+        <item>路口</item>
+        <item>停车场</item>
+        <item>景区</item>
+        <item>学校</item>
+        <item>医院</item>
+        <item>超市</item>
+    </string-array>
+    <string name="tts_blind_remaining">还剩 %1$d 米</string>
+    <string name="tts_blind_arrived">已到达目的地</string>
+    <string name="tts_blind_arrived_place">已到达 %1$s</string>
+    <string name="tts_blind_direction_front">目标在正前方</string>
+    <string name="tts_blind_direction_front_right">目标在右前方</string>
+    <string name="tts_blind_direction_right">目标在右边</string>
+    <string name="tts_blind_direction_back_right">目标在右后方</string>
+    <string name="tts_blind_direction_back">目标在正后方</string>
+    <string name="tts_blind_direction_back_left">目标在左后方</string>
+    <string name="tts_blind_direction_left">目标在左边</string>
+    <string name="tts_blind_direction_front_left">目标在左前方</string>
+
     <!-- 计划 plan_*（P-03 选点与搜索，F-PLAN-01~09） -->
     <string name="error_generic">出了点问题，请重试。</string>
 

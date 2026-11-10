@@ -1,4 +1,4 @@
-package com.gohiking.feature.recording
+package com.gohiking.core.common.tts
 
 import android.content.Context
 import android.media.AudioAttributes
@@ -16,6 +16,11 @@ import java.util.Locale
  * - 引擎不可用 / 初始化失败 → 静默降级不播报不报错（F-ALERT-43）；
  * - 独立系统服务，不触碰 GPS 采集链路（F-ALERT-44）。
  * 非线程安全：仅主线程（记录页组合内）使用；[shutdown] 必须在离开组合时调用。
+ *
+ * 2026-11-10 由 `feature/recording` 上移至 `core/common`（盲步 F-BLIND-08 前置改造 PRE-1）：
+ * DEV §2.1 规定「`:feature:*` 之间不得互相依赖」，而 `:feature:blindwalk` 同样需要语音播报。
+ * 上移后 feature/recording 与 feature/blindwalk 都从 core 依赖，feature 之间保持零依赖。
+ * 本类只依赖 Android framework 类，不引入任何 Gradle 依赖、不引入 UI 框架。
  */
 class TtsSpeaker(context: Context) {
 

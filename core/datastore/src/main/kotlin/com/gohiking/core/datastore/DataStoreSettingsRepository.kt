@@ -51,6 +51,11 @@ interface SettingsRepository {
     suspend fun setBarometerHintShown(v: Boolean)
     suspend fun setStepAlgorithmWarnAccepted(v: Boolean)
     suspend fun setManualAltitudeCalibrationM(v: Double?)
+    // 盲步（盲步 F-BLIND-21）
+    suspend fun setBlindDefaultDistanceM(v: Int)
+    suspend fun setBlindDefaultMode(v: String)
+    suspend fun setBlindVoiceEnabled(v: Boolean)
+    suspend fun setBlindShowMap(v: Boolean)
     suspend fun resetToDefault() // F-SET-03
 }
 
@@ -99,6 +104,14 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             barometerHintShown = this[booleanPreferencesKey(k.BAROMETER_HINT_SHOWN)] ?: false,
             stepAlgorithmWarnAccepted = this[booleanPreferencesKey(k.STEP_ALGORITHM_WARN_ACCEPTED)] ?: false,
             manualAltitudeCalibrationM = this[doublePreferencesKey(k.MANUAL_ALTITUDE_CALIBRATION_M)],
+            // 盲步（盲步 F-BLIND-21）
+            blindDefaultDistanceM = this[intPreferencesKey(k.BLIND_DEFAULT_DISTANCE_M)]
+                ?: AppSettings().blindDefaultDistanceM,
+            blindDefaultMode = this[stringPreferencesKey(k.BLIND_DEFAULT_MODE)]
+                ?: AppSettings().blindDefaultMode,
+            blindVoiceEnabled = this[booleanPreferencesKey(k.BLIND_VOICE_ENABLED)]
+                ?: AppSettings().blindVoiceEnabled,
+            blindShowMap = this[booleanPreferencesKey(k.BLIND_SHOW_MAP)] ?: AppSettings().blindShowMap,
         )
     }
 
@@ -184,6 +197,24 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     override suspend fun setManualAltitudeCalibrationM(v: Double?) = edit { prefs ->
         val key = doublePreferencesKey(SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M)
         if (v == null) prefs.remove(key) else prefs[key] = v
+    }
+
+    // —— 盲步（盲步 F-BLIND-21）——
+
+    override suspend fun setBlindDefaultDistanceM(v: Int) = edit {
+        it[intPreferencesKey(SettingsKeys.BLIND_DEFAULT_DISTANCE_M)] = v
+    }
+
+    override suspend fun setBlindDefaultMode(v: String) = edit {
+        it[stringPreferencesKey(SettingsKeys.BLIND_DEFAULT_MODE)] = v
+    }
+
+    override suspend fun setBlindVoiceEnabled(v: Boolean) = edit {
+        it[booleanPreferencesKey(SettingsKeys.BLIND_VOICE_ENABLED)] = v
+    }
+
+    override suspend fun setBlindShowMap(v: Boolean) = edit {
+        it[booleanPreferencesKey(SettingsKeys.BLIND_SHOW_MAP)] = v
     }
 
     /**

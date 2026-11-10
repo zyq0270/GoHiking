@@ -82,6 +82,7 @@ import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.common.geo.PolylineJson
+import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.map.overlay.PolylineArrowTexture
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.data.alert.AlertVoice

@@ -1,0 +1,202 @@
+package com.gohiking.feature.blindwalk
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.gohiking.core.common.format.DisplayUnitProvider
+import com.gohiking.core.common.format.Formatters
+import com.gohiking.core.data.recording.BlindContext
+import com.gohiking.core.data.recording.RecordingSession
+import com.gohiking.core.data.recording.SessionState
+import com.gohiking.core.data.recording.TripDraft
+import com.gohiking.core.datastore.AppSettings
+import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.map.search.AmapSearchClient
+import com.gohiking.core.model.LatLngValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+/**
+ * 盲步行走页状态（P-19，盲步设计文档 §6.7）。
+ *
+ * ## 数据来源纪律（§6.7「数据来源纪律」表）
+ * | 数据 | 来源 | 本类**不做**的事 |
+ * | --- | --- | --- |
+ * | 剩余距离 / 方位角 | `RecordingSession.state` | 不自己订阅 `LocationProvider` 算第二份 |
+ * | 已走距离 / 时长 | `RecordingSession.state` | 不自己计时 |
+ * | 语音开关 / 是否显示底图 | `SettingsRepository.settings` | 不存本地副本 |
+ * | 目标坐标 | `RecordingSession.state` 的 `blindContext` | 不自己持有 |
+ *
+ * 单位切换（F-SET-02 / §8.2「单位切换」）通过订阅 [DisplayUnitProvider.unitsFlow] 触发重算，
+ * 因此剩余距离在设置改为英里后**立即**变 `mi`，无需重启。
+ */
+data class BlindWalkUiState(
+    /** 是否处于盲步行走中（会话非 Idle） */
+    val active: Boolean = false,
+    /** 是否已暂停 */
+    val paused: Boolean = false,
+    /** 剩余直线距离（已按当前单位格式化） */
+    val remainingDistanceText: String = "",
+    /** 目标相对**设备朝向**的角度（度，-180~+180）；null = 罗盘不可用 */
+    val relativeBearingDeg: Double? = null,
+    /** 目标相对**正北**的方位角（度，0–360）；罗盘不可用时的降级展示 */
+    val absoluteBearingDeg: Double = 0.0,
+    /** 已走距离（已按当前单位格式化） */
+    val walkedDistanceText: String = "",
+    /** 运动时长 `h:mm:ss` */
+    val elapsedText: String = "0:00:00",
+    /** 语音播报开关（跟随设置项实时生效） */
+    val voiceEnabled: Boolean = true,
+    /** 是否显示底图（`blind_show_map`；默认**关闭** —— 底图会暴露位置，关闭时才是真盲步；
+     *  关闭也不创建 MapView，省电） */
+    val showMap: Boolean = false,
+    /** 设备是否有方向传感器（决定「相对箭头」还是「绝对方位角 + 文字」降级） */
+    val compassAvailable: Boolean = false,
+    /** 是否已到达揭晓 */
+    val revealed: Boolean = false,
+    /** 目标坐标（GCJ-02）；仅揭晓面板使用，行走页**不得**展示 */
+    val targetLat: Double? = null,
+    val targetLng: Double? = null,
+    /** 目标名（生成时拿到的 POI 名，可能为 null → 揭晓时走逆地理） */
+    val targetLabel: String? = null,
+)
+
+/**
+ * 盲步行走页 ViewModel。
+ *
+ * 本项目**没有** `UiEvent` / `UiEffect` 基类（DEV §5.1 描述的是设计稿形态），
+ * 实际范式是「单个 `data class XxxUiState` + `StateFlow` + ViewModel 暴露普通方法」，
+ * 一次性 UI 效果（Toast / 弹窗）放在 Screen 局部状态。
+ */
+class BlindWalkViewModel(
+    private val session: RecordingSession,
+    private val settingsRepository: SettingsRepository,
+    /** 逆地理解析（揭晓面板的地点名）；`core:map` 无 Hilt，客户端由调用方构造传入 */
+    private val searchClient: AmapSearchClient,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(BlindWalkUiState())
+    val state: StateFlow<BlindWalkUiState> = _state.asStateFlow()
+
+    /** 行走轨迹（quality==0 的点）；揭晓面板的缩略图用 */
+    private val _walkedPath = MutableStateFlow<List<LatLngValue>>(emptyList())
+    val walkedPath: StateFlow<List<LatLngValue>> = _walkedPath.asStateFlow()
+
+    /** 揭晓地点名（逆地理解析结果 / 目标自带 POI 名）；null → UI 显示「未知地点」 */
+    private val _revealPlaceName = MutableStateFlow<String?>(null)
+    val revealPlaceName: StateFlow<String?> = _revealPlaceName.asStateFlow()
+
+    /** 当前累积轨迹所属的行程（换场时清空） */
+    private var pathTripId: String? = null
+
+    /** 当前会话的行程 id（换场时清空揭晓地点名） */
+    private var currentTripId: String? = null
+
+    /** 已发起过逆地理的行程（每场只解析一次） */
+    private var revealTripId: String? = null
+
+    init {
+        // 会话状态 + 设置 + 单位，三者任一变化都重算（单位切换必须即时生效）
+        viewModelScope.launch {
+            combine(session.state, settingsRepository.settings, DisplayUnitProvider.unitsFlow) { s, settings, _ ->
+                Triple(s, settings, Unit)
+            }.collect { (s, settings, _) -> recompute(s, settings) }
+        }
+        // 轨迹累积（揭晓缩略图）。samples 是无 replay 的 SharedFlow，
+        // 因此只能在**页面存活期间**累积 —— 盲步行走页从开始就常驻，语义正好吻合。
+        viewModelScope.launch {
+            session.samples.collect { sample ->
+                if (sample.quality != 0) return@collect
+                if (pathTripId != sample.tripId) {
+                    pathTripId = sample.tripId
+                    _walkedPath.value = emptyList()
+                }
+                _walkedPath.value = _walkedPath.value + LatLngValue(sample.lat, sample.lng)
+            }
+        }
+    }
+
+    private fun recompute(s: SessionState, settings: AppSettings) {
+        val active = s as? SessionState.Active
+        val blind = active?.blindContext
+        // 换场（「再走一个」）时清掉上一场的揭晓地点名，否则面板会短暂显示上一个目标的名字
+        if (active != null && active.tripId != currentTripId) {
+            currentTripId = active.tripId
+            _revealPlaceName.value = null
+        }
+        _state.value = BlindWalkUiState(
+            active = active != null,
+            paused = active != null && !active.isRecording,
+            remainingDistanceText = if (active != null) {
+                Formatters.distanceText(active.remainingDistanceM)
+            } else {
+                ""
+            },
+            relativeBearingDeg = active?.relativeBearingDeg,
+            absoluteBearingDeg = active?.absoluteBearingDeg ?: 0.0,
+            walkedDistanceText = if (active != null) {
+                Formatters.distanceText(active.distanceM)
+            } else {
+                ""
+            },
+            elapsedText = active?.let { Formatters.durationText(it.movingDurationSec) } ?: "0:00:00",
+            voiceEnabled = settings.blindVoiceEnabled,
+            showMap = settings.blindShowMap,
+            compassAvailable = active?.compassAvailable ?: false,
+            revealed = active?.revealed ?: false,
+            targetLat = blind?.targetLat,
+            targetLng = blind?.targetLng,
+            targetLabel = blind?.targetLabel,
+        )
+        // 到达揭晓：地点名解析一次（优先用生成时拿到的 POI 名，否则逆地理）
+        if (active?.revealed == true && revealTripId != active.tripId) {
+            revealTripId = active.tripId
+            resolvePlaceName(blind)
+        }
+    }
+
+    /**
+     * 揭晓地点名：目标自带 POI 名优先；否则逆地理解析。
+     * 解析失败返回 null → UI 显示「未知地点（坐标）」（A-7：不得留空）。
+     */
+    private fun resolvePlaceName(blind: BlindContext?) {
+        viewModelScope.launch {
+            val label = blind?.targetLabel
+            if (!label.isNullOrBlank()) {
+                _revealPlaceName.value = label
+                return@launch
+            }
+            val lat = blind?.targetLat
+            val lng = blind?.targetLng
+            if (lat == null || lng == null) return@launch
+            _revealPlaceName.value = try {
+                searchClient.regeocode(lat, lng)
+            } catch (t: Throwable) {
+                null
+            }
+        }
+    }
+
+    /** 暂停 / 继续 */
+    fun onTogglePause() {
+        val s = session.state.value as? SessionState.Active ?: return
+        if (s.isRecording) session.pause() else session.resume()
+    }
+
+    /** 语音开关（写设置项，RecordingSession 侧即时生效） */
+    fun onToggleVoice() {
+        val next = !_state.value.voiceEnabled
+        viewModelScope.launch { settingsRepository.setBlindVoiceEnabled(next) }
+    }
+
+    /** 停止本次盲步（产出 draft，交由调用方决定保存 / 丢弃） */
+    suspend fun stop(): TripDraft? = session.stop()
+
+    /** 放弃本次盲步（丢弃已落库的轨迹点与标记） */
+    suspend fun discard(draft: TripDraft) = session.discard(draft)
+
+    /** 保存本次盲步 */
+    suspend fun save(draft: TripDraft): Boolean = session.save(draft)
+}

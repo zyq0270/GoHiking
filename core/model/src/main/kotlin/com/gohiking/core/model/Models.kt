@@ -26,10 +26,66 @@ enum class AltitudeSource { BAROMETER_FUSED, GPS_ONLY, MANUAL_CALIBRATED }
 
 enum class StepSource { SENSOR_COUNTER, SENSOR_DETECTOR, ACCEL_ALGORITHM, MANUAL, UNAVAILABLE }
 
+/**
+ * 记录类型（盲步 F-BLIND-16）。枚举值是协议，不翻译（PRD 9.7.4）。
+ * 落库为 String，与 MarkerType / StepSource 等既有枚举同一套路（DEV §3.3）。
+ */
+enum class WalkType {
+    NORMAL,
+    BLIND,
+    UNKNOWN, // 兜底：解析到不认识的值时用它
+
+    ;
+
+    /** 落库 / 协议值 */
+    fun wire(): String = name
+
+    companion object {
+        /** 未知值降级为 UNKNOWN；原始字符串由调用方保留在扩展字段（PRD 7.5） */
+        fun fromWire(raw: String?): WalkType =
+            entries.firstOrNull { it.name == raw } ?: UNKNOWN
+    }
+}
+
+/** 盲步运动方式（盲步 F-BLIND-01）。本项目只接入步行路径规划，BIKE 复用步行路网校验。 */
+enum class BlindMoveMode {
+    WALK,
+    BIKE,
+}
+
+/** 盲步目标来源（盲步 F-BLIND-02/04） */
+enum class BlindTargetKind {
+    /** 路径规划校验通过的随机坐标点 */
+    COORDINATE,
+
+    /** 周边 POI 兜底 */
+    POI,
+
+    /** 逆地理解析出的地名 */
+    REVERSE_GEOCODE,
+}
+
 /** 经纬度值对象。注意：内部统一 GCJ-02（PRD 4.3），来源转换在 core:location 完成。 */
 data class LatLngValue(
     val latitude: Double,
     val longitude: Double,
+)
+
+/**
+ * 盲步目标（生成后冻结，行走过程中不变；盲步 F-BLIND-02）。
+ * 坐标统一 GCJ-02。
+ */
+data class BlindTarget(
+    val lat: Double,
+    val lng: Double,
+    val label: String?, // POI 名（可能为 null）
+    val kind: BlindTargetKind,
+    val startLat: Double,
+    val startLng: Double,
+    val straightDistanceM: Double, // 直线距离
+    val pathDistanceM: Double?, // 路径长度；不可达时为 null
+    val seed: Long, // 随机种子（可复现）
+    val mode: BlindMoveMode,
 )
 
 /** 运动记录主表领域模型（PRD 7.1 trip）。 */

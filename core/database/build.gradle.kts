@@ -10,6 +10,8 @@ android {
 
     defaultConfig {
         minSdk = 26
+        // 迁移测试（MigrationTestHelper）需要仪器化测试运行环境（DEV §7.1）
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -38,4 +40,10 @@ dependencies {
     // DI：DatabaseModule 提供 GhDatabase 与各 DAO（DEV §2.2）
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+
+    // 迁移测试（DEV §3.1 红线：每次加表/字段必须配 MigrationTestHelper 测试）
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.junit4)
 }

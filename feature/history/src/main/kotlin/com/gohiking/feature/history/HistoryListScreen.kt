@@ -58,6 +58,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.model.WalkType
 import com.gohiking.core.resources.R as CoreR
 
 /**
@@ -160,6 +161,26 @@ private fun HistoryListContent(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
+
+        // 记录类型筛选（盲步 F-BLIND-18）：全部 / 盲步
+        // 汇总统计跟随筛选（同一 WHERE 条件），不会出现「列表筛了但汇总没筛」
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = state.walkTypeFilter == null,
+                onClick = { viewModel.onEvent(HistoryListEvent.SetWalkTypeFilter(null)) },
+                label = { Text(stringResource(CoreR.string.blind_filter_all)) },
+            )
+            FilterChip(
+                selected = state.walkTypeFilter == WalkType.BLIND,
+                onClick = { viewModel.onEvent(HistoryListEvent.SetWalkTypeFilter(WalkType.BLIND)) },
+                label = { Text(stringResource(CoreR.string.blind_history_filter)) },
+            )
+        }
 
         if (state.empty) {
             // P-10 空态：居中图标 + 标题 + 说明 + 开始记录入口
@@ -289,12 +310,29 @@ private fun HistoryListContent(
                                     .weight(1f)
                                     .padding(horizontal = 10.dp, vertical = 10.dp),
                             ) {
-                                Text(
-                                    text = item.trip.name,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = item.trip.name,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                    // 盲步角标（盲步 F-BLIND-18）
+                                    if (item.trip.isBlind) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = GhColors.TagBlueBg,
+                                        ) {
+                                            Text(
+                                                text = stringResource(CoreR.string.blind_history_badge),
+                                                fontSize = 9.sp,
+                                                color = GhColors.TagBlueFg,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = item.trip.dateText,
                                     fontSize = 11.sp,

@@ -7,13 +7,17 @@ import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.database.entity.TripSummaryRow
+import com.gohiking.core.model.WalkType
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -36,6 +40,7 @@ data class TripRowUi(
     val durationText: String,
     val ascentText: String,
     val paceText: String?, // null → 「—」（F-HIS-34）
+    val isBlind: Boolean = false, // 盲步记录（列表角标，盲步 F-BLIND-18）
     val thumbPoints: List<Double> = emptyList(), // 占位：缩放后轨迹缩略图折线（lat,lng 交替），M4 实现
 )
 
@@ -53,6 +58,8 @@ data class HistoryUiState(
     val query: String = "",
     val empty: Boolean = true,
     val swipedId: String? = null, // M3 多选/滑动删除时启用
+    /** 记录类型筛选（盲步 F-BLIND-18）：null = 全部；当前只提供「全部 / 盲步」 */
+    val walkTypeFilter: WalkType? = null,
 )
 
 sealed interface HistoryListEvent {
@@ -62,8 +69,12 @@ sealed interface HistoryListEvent {
     data class Delete(val id: String) : HistoryListEvent
     data class Search(val q: String) : HistoryListEvent
     data object ToggleGroupByMonth : HistoryListEvent
+
+    /** 切换记录类型筛选（null = 全部） */
+    data class SetWalkTypeFilter(val type: WalkType?) : HistoryListEvent
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
 
     // N-07：缓存**原始 entity** 而不是已格式化的 TripRowUi。此前把 distanceText 等文案
@@ -71,19 +82,24 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
     private val rawTrips = MutableStateFlow<List<TripEntity>>(emptyList())
     private val rawSummary = MutableStateFlow<TripSummaryRow?>(null)
     private val query = MutableStateFlow("")
+    /** 记录类型筛选（盲步 F-BLIND-18）：null = 全部 */
+    private val walkTypeFilter = MutableStateFlow<WalkType?>(null)
     private val _state = MutableStateFlow(HistoryUiState())
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
 
     init {
+        // 盲步 F-BLIND-18：列表与汇总**同源**（同一 WHERE 条件），避免「列表筛了但汇总没筛」。
+        // 切换筛选时用 flatMapLatest 重新订阅 Room 流。
         viewModelScope.launch {
-            repo.observeFinished().collect { list ->
-                rawTrips.value = list
-                recompute()
-            }
-        }
-        viewModelScope.launch {
-            repo.observeSummary().collect { row ->
-                rawSummary.value = row
+            walkTypeFilter.flatMapLatest { type ->
+                val wire = type?.wire()
+                combine(
+                    repo.observeFinishedByType(wire),
+                    repo.observeSummaryByType(wire),
+                ) { trips, summary -> trips to summary }
+            }.collect { (trips, summary) ->
+                rawTrips.value = trips
+                rawSummary.value = summary
                 recompute()
             }
         }
@@ -107,6 +123,10 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
             is HistoryListEvent.Search -> query.value = event.q
             HistoryListEvent.ToggleGroupByMonth ->
                 _state.update { it.copy(groupByMonth = !it.groupByMonth) }
+            is HistoryListEvent.SetWalkTypeFilter -> {
+                walkTypeFilter.value = event.type
+                _state.update { it.copy(walkTypeFilter = event.type) }
+            }
         }
     }
 
@@ -140,6 +160,7 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
         durationText = Formatters.durationText(durationSec),
         ascentText = Formatters.metersText(totalAscentM),
         paceText = Formatters.paceText(avgPaceSecPerKm),
+        isBlind = WalkType.fromWire(walkType) == WalkType.BLIND,
     )
 
     private fun TripSummaryRow.toUi(): ListSummaryUi = ListSummaryUi(

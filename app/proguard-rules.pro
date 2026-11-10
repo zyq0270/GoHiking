@@ -22,3 +22,15 @@
 # Room 生成的实现
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
 -keep @androidx.room.Entity class * { *; }
+
+# 枚举常量的 name() 会被当作**协议值**落库或落导出文件：
+#   trip.walkType（NORMAL / BLIND）、trip.stepSource（SENSOR_COUNTER…）、
+#   trip.altitudeSource（GPS_ONLY / BAROMETER_FUSED）、blind_walk.targetKind、blind_walk.mode …
+# 一旦常量名被混淆，已落库的数据在新版本里就再也认不出来（历史筛选失效、导出文件读不回来）。
+# 因此保留本仓全部枚举的静态成员。
+-keepclassmembers enum com.gohiking.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    public static ** $VALUES;
+    public static ** *;
+}

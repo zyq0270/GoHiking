@@ -47,6 +47,22 @@ class RouteSearchClient(context: Context) {
         return attempt("V1") { requestByV1(from, to) }
     }
 
+    /**
+     * 只取**一条**步行路径（盲步 F-BLIND-03 的可达性校验用，PRE-3）。
+     *
+     * 与 [walkRoutes] 的区别：不请求 3 条备选。高德个人 Key 有 QPS 配额，
+     * 盲步是高频调用（每次生成目标都要校验），多备选既浪费配额又拉长响应时间。
+     * 实现上复用 V2 的 request 逻辑（V2 同样只返回首条即可），V2 失败时回退 V1。
+     *
+     * @return 单条路径；无路径（不可达 / 请求失败）返回 null
+     */
+    suspend fun walkRoute(from: LatLng, to: LatLng): PlannedPath? {
+        val byV2 = attempt("V2-single") { requestByV2(from, to) }
+        if (byV2.isNotEmpty()) return byV2.first()
+        val byV1 = attempt("V1-single") { requestByV1(from, to) }
+        return byV1.firstOrNull()
+    }
+
     /** 失败降级为空列表，但**取消必须原样上抛**（N-08） */
     private suspend fun attempt(tag: String, block: suspend () -> List<PlannedPath>): List<PlannedPath> =
         try {

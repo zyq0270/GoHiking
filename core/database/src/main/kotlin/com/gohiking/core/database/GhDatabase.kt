@@ -2,6 +2,7 @@ package com.gohiking.core.database
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import com.gohiking.core.database.dao.BlindWalkDao
 import com.gohiking.core.database.dao.ElevationCacheDao
 import com.gohiking.core.database.dao.MarkerDao
 import com.gohiking.core.database.dao.MediaDao
@@ -9,6 +10,7 @@ import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.dao.RecordingStateDao
 import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.database.dao.TripDao
+import com.gohiking.core.database.entity.BlindWalkEntity
 import com.gohiking.core.database.entity.ElevationCacheEntity
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.MediaIndexEntity
@@ -21,8 +23,10 @@ import com.gohiking.core.database.entity.TrackPointEntity
 import com.gohiking.core.database.entity.TripEntity
 
 /**
- * GoHiking 本地库（PRD 7.1 + DEV §3.1.1 共 10 表）。
- * 版本 2（v2 见 MIGRATION_1_2：planned_route/planned_leg 的高程与难度列改为可空，H-06）；
+ * GoHiking 本地库（PRD 7.1 + DEV §3.1.1 共 11 表）。
+ * 版本 5：
+ * - v4（MIGRATION_3_4）：盲步 F-BLIND-16 —— trip 加 walkType 列 + 新增 blind_walk 表；
+ * - v5（MIGRATION_4_5）：盲步 F-BLIND-17 —— recording_state 加盲步上下文与播报基准两列（崩溃恢复）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  */
@@ -39,8 +43,9 @@ import com.gohiking.core.database.entity.TripEntity
         MediaIndexEntity::class,
         RecordingStateEntity::class,
         ElevationCacheEntity::class,
+        BlindWalkEntity::class,
     ],
-    version = 3,
+    version = 5,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {
@@ -51,6 +56,7 @@ abstract class GhDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
     abstract fun recordingStateDao(): RecordingStateDao
     abstract fun elevationCacheDao(): ElevationCacheDao
+    abstract fun blindWalkDao(): BlindWalkDao
 
     companion object {
         const val NAME = "gohiking.db"

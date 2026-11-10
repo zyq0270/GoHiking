@@ -29,9 +29,16 @@ kotlin {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:common"))
+    // 盲步 F-BLIND-02 的目标生成器要用 core/location/geo/GeoMath 的
+    // destinationPoint / bearingDeg（PRE-7）。DEV §2.1 的目标依赖图本就是
+    // location → elevation → map（map 依赖 location），此项让代码向目标图靠拢。
+    implementation(project(":core:location"))
     // 高德官方三合一：地图 + 定位 + 搜索（D-17）。单独引 3dmap/search 会重复类冲突。
     api(libs.amap.combined)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
+
+    // 盲步解算器（BlindTargetResolver）是纯几何，可完整单测（盲步设计文档 §8.1）
+    testImplementation(libs.junit4)
 }

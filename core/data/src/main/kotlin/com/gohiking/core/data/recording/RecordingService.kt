@@ -71,7 +71,11 @@ class RecordingService : Service() {
                     if (lastNotifUpdateAtMs == 0L || now - lastNotifUpdateAtMs >= NOTIF_UPDATE_INTERVAL_MS) {
                         lastNotifUpdateAtMs = now
                         startInForeground(
-                            sessionNotification(active.distanceM, paused = !active.isRecording),
+                            sessionNotification(
+                                active.distanceM,
+                                paused = !active.isRecording,
+                                isBlind = active.blindContext != null,
+                            ),
                         )
                     }
                 }
@@ -128,9 +132,19 @@ class RecordingService : Service() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     }
 
-    /** N-55：入参是米；单位由 [Formatters.distanceText] 按「距离单位」设置决定 */
-    private fun sessionNotification(distanceM: Double, paused: Boolean): Notification {
-        val title = if (paused) getString(CoreR.string.rec_notif_paused) else getString(CoreR.string.rec_notif_recording)
+    /**
+     * N-55：入参是米；单位由 [Formatters.distanceText] 按「距离单位」设置决定。
+     *
+     * 盲步（盲步 F-BLIND-17）**不剧透**规则：通知栏只显示**已走距离**，
+     * 不显示剩余距离、不显示目标名/坐标 —— 锁屏时通知栏可见，
+     * 显示「还剩 120 m」等于半个剧透。
+     */
+    private fun sessionNotification(distanceM: Double, paused: Boolean, isBlind: Boolean = false): Notification {
+        val title = when {
+            paused -> getString(CoreR.string.rec_notif_paused)
+            isBlind -> getString(CoreR.string.rec_notif_blind)
+            else -> getString(CoreR.string.rec_notif_recording)
+        }
         val contentIntent = PendingIntent.getActivity(
             this,
             0,

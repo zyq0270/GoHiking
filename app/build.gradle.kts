@@ -150,6 +150,7 @@ dependencies {
     implementation(project(":core:resources"))
 
     implementation(project(":feature:home"))
+    implementation(project(":feature:blindwalk"))
     implementation(project(":feature:history"))
     implementation(project(":feature:io"))
     implementation(project(":feature:media"))
