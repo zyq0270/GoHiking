@@ -21,6 +21,7 @@ import com.gohiking.core.data.blind.BlindVoice
 import com.gohiking.core.data.blind.BlindVoiceEngine
 import com.gohiking.core.data.blind.BlindVoiceSettings
 import com.gohiking.core.data.stats.CalorieCalculator
+import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.location.LocationProvider
 import com.gohiking.core.location.altitude.AltitudeFusion
@@ -392,11 +393,7 @@ class RecordingSession @Inject constructor(
         val maxSpd = maxSpeedMps
         // F-HIS-33/34：分母用运动时长（不含暂停）；distance < 50m → null（导出写 null）
         val avgSpeedMps = if (distance >= 50 && movingDurationSec > 0) distance / movingDurationSec else null
-        val avgPaceSecPerKm = if (distance >= 50 && movingDurationSec > 0) {
-            (movingDurationSec / (distance / 1000.0)).toLong()
-        } else {
-            null
-        }
+        val avgPaceSecPerKm = TripStatsCalculator.avgPaceSecPerKm(distance, movingDurationSec)
         // 盲步上下文取局部快照：blindContext 是可变属性，不能 smart cast
         val blind = blindContext
         // F-REC-08：未命名（空）→ 关联计划线路取计划名，否则日期 + 时间命名（F-PLAN-44）

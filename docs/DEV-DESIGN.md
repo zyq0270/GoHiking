@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.10 |
+| 文档版本 | v1.11 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-10 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.17**（新增盲步 `F-BLIND-01` ~ `F-BLIND-26`） |
@@ -304,7 +304,7 @@ sealed class GhError(val cause: Throwable? = null) {
 
 #### 2.1.1 盲步功能模块 `:feature:blindwalk`（盲步 F-BLIND-01，＋设计补充）
 
-盲步是 v0.6.1 上线的**独立 feature 模块**，路径 `feature/blindwalk`，包名 `com.gohiking.feature.blindwalk`。
+盲步是 v0.6.0 上线的**独立 feature 模块**（v0.6.1 真机实测修复、v0.6.2 补齐揭晓面板统计项），路径 `feature/blindwalk`，包名 `com.gohiking.feature.blindwalk`。
 
 | 项 | 说明 |
 | --- | --- |
@@ -1422,7 +1422,7 @@ object LegSplitter {
 | 无登顶点 | `LegSplitter.split` 返回 `null`，详情页不显示上下山统计并给出说明（`F-REC-37`） |
 | **`splits` / `legs` 不落库** | 二者都需要完整点序列，而详情页本来就要加载全部点。**按需计算**（O(n)，10800 点 < 20ms）并做内存 `LruCache`（key = `tripId`）。这样避免为它们各加一张表，也没有「表里的值与点不一致」的风险。若实测发现慢，再考虑落库（届时要加一致性校验） |
 | 汇总统计要落库 | `trip` 表的统计字段在**保存记录时算一次**并写入；详情页只读不算，保证列表页无需加载轨迹点即可显示距离/爬升 |
-| **`avgPaceSecPerKm` 是派生字段** | 不是传感器读数、也没有独立采集通道：它是 `movingDurationSec / (distanceM / 1000)` 的**派生值**（PRD 6.5.2 口径表），随上面「汇总统计要落库」一起在保存时算一次写入 `trip` 表。详情页与导出均**只读不算**，不重复计算。<br>空值约定：`distanceM < 50m` 时无意义，界面显示「—」，导出写 **`null`**；**不得**用步数那条历史哨兵 `-1`（PRD 7.3 空值约定：哨兵只用于步数，派生数值一律 `null`，两类写法不得混用） |
+| **`avgPaceSecPerKm` 是派生字段** | 不是传感器读数、也没有独立采集通道：它是 `movingDurationSec / (distanceM / 1000)` 的**派生值**（PRD 6.5.2 口径表），随上面「汇总统计要落库」一起在保存时算一次写入 `trip` 表。详情页与导出均**只读不算**，不重复计算。<br>**唯一实现**：`TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)`（`core/data/stats/StatsCalculators.kt`）—— 落库、本地重算、分段统计与盲步揭晓面板四处都调它，同一个指标只允许有一份公式（D-37）。<br>空值约定：`distanceM < 50m` 时无意义，界面显示「—」，导出写 **`null`**；**不得**用步数那条历史哨兵 `-1`（PRD 7.3 空值约定：哨兵只用于步数，派生数值一律 `null`，两类写法不得混用） |
 
 ### 4.13 盲步目标生成（`core/map/blind/BlindDestinationGenerator.kt`）
 
@@ -1591,7 +1591,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-16 导出进度** | `ExportProgressViewModel` | `phase: Phase`、`percent: Float`、`currentItem: String?`、`done: Boolean`、`resultPath: String?`、`error: GhError?` | `Cancel`、`OpenFolder`、`Share` | `OpenShareSheet(uri)`、`Toast` |
 | **P-17 导入预览** | `ImportPreviewViewModel` | `sourceCount: Int`、`trips: Int`、`routes: Int`、`conflicts: List<ConflictRowUi>`、`suspected: List<ConflictRowUi>`、`crsConvert: CrsConvertUi?`、`policy: ConflictPolicy`、`applyToAll: Boolean`、`previewOnly: Boolean`、`restoreSettings: Boolean`（默认 `false`，`F-IO-36`）、`settingsDiff: List<SettingDiffUi>`（勾选后才计算，`F-IO-37`）、`oversizeWarning: Boolean`（ZIP > 500MB 置位，`F-IO-64`） | `PolicyChanged`、`ApplyToAllToggled`、`RestoreSettingsToggled`、`Confirm`、`Cancel` | `OpenImportProgress`、`Toast` |
 | **P-18 导入结果** | `ImportResultViewModel` | `success: Int`、`skipped: Int`、`failed: Int`、`failures: List<FailureRowUi>`（文件 + 条目 + 原因） | `RetryFailed`、`Close` | `Back` |
-| **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
+| **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / ascentText / avgPaceText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
 | **P-20 盲步揭晓面板** | —（`BlindRevealSheet` 是 Composable，回调由 P-19 的 ViewModel 驱动） | 见 §5.2.1 | `onAgain()`、`onFinish()`、`saveAsPlannedRoute()` | **无** |
 
 **P-19 / P-20（盲步行走页 / 揭晓面板）**：契约细则见 §5.2.1。
@@ -1611,6 +1611,8 @@ data class BlindWalkUiState(
     val absoluteBearingDeg: Double = 0.0,          // 相对正北（0–360°），降级展示
     val walkedDistanceText: String = "",            // 已走距离（已按当前单位格式化）
     val elapsedText: String = "0:00:00",           // 运动时长 h:mm:ss
+    val ascentText: String = "",                    // 累计爬升（已按当前单位格式化）
+    val avgPaceText: String? = null,                // 平均配速；null = 不可用（距离 < 50m）
     val voiceEnabled: Boolean = true,              // 跟随设置项实时生效
     val showMap: Boolean = false,                  // blind_show_map，默认关闭
     val compassAvailable: Boolean = false,         // 决定走降级链①还是②③
@@ -1662,12 +1664,13 @@ data class BlindWalkUiState(
 | 目标缩略图 | 170 dp 高：目标标记 + 已走轨迹（**此处允许显示目标**——到达之后目标不再是秘密，与行走页的「不剧透」硬规则互补） |
 | 实际距离 | 本场记录的实际距离 |
 | 用时 | 本场记录的运动时长 |
-| 爬升 / 配速 | 取本场记录的统计值（`TripDraft.trip` 的 `totalAscentM` / `avgPaceSecPerKm`）；**不可用时显示「—」，绝不写 0** |
+| 爬升 / 配速 | 统计区为 **2×2**（距离 / 运动时长 / 累计爬升 / 平均配速）。爬升取 `SessionState.Active.ascentM`——它就是 `statAccumulator.ascent`，与落库 `trip.totalAscentM` **同一个累加器**；配速走 `TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)`，与记录落库**同一份公式**（D-37）。距离 < 50 m 时配速不可用 → 显示「--」 |
 | 再走一个 | 走 P-19 的「再走一个」流程 |
 | 结束并保存 | 停止会话 → `save(draft)` → 退出盲步页 |
 | 存为计划线路 | 写入既有 `planned_route` + `planned_leg`（`legType = OUTBOUND`，`source = "BLIND"`），名称取「盲步 · <地点名>」；高程不可用时 `ascentM` / `descentM` / `difficulty` 写 **null**（**绝不写 0**，PRD H-06） |
 
-> ⚠ **实现现状提示**：当前 `BlindRevealSheet` 只渲染了「实际距离」与「用时」两项统计（`RevealStat`），**爬升 / 配速两项尚未在面板上渲染**（数据在 `TripDraft.trip` 里已具备）。补齐前，界面口径以已渲染的两项为准。
+> ✅ **v0.6.2 已补齐**：本节此前挂着一条「⚠ 实现现状提示」（面板只渲染距离与用时两项）。v0.6.2 起
+> 统计区为 2×2，四项齐全，`F-BLIND-11` 闭环。
 
 ### 5.3 P-08 记录页契约（最复杂，单列）
 
@@ -2567,6 +2570,7 @@ build/
 | D-34 | **盲步上下文与播报基准持久化进 `recording_state`**（Room v5 增两个可空列 `blindContextJson` / `blindSpokenMarksJson`） | 崩溃恢复后**目标点不变**、播报节点**不重复播报**；只加可空列，**不动既有列**的类型与可空性，普通记录写 null | 实现补充（2026-11-10，盲步落地时） |
 | D-35 | **语音播报决策放在 `RecordingSession` 内，UI 层只消费事件流** | 避免出现**两份播报基准**（UI 自己算一次、会话再算一次 → 恢复后重复播报）；`RecordingSession` 是唯一可变状态源（DEV §2.4） | 架构补充（2026-11-10，盲步落地时） |
 | D-36 | **底图默认关闭**（`blind_show_map` 默认 `false`） | 底图会同时暴露「当前位置」与「已走轨迹」，显示出来就不算「盲步」；保留设置项供用户显式开启，并在行走页给一行说明让「看不到地图」读起来是刻意设计而非功能缺失 | 实现补充（2026-11-10，盲步落地时） |
+| D-37 | **平均配速公式收敛为唯一实现** `TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)`：记录落库（`RecordingSession.stop()`）、本地重算（`TripStatsCalculator.compute()`）、分段统计（`SplitsCalculator.pace()`）与盲步揭晓面板四处此前各写一份同式公式，现统一调用这一处 | 归档 `docs/archive/盲步功能设计.md` §15.2 差异 13 要求 P-20 面板补「爬升 / 均配速」；补的时候发现同一公式在仓库里有 **4 份**拷贝。同一指标多份公式 = 迟早有一处被改歪而无人察觉（正是 D-30 记的那类漂移）。抽出唯一实现后，四处行为完全等价（有单测覆盖），新增的盲步面板也不必再抄一遍 | 实现补充（2026-11-10，v0.6.2 盲步揭晓面板补齐时） |
 
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
@@ -2684,3 +2688,4 @@ build/
 | v1.8 | 2026-09-21 | — | **《docs/archive/文档审阅报告-2026-09-19.md》代码侧收尾：把三条「文档写了、代码没有」的项补齐，需求总量与优先级不变。**<br>**X3 / `F-IO-64`（导入 >500MB 超限确认）**——`ImportSources.totalBytes` 汇总 SAF 实际读入的字节数，`ImportEngine.preview` 输出 `oversize` / `estimatedSec` / `fileCount`，P-17 预览页命中时展示体积与预估耗时并把确认按钮改为「仍要导入」（§9.3 D-27）。<br>**D3（高程缓存精确回配）**——配对逻辑抽成纯函数 `ElevationCacheMatcher.pair()`（DAO 的 `IN(lat) AND IN(lng)` 是笛卡尔积语义，会返回跨点错配行），格网 key 统一由 `ElevationCacheMatcher.key()` 生成，补 4 条单测（§9.3 D-28）。<br>**H-3 + D10（`AltitudeFuser` 可替身）**——抽 `AltitudeFusion` 接口与 `AltitudeFuserFactory`（Real / Fake），`RecordingSession` 改注入工厂，每场 `start()` 与崩溃恢复各 `create()` 一次；`FakeAltitudeFuser` 支持回放与透传两种模式并自带 5 条单测（§9.3 D-29）。<br>其余 67 条在 v1.7（文档侧）与 M0~M4 编码中已落地，本轮逐条回读源码复核确认。 |
 | v1.9 | 2026-09-21 | — | **《docs/archive/文档审阅报告-2026-09-19.md》P2（Low/措辞类）批次收尾，无需求与代码变更。**<br>**X7**——§4.12「实现要点」表补一行，明确 `avgPaceSecPerKm` 是 `movingDurationSec / (distanceM / 1000)` 的派生值（随汇总统计落库、详情页只读不算、`distanceM < 50m` 写 `null` 且不得用步数的 `-1` 哨兵），消除它与「汇总统计落库」表述之间的缺口（§9.3 D-30）。<br>**X8**——原型（`prototype/app.js`）为计划线路爬升补「(估算)」标注（新增 i18n 键 `p04_est_tag`：zh `(估算)` / en `(est.)`），落在 **P-04 推荐列表**候选卡、`p06` 保存页全程汇总、**P-07 计划线路列表**三处——这三处数值都来自 DEM 估算（`F-PLAN-46`）。<br>⚠ **报告原文写的「P-04/P-11」经核对为笔误**：原型 P-11 是**运动记录详情页**，其爬升是记录实测值（且已有「海拔来源」标签），若标注「(估算)」会直接违反 `F-PLAN-46`「不得与记录页的实测爬升并列展示而不作区分」；真正显示计划爬升的第二页是 **P-07**。本版按 P-04 / P-06 / P-07 处理，P-11 保持原样。<br>另复核确认 P2 批次其余项（X4 / X5 / D11 / D16 / D19）此前已落地。 |
 | v1.10 | 2026-11-10 | — | **新增「盲步」功能的设计归档（与 PRD v1.17 同步）**：盲步功能已实现、已提交、已发布为 **v0.6.1**，本版把已落地的实现规格补进本文档，使其与代码一致。<br>**新增内容**：① **§2.1.1** 新增模块 `:feature:blindwalk`（只依赖 `core:*`，不依赖任何 `feature:*`；`core:map` 新增 `core:location` 依赖）；② **§2.2.1** 新增公开接口 `TtsSpeaker`（由 `feature/recording` 上移到 `core/common/tts/`）、`WalkType` / `BlindMoveMode` / `BlindTargetKind` / `BlindTarget`；③ **§3.1** 数据库版本 **3 → 5**，迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`**（`trip` 增 `walkType` + 新建 `blind_walk` 表 + 增 `(walkType, startTime)` 索引）→ **`MIGRATION_4_5`**（`recording_state` 增 `blindContextJson` / `blindSpokenMarksJson` 两列）；④ **§3.1.1 ④** 新增 `blind_walk` 表结构（12 列，字段/类型/约束/说明全列）；⑤ **§3.2** 新增 `BlindWalkDao` 与 `TripDao.observeFinishedByType`（列表与汇总统计**同源同口径**）；⑥ **§3.5.1** 新增 4 个设置项 `blind_default_distance_m` / `blind_default_mode` / `blind_voice_enabled` / `blind_show_map`（底图**默认关闭**）及 `AppSettings.validate()` 的 clamp 规则；⑦ **§4.11** 参数总表补 9 条盲步参数；⑧ **§4.13** 盲步目标生成（圆环采样 + 步行路径规划可达性校验 + POI 兜底 + 可复现种子）与 **§4.14** 方位与到达判定（罗盘降级链三级、到达半径 20 m、播报节点 200/50 m、方向节流 30 s / 45°）；⑨ **§5.2 / §5.2.1** 新增 **P-19 盲步行走页**、**P-20 盲步揭晓面板**页面契约（按实际代码的「`UiState` + `StateFlow` + ViewModel 普通方法」范式，**无 `UiEvent` / `UiEffect` 基类**）；⑩ **§6.3** 传感器表补 `TYPE_ROTATION_VECTOR`；⑪ **§9.3** 新增 **D-31 ~ D-36** 六条实现层决策登记。<br>**本版不复制 PRD 需求正文**，一律以 `F-BLIND-01` ~ `F-BLIND-26` 编号引用 PRD。 |
+| v1.11 | 2026-11-10 | — | **盲步揭晓面板（P-20）补齐「累计爬升」与「平均配速」，`F-BLIND-11` 闭环**（实现随 **v0.6.2** 落地）。<br>**背景**：`docs/archive/盲步功能设计.md` §15.2 差异 13 与 `docs/archive/README.md` 的归档遗留表都挂着这一条 —— 设计稿 §6.3 线框与 PRD `F-BLIND-11` 都要求揭晓面板显示爬升与均配速，而 `BlindRevealSheet` 的统计区此前只接了 `distanceText` / `elapsedText`。<br>**改动**：① **§5.2.1** `BlindWalkUiState` 新增 `ascentText` / `avgPaceText` 两字段；② **§5.2.1 P-20** 统计区由 1×2 扩为 **2×2**（距离 / 运动时长 / 累计爬升 / 平均配速），距离 < 50 m 时配速显示「--」；爬升取 `SessionState.Active.ascentM`（与落库 `trip.totalAscentM` **同一个** `statAccumulator`），配速走 `TripStatsCalculator.avgPaceSecPerKm`（与记录落库**同一份**公式）；③ **§4.12** `avgPaceSecPerKm` 行补「唯一实现」落点；④ **§9.3** 新增 **D-37**（平均配速公式由 4 处拷贝收敛为 1 处）。<br>**本版不改 PRD** —— `F-BLIND-11` 的需求正文本就是对的，本次只是让实现追上需求。 |

@@ -92,6 +92,20 @@ class StatsCalculatorsTest {
         assertEquals(3.0, stats.totalDescentM, 0.5)
     }
 
+    // —— 平均配速唯一实现（D-37）——
+
+    @Test
+    fun `pace - canonical formula and null boundaries`() {
+        // 1 km / 600 s → 600 秒/公里
+        assertEquals(600L, TripStatsCalculator.avgPaceSecPerKm(1_000.0, 600L))
+        // 距离 < 50m → null（配速无意义，F-HIS-34）
+        assertNull(TripStatsCalculator.avgPaceSecPerKm(49.9, 600L))
+        // 恰好 50m → 有值
+        assertEquals((600 / 0.05).toLong(), TripStatsCalculator.avgPaceSecPerKm(50.0, 600L))
+        // 运动时长为 0 → null
+        assertNull(TripStatsCalculator.avgPaceSecPerKm(1_000.0, 0L))
+    }
+
     // —— CalorieCalculator ——
 
     @Test

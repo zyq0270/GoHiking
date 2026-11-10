@@ -21,6 +21,18 @@ import com.gohiking.core.model.TripStats
  */
 object TripStatsCalculator {
 
+    /**
+     * 平均配速（秒/公里）—— **该指标的唯一定义处**。
+     *
+     * PRD 6.5.2 / F-HIS-33/34：分母用运动时长（不含暂停）；距离 < 50 m 时配速无意义 → null
+     * （界面显示「--」，导出写 null）。
+     *
+     * 记录落库（`RecordingSession.stop()`）、本地重算（[compute]）、分段统计（[SplitsCalculator]）
+     * 与盲步揭晓面板全部走这里 —— 同一个指标只允许有一份公式，否则各处会出现「同名字不同值」。
+     */
+    fun avgPaceSecPerKm(distanceM: Double, movingSec: Long): Long? =
+        if (distanceM >= 50 && movingSec > 0) (movingSec / (distanceM / 1000.0)).toLong() else null
+
     fun compute(
         points: List<TrackPointEntity>,
         markers: List<MarkerEntity>,
@@ -51,7 +63,7 @@ object TripStatsCalculator {
             maxAltitudeM = alts.maxOrNull(),
             minAltitudeM = alts.minOrNull(),
             avgSpeedMps = if (movingSec >= 1) distanceM / movingSec else null,
-            avgPaceSecPerKm = if (distanceM >= 50 && movingSec > 0) (movingSec / (distanceM / 1000.0)).toLong() else null,
+            avgPaceSecPerKm = this.avgPaceSecPerKm(distanceM, movingSec),
             maxSpeedMps = maxSpeed,
             steps = -1, // 由调用方从 trip 表回填
             caloriesKcal = CalorieCalculator.estimate(points, bodyWeightKg),
@@ -202,7 +214,7 @@ object SplitsCalculator {
     }
 
     private fun pace(distanceM: Double, movingSec: Long): Long? =
-        if (distanceM >= 50 && movingSec > 0) (movingSec / (distanceM / 1000.0)).toLong() else null
+        TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)
 }
 
 /** 上下山切分（F-REC-37）：以时间上最后一个 SUMMIT 为分界；无登顶点返回 null */

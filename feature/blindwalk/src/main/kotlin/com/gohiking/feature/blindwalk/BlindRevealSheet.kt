@@ -65,6 +65,9 @@ import kotlinx.coroutines.launch
  *
  * **此处允许显示目标** —— 到达之后目标不再是秘密。
  * 与行走页的「不剧透」硬规则（§6.4）互补：行走页不画，揭晓页画。
+ *
+ * 统计区按 F-BLIND-11 显示地点名、坐标、实际距离、运动时长、**爬升**与**均配速**；
+ * 四项数值口径与记录页（P-08）同源（爬升取同一个累加器，配速走同一个公式）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,6 +78,10 @@ fun BlindRevealSheet(
     walkedPath: List<LatLngValue>,
     distanceText: String,
     elapsedText: String,
+    /** 累计爬升（已按当前单位格式化） */
+    ascentText: String,
+    /** 平均配速；null = 不可用（距离 < 50 m），显示「--」 */
+    avgPaceText: String?,
     plannedRouteDao: PlannedRouteDao,
     onAgain: () -> Unit,
     onFinish: () -> Unit,
@@ -142,7 +149,7 @@ fun BlindRevealSheet(
                 Spacer(Modifier.height(12.dp))
             }
 
-            // 本次统计
+            // 本次统计（2×2：距离 / 运动时长 / 爬升 / 均配速 —— F-BLIND-11）
             Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface2, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)) {
                     Row {
@@ -154,6 +161,19 @@ fun BlindRevealSheet(
                         RevealStat(
                             label = stringResource(CoreR.string.rec_stat_duration),
                             value = elapsedText,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        RevealStat(
+                            label = stringResource(CoreR.string.rec_stat_climb),
+                            value = ascentText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        RevealStat(
+                            label = stringResource(CoreR.string.hist_overview_avg_pace),
+                            value = avgPaceText ?: stringResource(CoreR.string.common_stat_unknown),
                             modifier = Modifier.weight(1f),
                         )
                     }

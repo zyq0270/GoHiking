@@ -8,6 +8,7 @@ import com.gohiking.core.data.recording.BlindContext
 import com.gohiking.core.data.recording.RecordingSession
 import com.gohiking.core.data.recording.SessionState
 import com.gohiking.core.data.recording.TripDraft
+import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.map.search.AmapSearchClient
@@ -47,6 +48,10 @@ data class BlindWalkUiState(
     val walkedDistanceText: String = "",
     /** 运动时长 `h:mm:ss` */
     val elapsedText: String = "0:00:00",
+    /** 累计爬升（已按当前单位格式化）；来自 `SessionState.Active.ascentM`，与落库同源同口径 */
+    val ascentText: String = "",
+    /** 平均配速；null = 不可用（距离 < 50 m，界面显示「--」） */
+    val avgPaceText: String? = null,
     /** 语音播报开关（跟随设置项实时生效） */
     val voiceEnabled: Boolean = true,
     /** 是否显示底图（`blind_show_map`；默认**关闭** —— 底图会暴露位置，关闭时才是真盲步；
@@ -142,6 +147,17 @@ class BlindWalkViewModel(
                 ""
             },
             elapsedText = active?.let { Formatters.durationText(it.movingDurationSec) } ?: "0:00:00",
+            // F-BLIND-11：爬升与均配速同源同口径 —— 爬升直接取 `SessionState.Active.ascentM`
+            // （它就是 `statAccumulator.ascent`，与落库 `trip.totalAscentM` 同一个累加器）；
+            // 配速走 `TripStatsCalculator` 的唯一实现，与记录页保存时的算法完全一致。
+            ascentText = if (active != null) Formatters.metersText(active.ascentM) else "",
+            avgPaceText = if (active != null) {
+                Formatters.paceText(
+                    TripStatsCalculator.avgPaceSecPerKm(active.distanceM, active.movingDurationSec),
+                )
+            } else {
+                null
+            },
             voiceEnabled = settings.blindVoiceEnabled,
             showMap = settings.blindShowMap,
             compassAvailable = active?.compassAvailable ?: false,

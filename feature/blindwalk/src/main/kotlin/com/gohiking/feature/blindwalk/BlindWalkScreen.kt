@@ -414,6 +414,8 @@ fun BlindWalkScreen(
             walkedPath = walkedPath,
             distanceText = state.walkedDistanceText,
             elapsedText = state.elapsedText,
+            ascentText = state.ascentText,
+            avgPaceText = state.avgPaceText,
             plannedRouteDao = plannedRouteDao,
             onAgain = {
                 scope.launch {
