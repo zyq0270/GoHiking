@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.database.entity.MediaIndexEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,12 @@ data class PhotoMapUiState(
     val scanTotal: Int = 0,
     /** 未授 ACCESS_MEDIA_LOCATION 的照片数量（F-MEDIA-05 提示） */
     val approximateCount: Int = 0,
+    /**
+     * 本次扫描**读到**的媒体总数（含没有位置的）。
+     * 与 [photos] 的差值 = 「手机里有、但位置读不到」的条数 —— 用来区分
+     * 「手机里没有带 GPS 的照片」与「位置被系统挡住了」（2026-11-10 真机反馈）。
+     */
+    val scannedTotal: Int = 0,
 )
 
 class PhotoMapViewModel(
@@ -41,9 +48,17 @@ class PhotoMapViewModel(
 
     private var scanJob: Job? = null
 
-    /** 权限授予后调用（含重启本页时已授权的情形），幂等 */
-    fun onPermissionGranted() {
-        if (_state.value.photos != null || scanJob?.isActive == true) return
+    /**
+     * 开始扫描。[force] = true 时忽略增量指纹、全量重读 EXIF（用户手动「重新扫描」）。
+     *
+     * 幂等：已在扫且非 force 时直接返回；force 会取消进行中的扫描重来。
+     */
+    fun startScan(force: Boolean = false) {
+        if (scanJob?.isActive == true) {
+            if (!force) return
+            scanJob?.cancel()
+        }
+        if (!force && _state.value.photos != null) return
         scanJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(scanning = true) }
             try {
@@ -51,13 +66,23 @@ class PhotoMapViewModel(
                 // 一旦扫描或读取抛异常，scanning 会永远停在 true、photos 永远停在 null，
                 // 页面卡在「扫描中」且无任何错误提示。这里改成显式 try/catch/finally：
                 // 异常落日志，finally 保证 scanning 一定复位。
-                mediaRepository.rescan(appContext) { p ->
+                val result = mediaRepository.rescan(appContext, force) { p ->
                     _state.update { it.copy(scanDone = p.scanned, scanTotal = p.total) }
                 }
                 val located = mediaRepository.located()
                 val approx = located.count { it.isApproximate }
-                _state.update { it.copy(photos = located, approximateCount = approx) }
-            } catch (c: kotlinx.coroutines.CancellationException) {
+                _state.update {
+                    it.copy(
+                        photos = located,
+                        approximateCount = approx,
+                        scannedTotal = result.scanned,
+                    )
+                }
+                Timber.i(
+                    "媒体扫描完成：共 %d 条，重读 %d 条，定位 %d 条，模糊 %d 条",
+                    result.scanned, result.reread, result.located, result.approximate,
+                )
+            } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
                 Timber.e(t, "媒体扫描失败")
@@ -67,6 +92,18 @@ class PhotoMapViewModel(
                 _state.update { it.copy(scanning = false) }
             }
         }
+    }
+
+    /**
+     * 媒体权限就绪后调用（含重启本页时已授权的情形），幂等。
+     *
+     * ⚠ **不要**在这里按「上次扫过」跳过：精确位置权限（ACCESS_MEDIA_LOCATION）可能
+     * 是后来才授的，此时必须重扫才能把照片的经纬度读出来 —— 增量扫描靠
+     * `media_index.scanTrusted` 自己判断哪些行需要重读（见 [MediaScanner]）。
+     */
+    fun onPermissionGranted() {
+        if (_state.value.photos != null || scanJob?.isActive == true) return
+        startScan()
     }
 
     override fun onCleared() {

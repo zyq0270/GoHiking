@@ -74,9 +74,19 @@ class MediaRepository @Inject constructor(
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** 增量扫描（F-MEDIA-08/09）。调用方需已确认媒体权限。 */
-    suspend fun rescan(context: Context, onProgress: (suspend (MediaScanner.ScanProgress) -> Unit)? = null) =
-        scanner.rescan(hasMediaLocationAccess(context), onProgress)
+    /**
+     * 增量扫描（F-MEDIA-08/09）。调用方需已确认媒体权限。
+     *
+     * [force] = true 时忽略增量指纹、全量重读 EXIF（用户手动「重新扫描」用）。
+     * 无论哪种模式，都以**当前是否持有 ACCESS_MEDIA_LOCATION** 为准 ——
+     * 刚拿到精确位置权限时必须重读，否则旧缓存里的空位置永远补不回来
+     * （见 [MediaScanner] 与 `media_index.scanTrusted`）。
+     */
+    suspend fun rescan(
+        context: Context,
+        force: Boolean = false,
+        onProgress: (suspend (MediaScanner.ScanProgress) -> Unit)? = null,
+    ) = scanner.rescan(hasMediaLocationAccess(context), force, onProgress)
 
     /**
      * 某条记录关联的照片/视频（F-MEDIA-40/41/43）。

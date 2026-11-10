@@ -146,4 +146,47 @@ class MigrationTest {
         }
         db.close()
     }
+
+    /**
+     * MIGRATION_5_6：media_index 加 scanTrusted 列（媒体位置结论可信度）。
+     *
+     * 旧行一律迁移为 0（不可信）—— 这正是修复「用户手机里的照片都有 GPS，
+     * 照片地图却显示『未找到带位置信息的照片或视频』」的关键：升级后第一次扫描
+     * 会把这些行全部重读 EXIF，把当初没权限时缓存下来的空位置修正掉。
+     */
+    @Test
+    fun migrate5to6_mediaIndexScanTrustedDefaultsToUntrusted() {
+        helper.createDatabase(dbName, 5).apply {
+            execSQL(
+                "INSERT INTO media_index (mediaStoreId, mediaType, dateModifiedMs, uri, dateTakenMs, " +
+                    "latWgs84, lngWgs84, latGcj02, lngGcj02, isApproximate, durationMs, sizeBytes, indexedAt) " +
+                    "VALUES (1,'IMAGE',100,'content://media/1',90,39.9,116.4,39.9,116.4,0,NULL,1000,1000)",
+            )
+            execSQL(
+                "INSERT INTO media_index (mediaStoreId, mediaType, dateModifiedMs, uri, dateTakenMs, " +
+                    "latWgs84, lngWgs84, latGcj02, lngGcj02, isApproximate, durationMs, sizeBytes, indexedAt) " +
+                    "VALUES (2,'VIDEO',200,'content://media/2',NULL,NULL,NULL,NULL,NULL,0,5000,2000,2000)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 6, true, MIGRATION_5_6)
+
+        db.query("SELECT mediaStoreId, mediaType, latGcj02, scanTrusted FROM media_index ORDER BY mediaStoreId")
+            .use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+                assertEquals("IMAGE", c.getString(1))
+                // 旧行的坐标原样保留（不丢数据）
+                assertEquals(39.9, c.getDouble(2), 0.001)
+                // 但可信度一律为 0（不可信）→ 下次扫描必须重读 EXIF
+                assertEquals(0, c.getInt(3))
+                assertTrue(c.moveToNext())
+                assertEquals(2, c.getInt(0))
+                assertEquals("VIDEO", c.getString(1))
+                assertTrue("latGcj02 应仍为 null", c.isNull(2))
+                assertEquals(0, c.getInt(3))
+            }
+        db.close()
+    }
 }

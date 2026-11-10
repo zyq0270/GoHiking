@@ -46,7 +46,7 @@ interface MediaDao {
     suspend fun indexFingerprint(): List<MediaFingerprintRow>
 
     /** 全键表（F-MEDIA-09 增量比对 + 删除同步）：复合主键含 type，必须带 type 读全键 */
-    @Query("SELECT mediaStoreId, mediaType, dateModifiedMs FROM media_index")
+    @Query("SELECT mediaStoreId, mediaType, dateModifiedMs, scanTrusted FROM media_index")
     suspend fun indexKeys(): List<MediaIndexKeyRow>
 
     /** 删除单条索引（F-MEDIA-09 增量比对发现媒体已删除时同步缓存） */

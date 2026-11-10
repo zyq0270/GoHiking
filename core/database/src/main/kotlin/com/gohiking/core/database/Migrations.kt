@@ -112,9 +112,31 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+/**
+ * 媒体索引可信度标记（MIGRATION_5_6，Room v5 → v6）：
+ * - `media_index` 增 `scanTrusted` 列：**本次扫描是否持有 ACCESS_MEDIA_LOCATION 权限**。
+ *
+ * 背景（2026-11-10 真机反馈）：Android 10+ 未授 `ACCESS_MEDIA_LOCATION` 时系统会
+ * **隐藏**照片里的位置。此时扫出来的「这���照片没有位置」是**不可信的结论**，
+ * 而旧版增量扫描只看 `dateModifiedMs` → 授权之后再扫也永远跳过这些行 →
+ * 用户明明每张照片都有 GPS，照片地图却一直显示「未找到带位置信息的照片或视频」。
+ *
+ * 迁移策略：旧行一律置 `0`（不可信）→ 升级后第一次扫描会全量重读 EXIF，
+ * 把当初缓存下来的空位置一次性修正。
+ *
+ * ⚠ 只加一列，不动任何既有列的类型与可空性；`media_index` 是**可重建的缓存**
+ * （数据源是 MediaStore），即便迁移出错，用户重新授权 + 重扫也能自愈。
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `media_index` ADD COLUMN `scanTrusted` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
     MIGRATION_3_4,
     MIGRATION_4_5,
+    MIGRATION_5_6,
 )

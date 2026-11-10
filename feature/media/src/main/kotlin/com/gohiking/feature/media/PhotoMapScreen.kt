@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -136,19 +140,42 @@ fun PhotoMapScreen(
     // 口径，Android 13/14 的分支条件写得还不一样，导致「一处说有权限、一处说没有」。
     // N-24：该函数已把 Android 14 的 READ_MEDIA_VISUAL_USER_SELECTED（部分访问）算作授权。
     var mediaGranted by remember { mutableStateOf(mediaRepository.hasMediaAccess(appContext)) }
+    //
+    // ⚠ **ACCESS_MEDIA_LOCATION 必须单独申请**（2026-11-10 真机反馈修正）。
+    // Android 10+ 未授它时系统会**隐藏**照片里的经纬度（MediaStore 的经纬度列取不到、
+    // EXIF 的 GPS 标签被抹掉）→ 扫出来「每张照片都没位置」→ 页面显示「未找到带位置信息
+    // 的照片或视频」。而旧实现只在「媒体读取权限被拒」时才连带申请它 —— 可 P-01 已经
+    // 要过 READ_MEDIA_IMAGES，用户给了，这张引导卡就永远不出现，这个权限**从未被申请过**。
+    // 现在：媒体权限已就绪但精确位置权限缺失时，单独申请并给出常驻的说明卡。
+    var locationGranted by remember { mutableStateOf(mediaRepository.hasMediaLocationAccess(appContext)) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        mediaGranted = grants[Manifest.permission.READ_MEDIA_IMAGES] == true ||
-            grants[Manifest.permission.READ_MEDIA_VIDEO] == true ||
-            grants[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
-            // N-24：Android 14「选择照片」只回这一个权限，也必须算授权
-            grants[Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED] == true ||
-            mediaRepository.hasMediaAccess(appContext)
+    ) { _ ->
+        mediaGranted = mediaRepository.hasMediaAccess(appContext)
+        locationGranted = mediaRepository.hasMediaLocationAccess(appContext)
         if (mediaGranted) viewModel.onPermissionGranted()
+    }
+    // 精确位置单独一路：媒体权限已给、精确位置没给时只问这一项
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        locationGranted = mediaRepository.hasMediaLocationAccess(appContext)
+        // 拿到精确位置后重扫：上次扫描写下的「无位置」结论不可信（media_index.scanTrusted）
+        if (mediaGranted && locationGranted) viewModel.startScan()
     }
     LaunchedEffect(mediaGranted) {
         if (mediaGranted) viewModel.onPermissionGranted()
+    }
+    // 进页面时若「媒体已授权 + 精确位置未授权」，主动问一次精确位置。
+    // 不问的话用户永远看不到「为什么照片不上地图」的说明，只会看到空地图。
+    var askedLocation by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(mediaGranted, locationGranted) {
+        if (mediaGranted && !locationGranted && !askedLocation &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        ) {
+            askedLocation = true
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+        }
     }
 
     // ---- 地图（隐私红线：MapView 创建前调用 privacy 接口，幂等）----
@@ -209,6 +236,8 @@ fun PhotoMapScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // state 是委托属性，不能对 state.photos 做智能转换 —— 取一次局部值
+        val photos = state.photos
         AndroidView(
             factory = { _ ->
                 mapView.apply {
@@ -278,6 +307,19 @@ fun PhotoMapScreen(
                     }
                 }
             }
+            Spacer(Modifier.weight(1f))
+            // 重新扫描：刚拍的新照片、刚拿到精确位置权限、或用户改了照片的位置后，
+            // 都需要一个明确的重扫入口（F-MEDIA-09 的「重建索引」入口，此前只有 DAO 方法没有 UI）。
+            IconButton(
+                onClick = { viewModel.startScan(force = true) },
+                enabled = mediaGranted && !state.scanning,
+            ) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = stringResource(CoreR.string.photo_map_rescan),
+                    tint = Color.White,
+                )
+            }
         }
 
         // F-MEDIA-05：模糊位置提示
@@ -298,7 +340,7 @@ fun PhotoMapScreen(
         }
 
         // 无权限引导（F-MEDIA-04：媒体权限不进 P-01，进本页时按需申请）
-        if (state.photos == null && !state.scanning) {
+        if (!mediaGranted && !state.scanning) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 tonalElevation = 6.dp,
@@ -343,17 +385,82 @@ fun PhotoMapScreen(
             }
         }
 
-        // 空态：有权限但无带位置照片
-        if (state.photos != null && !state.scanning && state.photos!!.isEmpty()) {
+        // ⚠ 精确位置权限缺失（F-MEDIA-05，2026-11-10 真机反馈修正）：
+        // Android 10+ 系统会**隐藏**照片里的经纬度，没有这个权限就一张也上不了图。
+        // 这张卡常驻到用户授权为止 —— 否则用户只会看到「空地图」，不知道差什么。
+        if (mediaGranted && !locationGranted && !state.scanning &&
+            (photos == null || photos.isEmpty())
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    Text(
+                        stringResource(CoreR.string.photo_map_need_location),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = stringResource(CoreR.string.photo_map_need_location_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(top = 16.dp),
+                    ) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            Button(onClick = {
+                                locationPermissionLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                            }) {
+                                Text(stringResource(CoreR.string.photo_map_grant_location))
+                            }
+                        }
+                        OutlinedButton(onClick = { viewModel.startScan(force = true) }) {
+                            Text(stringResource(CoreR.string.photo_map_rescan))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 空态：扫完了但没有能上图的媒体（原型 P-12 空态：标题 + 说明 + 可操作按钮）
+        if (photos != null && !state.scanning && photos.isEmpty() && locationGranted) {
             Surface(
                 tonalElevation = 4.dp,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
             ) {
-                Text(
-                    text = stringResource(CoreR.string.photo_map_empty),
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(16.dp),
-                )
+                ) {
+                    Text(
+                        text = stringResource(CoreR.string.photo_map_empty),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = stringResource(CoreR.string.photo_map_empty_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.startScan(force = true) },
+                        modifier = Modifier.padding(top = 12.dp),
+                    ) {
+                        Text(stringResource(CoreR.string.photo_map_rescan))
+                    }
+                }
             }
         }
     }

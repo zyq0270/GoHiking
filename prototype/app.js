@@ -149,7 +149,7 @@ var STR = {
     p18_pol:'跳过（默认）', p18_pol2:'覆盖', p18_pol3:'另存副本', p18_pol4:'逐条询问',
 
     p19_walked:'已走', p19_left:'还剩', p19_note:'盲行模式 · 只显示方向和距离',
-    p19_end:'结束本次', p19_end_hint:'长按 1.5 秒直接结束', p19_again:'再走一个',
+    p19_end:'结束本次', p19_again:'再走一个',
     p19_voice:'语音播报',
 
     p20_arrive:'已到达', p20_place:'老鹰崖观景平台', p20_unknown_place:'未知地点',
@@ -251,7 +251,7 @@ var STR = {
     p18_pol:'Skip (default)', p18_pol2:'Overwrite', p18_pol3:'Save as copy', p18_pol4:'Ask each time',
 
     p19_walked:'Walked', p19_left:'Remaining', p19_note:'Blind walk · direction and distance only',
-    p19_end:'End this walk', p19_end_hint:'Hold 1.5 s to end instantly', p19_again:'Another one',
+    p19_end:'End this walk', p19_again:'Another one',
     p19_voice:'Voice guidance',
 
     p20_arrive:'Arrived', p20_place:'Eagle Cliff Overlook', p20_unknown_place:'Unknown place',
@@ -1199,7 +1199,8 @@ pages.p18 = function () {
 
 /* P-19 盲步行走页
    盲行模式：默认不渲染底图、轨迹与目标点，只给「方向 + 距离」。
-   结束本次的按钮里常驻一行小字，说明长按 1.5 秒可直接结束（点击同样有效）。 */
+   「结束本次」按钮内不再放长按提示行——与并排的「再走一个」保持等高；
+   App 侧同样只保留点击路径（长按为快捷方式，不常驻文字说明）。 */
 pages.p19 = function () {
   var paused = S.rec.paused;
   var voiceOn = S.settings.voice;
@@ -1238,11 +1239,7 @@ pages.p19 = function () {
         t('p19_note') + '</div>' +
     '</div>' +
     '<div class="acts">' +
-      '<button class="btn gray" data-go="p20" style="flex-direction:column;gap:2px">' +
-        '<span>' + t('p19_end') + '</span>' +
-        '<span style="font-size:10px;font-weight:400;color:var(--text-3);white-space:normal">' +
-          t('p19_end_hint') + '</span>' +
-      '</button>' +
+      '<button class="btn gray" data-go="p20">' + t('p19_end') + '</button>' +
       '<button class="btn pri" data-go="p02">' + t('p19_again') + '</button>' +
     '</div>' +
   '</div>';

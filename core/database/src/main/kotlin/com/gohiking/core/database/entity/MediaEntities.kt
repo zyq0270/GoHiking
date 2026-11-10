@@ -1,5 +1,6 @@
 package com.gohiking.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -47,6 +48,26 @@ data class MediaIndexEntity(
     val durationMs: Long?,
     val sizeBytes: Long?,
     val indexedAt: Long,
+    /**
+     * **本行的位置结论是否可信**（v6 新增，MIGRATION_5_6）。
+     *
+     * Android 10+ 未授 `ACCESS_MEDIA_LOCATION` 时，系统会**隐藏**照片里的位置
+     * （MediaStore 的经纬度列取不到、EXIF 的 GPS 标签被抹掉）。这样的扫描结果
+     * 不能当作「这张照片没有位置」——它只是「这次没读到」。
+     *
+     * 因此落库时记下「本次扫描是否持有精确位置权限」：
+     * - `false` → 本行的位置结论**不可信**，下次扫描必须重读 EXIF；
+     * - `true` → 结论可信（要么读到精确坐标，要么确认这张照片确实没有 GPS）。
+     *
+     * 旧行（v6 之前）一律迁移为 `0`（不可信）→ 升级后第一次扫描会全量重读，
+     * 正好把「当初没权限时缓存下来的空位置」一次性修正（2026-11-10 真机反馈：
+     * 手机里的照片都有 GPS，地图却显示「未找到带位置信息的照片或视频」）。
+     *
+     * ⚠ **放在类末尾**：迁移用 `ALTER TABLE ... ADD COLUMN`，新列必然追加在表末尾。
+     * 实体字段顺序与之一致，导出的 schema JSON 才与迁移后的真实表结构逐列对齐。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val scanTrusted: Boolean = false,
 )
 
 /** 媒体索引指纹行（增量扫描比对用） */
@@ -60,4 +81,6 @@ data class MediaIndexKeyRow(
     val mediaStoreId: Long,
     val mediaType: String,
     val dateModifiedMs: Long,
+    /** v6 新增：本行位置结论是否可信（false → 必须重读 EXIF，见 MediaIndexEntity.scanTrusted） */
+    val scanTrusted: Boolean,
 )

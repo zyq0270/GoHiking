@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.11 |
+| 文档版本 | v1.12 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-10 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.17**（新增盲步 `F-BLIND-01` ~ `F-BLIND-26`） |
@@ -423,7 +423,7 @@ object DispatchersModule {
 | 项 | 值 |
 | --- | --- |
 | 数据库名 | `gohiking.db` |
-| 版本 | **5**（迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`**，见 §3.1.2） |
+| 版本 | **6**（迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`** → **`MIGRATION_5_6`**，见 §3.1.2） |
 | 导出 schema | 开（`room.schemaLocation`），schema JSON 提交到仓库 `:core:database/schemas/` |
 | 迁移策略 | **禁止 `fallbackToDestructiveMigration`**（PRD 9.5「数据属于用户」，销毁迁移不可接受） |
 | 首次迁移时点 | v1.1 起，每加一次表/字段就 +1 版本并写一个 `Migration` |
@@ -493,6 +493,7 @@ media_index（全库媒体索引，独立于 trip）
 ├── latGcj02       REAL        可空（转换后，供地图直接用）
 ├── lngGcj02       REAL        可空
 ├── isApproximate  INTEGER     是否模糊位置（未授 ACCESS_MEDIA_LOCATION）
+├── scanTrusted    INTEGER     本行位置结论是否可信（本次扫描是否持有 ACCESS_MEDIA_LOCATION；v6 新增）
 ├── durationMs     INTEGER     视频时长
 ├── sizeBytes      INTEGER
 ├── indexedAt      INTEGER
@@ -502,7 +503,14 @@ media_index（全库媒体索引，独立于 trip）
 
 > **为什么必须是主键，不能只是唯一索引**：Room 的 `@Upsert` 依据**主键**判定「插入还是更新」。若把 `(mediaStoreId, mediaType)` 只声明为唯一索引，`@Upsert` 无法识别冲突，写入会抛约束异常。这是本项目自查发现的内部矛盾（见 §9.5-A2）。
 
-**扫描增量策略**：以 `MediaStore` 的 `DATE_MODIFIED` 与已索引的 `(mediaStoreId, dateModifiedMs)` 比对，只处理新增/变更项；提供「重建索引」入口。
+**扫描增量策略**：以 `MediaStore` 的 `DATE_MODIFIED` 与已索引的 `(mediaStoreId, mediaType)` 比对，只处理新增/变更项；提供「重新扫描」入口（照片地图页右上角 ↻，`MediaRepository.rescan(context, force = true)`）。
+
+> ⚠ **增量比对的第二个条件：`scanTrusted`（v6 新增）** —— 跳过一行**必须**同时满足「文件没变」与「上次扫描的位置结论可信」。
+> Android 10+ 未授 `ACCESS_MEDIA_LOCATION` 时，系统会**隐藏**照片里的位置（MediaStore 的经纬度列取不到、EXIF 的 GPS 标签被抹掉）——
+> 这种「没读到」**不等于**「这张照片没有位置」。若只看 `dateModifiedMs`，那批空位置会被**永久缓存**：用户后来授权了权限，
+> 扫描仍把这些行跳过，照片地图就一直显示「未找到带位置信息的照片或视频」（2026-11-10 真机反馈）。
+> 因此落库时记下「本次扫描是否持有精确位置权限」，不可信的行下次一律重读。判定抽成纯函数
+> `MediaScanner.canSkipExifRead()`，有 JVM 单测覆盖（`MediaScannerSkipTest`）。
 
 **WGS-84 与 GCJ-02 都存**：转换有成本，且地图展示要求 GCJ-02、导出要求按用户选择（PRD 4.3、`F-IO-08`）。两列都存，避免每次渲染都算。
 
@@ -542,7 +550,7 @@ elevation_cache
 
 #### 3.1.2 Room 迁移链（盲步 F-BLIND-16/17，＋设计补充）
 
-当前数据库版本 **5**，迁移链：`MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`**。
+当前数据库版本 **6**，迁移链：`MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`** → **`MIGRATION_5_6`**。
 
 | 迁移 | 改动 | 硬约束 |
 | --- | --- | --- |
@@ -550,6 +558,7 @@ elevation_cache
 | `MIGRATION_2_3` | `trip` 加 3 个索引 | 纯 `CREATE INDEX`，不改列 |
 | **`MIGRATION_3_4`**（盲步数据模型，盲步 F-BLIND-16） | ① `trip` 增 `walkType TEXT NOT NULL DEFAULT 'NORMAL'`；② 新建 `blind_walk` 表（字段见 §3.1.1 ④）；③ `trip` 增索引 `(walkType, startTime)` | **只做加列 / 建表 / 加索引**，**不动任何既有列的类型与可空性**；加列带 `DEFAULT 'NORMAL'`，既有记录迁移后**一律为普通记录** |
 | **`MIGRATION_4_5`**（盲步崩溃恢复快照，盲步 F-BLIND-17） | `recording_state` 增两个**可空** TEXT 列：`blindContextJson`（目标上下文：目标坐标 / 起点 / 种子 / 模式 → 崩溃恢复后**目标点不变**）、`blindSpokenMarksJson`（播报基准：200m / 50m / 已到达 / 上次方向播报 → 恢复后**不重复播报**） | **只加可空列**，不动既有列的类型与可空性；**普通记录写 null** |
+| **`MIGRATION_5_6`**（媒体位置结论可信度，F-MEDIA-05/09） | `media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`：**本次扫描是否持有 ACCESS_MEDIA_LOCATION 权限**。旧行一律迁移为 0（不可信） | **只加一列**，不动既有列；`media_index` 是**可重建的缓存**（数据源是 MediaStore），即便出错也能靠「重新扫描」自愈。**旧行置 0 是修复的关键**：升级后第一次扫描会把「当初没权限时缓存下来的空位置」全量重读一次 |
 
 ```kotlin
 val MIGRATIONS: Array<Migration> = arrayOf(
@@ -557,10 +566,11 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_2_3,
     MIGRATION_3_4,
     MIGRATION_4_5,
+    MIGRATION_5_6,
 )
 ```
 
-**迁移自测**（沿用本节「每次加迁移必须同时加一个 `MigrationTestHelper` 测试」的硬要求）：`MigrationTest` 覆盖 `Migration_3_4`（旧库 → 迁移 → 既有 `trip.walkType` 全为 `NORMAL`、`blind_walk` 表存在、既有数据不丢）与 `Migration_4_5`（旧库 → 迁移 → 两列可空且为 null、既有数据不丢）。
+**迁移自测**（沿用本节「每次加迁移必须同时加一个 `MigrationTestHelper` 测试」的硬要求）：`MigrationTest` 覆盖 `Migration_3_4`（旧库 → 迁移 → 既有 `trip.walkType` 全为 `NORMAL`、`blind_walk` 表存在、既有数据不丢）、`Migration_4_5`（旧库 → 迁移 → 两列可空且为 null、既有数据不丢）与 `Migration_5_6`（旧库 → 迁移 → 既有 `media_index` 行坐标不丢、`scanTrusted` 一律为 0）。
 
 ### 3.2 DAO 接口定义
 
@@ -682,10 +692,11 @@ interface MediaDao {
     @Upsert suspend fun upsertIndex(items: List<MediaIndexEntity>)
     @Query("SELECT * FROM media_index WHERE latGcj02 IS NOT NULL")
     suspend fun allLocated(): List<MediaIndexEntity>
-    @Query("SELECT * FROM media_index WHERE dateTakenMs BETWEEN :from AND :to")
+    @Query("SELECT * FROM media_index WHERE COALESCE(dateTakenMs, dateModifiedMs) BETWEEN :from AND :to")
     suspend fun inTimeRange(from: Long, to: Long): List<MediaIndexEntity>
-    @Query("SELECT mediaStoreId, dateModifiedMs FROM media_index")
-    suspend fun indexFingerprint(): List<MediaFingerprintRow>
+    /** 全键 + 位置结论可信度：增量比对与删除同步按复合主键走（§3.1.1） */
+    @Query("SELECT mediaStoreId, mediaType, dateModifiedMs, scanTrusted FROM media_index")
+    suspend fun indexKeys(): List<MediaIndexKeyRow>
     @Query("DELETE FROM media_index") suspend fun clearIndex()
     @Query("SELECT COUNT(*) FROM media_index WHERE dateTakenMs BETWEEN :from AND :to")
     fun observeCountInRange(from: Long, to: Long): Flow<Int>
@@ -1651,7 +1662,7 @@ data class BlindWalkUiState(
 | 已走距离 / 时长 | 13 sp 副行：「已走 x · h:mm:ss」 |
 | 暂停 | 顶栏图标按钮 + 顶部「已暂停」浮层 |
 | 语音开关 | 顶栏图标按钮（音量开 / 关） |
-| 结束 | 底部按钮：**点击** → 弹「保存 / 丢弃」确认框；**长按 1.5 s** → 跳过确认直接结束（与 P-08 的 `F-REC-06/07` 同款口径）；按钮内**常驻一行小字**说明可用触发方式 |
+| 结束 | 底部按钮：**点击** → 弹「保存 / 丢弃」确认框；**长按 1.5 s** → 跳过确认直接结束（与 P-08 的 `F-REC-06/07` 同款口径）。**按钮内不放长按提示行** —— 两个按钮并排时一个两行一个一行会底边不齐（2026-11-10 用户反馈）；长按是快捷路径，不是唯一路径 |
 | 再走一个 | 底部按钮：先保存当前这一场，再生成新目标（种子序号 +1） |
 | 无底图说明行 | 11 sp 提示「盲行模式 · 只显示方向与距离」，让「看不到地图」读起来是**刻意设计**而不是功能缺失 |
 
@@ -2571,6 +2582,7 @@ build/
 | D-35 | **语音播报决策放在 `RecordingSession` 内，UI 层只消费事件流** | 避免出现**两份播报基准**（UI 自己算一次、会话再算一次 → 恢复后重复播报）；`RecordingSession` 是唯一可变状态源（DEV §2.4） | 架构补充（2026-11-10，盲步落地时） |
 | D-36 | **底图默认关闭**（`blind_show_map` 默认 `false`） | 底图会同时暴露「当前位置」与「已走轨迹」，显示出来就不算「盲步」；保留设置项供用户显式开启，并在行走页给一行说明让「看不到地图」读起来是刻意设计而非功能缺失 | 实现补充（2026-11-10，盲步落地时） |
 | D-37 | **平均配速公式收敛为唯一实现** `TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)`：记录落库（`RecordingSession.stop()`）、本地重算（`TripStatsCalculator.compute()`）、分段统计（`SplitsCalculator.pace()`）与盲步揭晓面板四处此前各写一份同式公式，现统一调用这一处 | 归档 `docs/archive/盲步功能设计.md` §15.2 差异 13 要求 P-20 面板补「爬升 / 均配速」；补的时候发现同一公式在仓库里有 **4 份**拷贝。同一指标多份公式 = 迟早有一处被改歪而无人察觉（正是 D-30 记的那类漂移）。抽出唯一实现后，四处行为完全等价（有单测覆盖），新增的盲步面板也不必再抄一遍 | 实现补充（2026-11-10，v0.6.2 盲步揭晓面板补齐时） |
+| D-38 | **媒体位置的三处实现层修正**：① `ACCESS_MEDIA_LOCATION` **单独申请**（不搭在媒体读取权限里），页面常驻「需要照片位置权限」说明卡 +「重新扫描」入口；② 读 EXIF 必须走 `MediaStore.setRequireOriginal(uri)`（Android 11+ 否则 provider 可能返回**抹掉 GPS** 的脱敏副本）；③ 增量比对加第二个条件 `scanTrusted`（`media_index` v6 新增列，Room **5 → 6**，迁移 `MIGRATION_5_6`） | 2026-11-10 真机反馈：用户手机里每张照片都有 GPS，照片地图扫完却显示「未找到带位置信息的照片或视频」。三处叠加导致：精确位置权限**从未被申请过**（旧实现只在媒体权限被拒时才连带申请，而 P-01 已给过 `READ_MEDIA_IMAGES`，那张引导卡永远不出现）；即便授权了，EXIF 读的是脱敏副本；即便读到了，没权限时扫出的「空位置」还会被增量比对**永久缓存**，用户后来授权也补不回来。③ 决定了「旧行一律置 0（不可信）」→ 升级后第一次扫描全量重读一次，正好把历史缓存修正掉。判定抽成纯函数 `MediaScanner.canSkipExifRead()` 并配 JVM 单测。PRD 侧同步订正 `F-MEDIA-04/05/09`（v1.18）—— 原 `F-MEDIA-05`「未授权时用模糊位置（~1km）」是**写错了**：Android 11+ 未授权是**根本没有位置**，不存在模糊位置这档降级 ⚠ **真机复测待做**：授权「精确位置」后带 GPS 的照片能否上地图、`setRequireOriginal` 是否正常返回原图、Room v5→v6 迁移在真机升级路径上是否无异常（`MigrationTest` 属仪器化测试，本机无设备） | 实现补充（2026-11-10，照片位置读取修复时） |
 
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
@@ -2689,3 +2701,4 @@ build/
 | v1.9 | 2026-09-21 | — | **《docs/archive/文档审阅报告-2026-09-19.md》P2（Low/措辞类）批次收尾，无需求与代码变更。**<br>**X7**——§4.12「实现要点」表补一行，明确 `avgPaceSecPerKm` 是 `movingDurationSec / (distanceM / 1000)` 的派生值（随汇总统计落库、详情页只读不算、`distanceM < 50m` 写 `null` 且不得用步数的 `-1` 哨兵），消除它与「汇总统计落库」表述之间的缺口（§9.3 D-30）。<br>**X8**——原型（`prototype/app.js`）为计划线路爬升补「(估算)」标注（新增 i18n 键 `p04_est_tag`：zh `(估算)` / en `(est.)`），落在 **P-04 推荐列表**候选卡、`p06` 保存页全程汇总、**P-07 计划线路列表**三处——这三处数值都来自 DEM 估算（`F-PLAN-46`）。<br>⚠ **报告原文写的「P-04/P-11」经核对为笔误**：原型 P-11 是**运动记录详情页**，其爬升是记录实测值（且已有「海拔来源」标签），若标注「(估算)」会直接违反 `F-PLAN-46`「不得与记录页的实测爬升并列展示而不作区分」；真正显示计划爬升的第二页是 **P-07**。本版按 P-04 / P-06 / P-07 处理，P-11 保持原样。<br>另复核确认 P2 批次其余项（X4 / X5 / D11 / D16 / D19）此前已落地。 |
 | v1.10 | 2026-11-10 | — | **新增「盲步」功能的设计归档（与 PRD v1.17 同步）**：盲步功能已实现、已提交、已发布为 **v0.6.1**，本版把已落地的实现规格补进本文档，使其与代码一致。<br>**新增内容**：① **§2.1.1** 新增模块 `:feature:blindwalk`（只依赖 `core:*`，不依赖任何 `feature:*`；`core:map` 新增 `core:location` 依赖）；② **§2.2.1** 新增公开接口 `TtsSpeaker`（由 `feature/recording` 上移到 `core/common/tts/`）、`WalkType` / `BlindMoveMode` / `BlindTargetKind` / `BlindTarget`；③ **§3.1** 数据库版本 **3 → 5**，迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`**（`trip` 增 `walkType` + 新建 `blind_walk` 表 + 增 `(walkType, startTime)` 索引）→ **`MIGRATION_4_5`**（`recording_state` 增 `blindContextJson` / `blindSpokenMarksJson` 两列）；④ **§3.1.1 ④** 新增 `blind_walk` 表结构（12 列，字段/类型/约束/说明全列）；⑤ **§3.2** 新增 `BlindWalkDao` 与 `TripDao.observeFinishedByType`（列表与汇总统计**同源同口径**）；⑥ **§3.5.1** 新增 4 个设置项 `blind_default_distance_m` / `blind_default_mode` / `blind_voice_enabled` / `blind_show_map`（底图**默认关闭**）及 `AppSettings.validate()` 的 clamp 规则；⑦ **§4.11** 参数总表补 9 条盲步参数；⑧ **§4.13** 盲步目标生成（圆环采样 + 步行路径规划可达性校验 + POI 兜底 + 可复现种子）与 **§4.14** 方位与到达判定（罗盘降级链三级、到达半径 20 m、播报节点 200/50 m、方向节流 30 s / 45°）；⑨ **§5.2 / §5.2.1** 新增 **P-19 盲步行走页**、**P-20 盲步揭晓面板**页面契约（按实际代码的「`UiState` + `StateFlow` + ViewModel 普通方法」范式，**无 `UiEvent` / `UiEffect` 基类**）；⑩ **§6.3** 传感器表补 `TYPE_ROTATION_VECTOR`；⑪ **§9.3** 新增 **D-31 ~ D-36** 六条实现层决策登记。<br>**本版不复制 PRD 需求正文**，一律以 `F-BLIND-01` ~ `F-BLIND-26` 编号引用 PRD。 |
 | v1.11 | 2026-11-10 | — | **盲步揭晓面板（P-20）补齐「累计爬升」与「平均配速」，`F-BLIND-11` 闭环**（实现随 **v0.6.2** 落地）。<br>**背景**：`docs/archive/盲步功能设计.md` §15.2 差异 13 与 `docs/archive/README.md` 的归档遗留表都挂着这一条 —— 设计稿 §6.3 线框与 PRD `F-BLIND-11` 都要求揭晓面板显示爬升与均配速，而 `BlindRevealSheet` 的统计区此前只接了 `distanceText` / `elapsedText`。<br>**改动**：① **§5.2.1** `BlindWalkUiState` 新增 `ascentText` / `avgPaceText` 两字段；② **§5.2.1 P-20** 统计区由 1×2 扩为 **2×2**（距离 / 运动时长 / 累计爬升 / 平均配速），距离 < 50 m 时配速显示「--」；爬升取 `SessionState.Active.ascentM`（与落库 `trip.totalAscentM` **同一个** `statAccumulator`），配速走 `TripStatsCalculator.avgPaceSecPerKm`（与记录落库**同一份**公式）；③ **§4.12** `avgPaceSecPerKm` 行补「唯一实现」落点；④ **§9.3** 新增 **D-37**（平均配速公式由 4 处拷贝收敛为 1 处）。<br>**本版不改 PRD** —— `F-BLIND-11` 的需求正文本就是对的，本次只是让实现追上需求。 |
+| v1.12 | 2026-11-10 | — | **照片位置读取修复（D-38）+ 盲步结束按钮去掉长按提示行**，PRD 同步升至 **v1.18**（订正 `F-MEDIA-04/05/09`）。<br>**背景（2026-11-10 真机反馈）**：① 用户手机里每张照片都有 GPS，点首页右上角照片地图图标、扫描全部完成后却显示「未找到带位置信息的照片或视频」；② 盲步行走页「结束本次」按钮内的小字「长按 1.5 秒直接结束」让两个并排按钮**高度不一致**。<br>**改动**：① **§3.1** 数据库版本 **5 → 6**，迁移链加 **`MIGRATION_5_6`**（`media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`）；② **§3.1.1 ②** `media_index` 表结构补 `scanTrusted` 行，「扫描增量策略」补「跳过一行必须同时满足『文件没变』与『上次扫描的位置结论可信』」，并说明**旧行一律置 0** 是修复的关键（升级后第一次扫描全量重读一次）；③ **§3.2** `MediaDao` 片段同步 `indexKeys()` 投影（含 `scanTrusted`）；④ **§5.2.1 P-19** 结束按钮去掉「按钮内常驻一行小字」的约定；⑤ **§9.3** 新增 **D-38**（精确位置权限单独申请 + `MediaStore.setRequireOriginal` + 增量比对加 `scanTrusted` 三个修正）。<br>**实现侧**：`MediaScanner` 读 EXIF 改走 `MediaStore.setRequireOriginal(uri)`；跳过判定抽成纯函数 `canSkipExifRead()` 并配 JVM 单测 `MediaScannerSkipTest`；`PhotoMapScreen` 独立申请 `ACCESS_MEDIA_LOCATION` + 常驻说明卡 + 右上角「重新扫描」；`MigrationTest` 补 v5→v6 用例。**PRD v1.18** 订正 `F-MEDIA-04/05/09` 与 §7 权限表的降级描述（Android 11+ 未授权是**根本没有位置**，不存在「模糊位置 ~1km」这档降级）。 |

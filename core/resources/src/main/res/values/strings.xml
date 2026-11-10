@@ -287,8 +287,6 @@
     <string name="blind_move_mode">Movement mode</string>
     <string name="blind_location_failed">Location unavailable — can\'t create a destination</string>
     <string name="blind_action_end">Finish</string>
-    <!-- Hold hint for the finish button (tap = confirm dialog, hold 1.5 s = end immediately) -->
-    <string name="blind_end_hint">Hold 1.5 s to end now</string>
     <!-- Shown when the map is off: makes the missing map read as a deliberate blind mode -->
     <string name="blind_map_hidden_note">Blind mode · direction and distance only</string>
     <string name="blind_filter_all">All</string>
@@ -448,7 +446,12 @@
     <string name="photo_map_need_permission_hint">Photos and videos with location are shown on the map. Nothing is uploaded; scanning stays on this device.</string>
     <string name="photo_map_grant">Grant access</string>
     <string name="photo_map_scanning">Scanning %1$d / %2$d</string>
-    <string name="photo_map_empty">No located photos or videos found.</string>
+    <string name="photo_map_empty">No geotagged photos</string>
+    <string name="photo_map_empty_hint">Photos with GPS on this phone are clustered here by where they were taken. If a photo you just took is missing, rescan.</string>
+    <string name="photo_map_need_location">Precise photo location needed</string>
+    <string name="photo_map_need_location_hint">Since Android 10 the system hides the GPS inside your photos unless the "Precise location" permission is granted. Grant it, then rescan.</string>
+    <string name="photo_map_grant_location">Grant precise location</string>
+    <string name="photo_map_rescan">Rescan</string>
     <string name="photo_map_approximate">%1$d photo(s) use an approximate location (~1 km). Grant precise location access to improve it.</string>
     <string name="photo_map_single">Photo</string>
     <string name="photo_map_cluster">%1$d photos</string>

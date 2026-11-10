@@ -343,7 +343,6 @@ fun BlindWalkScreen(
                 label = stringResource(
                     if (holdingStop) CoreR.string.rec_stop_holding else CoreR.string.blind_action_end,
                 ),
-                hint = stringResource(CoreR.string.blind_end_hint),
                 container = GhColors.Danger,
                 content = Color.White,
                 enabled = state.active && !busy,
@@ -523,6 +522,8 @@ private fun absoluteBearingText(bearingDeg: Double): String {
  *   两者必须共用同一套手势判定：若同时挂 `clickable` 与 `pointerInput`，
  *   长按抬手会**再触发一次点击**，导致结束流程跑两遍。
  * - 未传入 [onLongPress] 时退化为普通 `clickable` 按钮。
+ * - **按钮内不再放长按提示行**：两个按钮并排时，一个两行一个一行会让底边不齐
+ *   （2026-11-10 用户反馈）。长按仍是快捷路径，但不再占用按钮高度。
  */
 @Composable
 private fun BlindCtrlButton(
@@ -531,8 +532,6 @@ private fun BlindCtrlButton(
     content: Color,
     enabled: Boolean,
     modifier: Modifier = Modifier,
-    /** 按钮下方的次要说明（长按提示） */
-    hint: String? = null,
     onClick: () -> Unit = {},
     onLongPress: (() -> Unit)? = null,
     onHoldingChange: (Boolean) -> Unit = {},
@@ -612,16 +611,6 @@ private fun BlindCtrlButton(
             .padding(horizontal = 4.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = label, color = content, fontSize = 13.sp, maxLines = 1)
-            if (hint != null) {
-                Text(
-                    text = hint,
-                    color = content.copy(alpha = 0.75f),
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                )
-            }
-        }
+        Text(text = label, color = content, fontSize = 13.sp, maxLines = 1)
     }
 }

@@ -24,9 +24,10 @@ import com.gohiking.core.database.entity.TripEntity
 
 /**
  * GoHiking 本地库（PRD 7.1 + DEV §3.1.1 共 11 表）。
- * 版本 5：
+ * 版本 6：
  * - v4（MIGRATION_3_4）：盲步 F-BLIND-16 —— trip 加 walkType 列 + 新增 blind_walk 表；
  * - v5（MIGRATION_4_5）：盲步 F-BLIND-17 —— recording_state 加盲步上下文与播报基准两列（崩溃恢复）。
+ * - v6（MIGRATION_5_6）：media_index 加 scanTrusted 列（媒体位置结论可信度，见 Migrations.kt）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  */
@@ -45,7 +46,7 @@ import com.gohiking.core.database.entity.TripEntity
         ElevationCacheEntity::class,
         BlindWalkEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {

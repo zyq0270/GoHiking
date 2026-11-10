@@ -286,8 +286,6 @@
     <string name="blind_move_mode">运动方式</string>
     <string name="blind_location_failed">定位失败，无法生成盲步目的地</string>
     <string name="blind_action_end">结束本次</string>
-    <!-- 结束按钮的长按提示（点击走确认弹窗，长按 1.5 秒直接结束） -->
-    <string name="blind_end_hint">长按 1.5 秒直接结束</string>
     <!-- 无底图时的说明行：让「看不到地图」显得是刻意的盲行模式，而不是功能缺失 -->
     <string name="blind_map_hidden_note">盲行模式 · 只显示方向和距离</string>
     <string name="blind_filter_all">全部</string>
@@ -447,7 +445,12 @@
     <string name="photo_map_need_permission_hint">仅在地图上显示带位置信息的照片与视频，不会上传；扫描在本机完成。</string>
     <string name="photo_map_grant">去授权</string>
     <string name="photo_map_scanning">扫描中 %1$d / %2$d</string>
-    <string name="photo_map_empty">未找到带位置信息的照片或视频。</string>
+    <string name="photo_map_empty">没有带位置信息的照片</string>
+    <string name="photo_map_empty_hint">手机里带 GPS 的照片会按拍摄位置聚合到这里。刚拍的照片没出现时，重新扫描一次。</string>
+    <string name="photo_map_need_location">需要照片位置权限</string>
+    <string name="photo_map_need_location_hint">Android 10 起，未授权「精确位置」时系统会隐藏照片里的经纬度。授权后重新扫描即可显示。</string>
+    <string name="photo_map_grant_location">授权精确位置</string>
+    <string name="photo_map_rescan">重新扫描</string>
     <string name="photo_map_approximate">%1$d 张照片使用模糊位置（约 1 km）。授权精确位置后可提升精度。</string>
     <string name="photo_map_single">照片</string>
     <string name="photo_map_cluster">%1$d 张照片</string>
