@@ -154,7 +154,6 @@
     <string name="common_stat_unknown">--</string>
 
     <!-- 错误 error_*（必须可操作，PRD F-IO-34） -->
-    <string name="plan_entry">计划线路</string>
     <string name="plan_back">返回</string>
     <string name="plan_search_hint">搜索起点或终点地名</string>
     <string name="wizard_title">新建计划</string>
@@ -510,4 +509,15 @@
     <string name="imp_path_drive">盘符/冒号路径</string>
     <string name="imp_path_traversal">包含 .. 路径穿越</string>
     <string name="plan_stat_sep"> · </string>
+
+    <!-- 个人信息（P-21 / F-PROF-01~05） -->
+    <string name="prof_nickname_default">未设置昵称</string>
+    <string name="prof_nickname_hint">点击可修改昵称 · 仅保存在本机</string>
+    <string name="prof_nickname_label">昵称</string>
+    <string name="prof_edit_nickname">修改昵称</string>
+    <string name="prof_stat_trips">已完成</string>
+    <string name="prof_stat_distance">总里程</string>
+    <string name="prof_stat_ascent">总爬升</string>
+    <string name="prof_stat_duration">总时长</string>
+    <string name="prof_empty_stats">还没有完成的记录 · 统计会显示在这里</string>
 </resources>

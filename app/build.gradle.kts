@@ -155,6 +155,7 @@ dependencies {
     implementation(project(":feature:io"))
     implementation(project(":feature:media"))
     implementation(project(":feature:plan"))
+    implementation(project(":feature:profile"))
     implementation(project(":feature:recording"))
     implementation(project(":feature:settings"))
 

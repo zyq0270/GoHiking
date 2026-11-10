@@ -49,9 +49,14 @@ interface MediaDao {
     @Query("SELECT mediaStoreId, mediaType, dateModifiedMs, scanTrusted FROM media_index")
     suspend fun indexKeys(): List<MediaIndexKeyRow>
 
-    /** 删除单条索引（F-MEDIA-09 增量比对发现媒体已删除时同步缓存） */
-    @Query("DELETE FROM media_index WHERE mediaStoreId = :mediaStoreId AND mediaType = :mediaType")
-    suspend fun deleteIndex(mediaStoreId: Long, mediaType: String)
+    /**
+     * 批量删除同类型的一批索引（2026-11-10 真机崩溃修复）。
+     *
+     * 原来是一条一条删 —— 用户删掉几千张照片就要几千次独立事务，在真机上卡几十秒。
+     * 现在按 mediaType 分组一次删完。
+     */
+    @Query("DELETE FROM media_index WHERE mediaType = :mediaType AND mediaStoreId IN (:mediaStoreIds)")
+    suspend fun deleteIndexBatch(mediaStoreIds: List<Long>, mediaType: String)
 
     @Query("SELECT COUNT(*) FROM media_index")
     suspend fun countIndex(): Int

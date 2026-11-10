@@ -19,6 +19,9 @@ import kotlinx.coroutines.runBlocking
 /** 进程内单例 DataStore（preferencesDataStore delegate 保证） */
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "gohiking_settings")
 
+/** 昵称最大长度（F-PROF-01：只存本机，限长避免撑破布局） */
+private const val MAX_NICKNAME_LENGTH = 24
+
 /** 设置仓储（DEV §3.1.1 ②）。所有设置项 DataStore 持久化（F-SET-01），修改即时生效（F-SET-02）。 */
 interface SettingsRepository {
     val settings: Flow<AppSettings>
@@ -56,6 +59,8 @@ interface SettingsRepository {
     suspend fun setBlindDefaultMode(v: String)
     suspend fun setBlindVoiceEnabled(v: Boolean)
     suspend fun setBlindShowMap(v: Boolean)
+    // 个人信息（P-21 / F-PROF-01）
+    suspend fun setProfileNickname(v: String)
     suspend fun resetToDefault() // F-SET-03
 }
 
@@ -112,6 +117,8 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             blindVoiceEnabled = this[booleanPreferencesKey(k.BLIND_VOICE_ENABLED)]
                 ?: AppSettings().blindVoiceEnabled,
             blindShowMap = this[booleanPreferencesKey(k.BLIND_SHOW_MAP)] ?: AppSettings().blindShowMap,
+            // 个人信息（P-21 / F-PROF-01）
+            profileNickname = this[stringPreferencesKey(k.PROFILE_NICKNAME)] ?: AppSettings().profileNickname,
         )
     }
 
@@ -215,6 +222,12 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
     override suspend fun setBlindShowMap(v: Boolean) = edit {
         it[booleanPreferencesKey(SettingsKeys.BLIND_SHOW_MAP)] = v
+    }
+
+    // —— 个人信息（P-21 / F-PROF-01）——
+
+    override suspend fun setProfileNickname(v: String) = edit {
+        it[stringPreferencesKey(SettingsKeys.PROFILE_NICKNAME)] = v.trim().take(MAX_NICKNAME_LENGTH)
     }
 
     /**

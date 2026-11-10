@@ -155,7 +155,6 @@
     <string name="common_stat_unknown">--</string>
 
     <!-- 错误 error_*（必须可操作，PRD F-IO-34） -->
-    <string name="plan_entry">Plan route</string>
     <string name="plan_back">Back</string>
     <string name="plan_search_hint">Search start or end place</string>
     <string name="wizard_title">New plan</string>
@@ -511,4 +510,15 @@
     <string name="imp_path_drive">drive letter or colon in path</string>
     <string name="imp_path_traversal">contains \"..\" traversal</string>
     <string name="plan_stat_sep"> · </string>
+
+    <!-- 个人信息（P-21 / F-PROF-01~05） -->
+    <string name="prof_nickname_default">Set a nickname</string>
+    <string name="prof_nickname_hint">Tap to rename — stored on this device only</string>
+    <string name="prof_nickname_label">Nickname</string>
+    <string name="prof_edit_nickname">Edit nickname</string>
+    <string name="prof_stat_trips">Finished</string>
+    <string name="prof_stat_distance">Total distance</string>
+    <string name="prof_stat_ascent">Total ascent</string>
+    <string name="prof_stat_duration">Total time</string>
+    <string name="prof_empty_stats">No finished hikes yet — totals will appear here</string>
 </resources>

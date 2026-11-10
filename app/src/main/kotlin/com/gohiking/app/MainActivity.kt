@@ -151,6 +151,7 @@ import com.gohiking.feature.plan.PlanDetailScreen
 import com.gohiking.feature.plan.PlanWizardScreen
 import com.gohiking.feature.plan.PlanListScreen
 import com.gohiking.feature.plan.PlanScreen
+import com.gohiking.feature.profile.ProfileScreen
 import com.gohiking.feature.recording.RecordingScreen
 import com.gohiking.feature.settings.IoActions
 import com.gohiking.feature.settings.AboutScreen
@@ -252,6 +253,7 @@ private fun Root(
     var currentTab by rememberSaveable { mutableStateOf("map") } // map / plan / history / me
     var showPermGuide by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) } // P-15
+    var showSettingsPage by rememberSaveable { mutableStateOf(false) } // P-14：从「我的」页进入的设置子页
     var showPlanDetailId by rememberSaveable { mutableStateOf<String?>(null) } // 需求③：计划详情编辑
     var showWizard by rememberSaveable { mutableStateOf(false) } // 新建计划向导
     // 盲步（盲步 F-BLIND-01）：盲步行走页（P-19）。与普通记录页互斥，靠这个标志位优先。
@@ -498,6 +500,7 @@ private fun Root(
             showPhotoMap -> showPhotoMap = false
             showBlindWalk -> showBlindWalk = false
             showAbout -> showAbout = false
+            showSettingsPage -> showSettingsPage = false // P-14 子页 → 回「我的」页
             currentTab != "map" -> currentTab = "map" // Tab 页返回 → 先回地图 Tab
             else -> {
                 val now = System.currentTimeMillis()
@@ -723,8 +726,30 @@ private fun Root(
         )
     } else if (showAbout) {
         AboutScreen(onBack = { showAbout = false }, modifier = modifier)
+    } else if (showSettingsPage) {
+        // P-14 设置页：从「我的」个人信息页进入的**子页**（底部 tabbar 不常驻）
+        SettingsScreen(
+            settingsRepository = settingsRepository,
+            hasBarometer = hasBarometer,
+            onLanguageChanged = { lang ->
+                // F-I18N-11：偏好已写入 DataStore，重启后 attachBaseContext 生效
+                Toast.makeText(context, context.getString(CoreR.string.set_language_restart), Toast.LENGTH_SHORT).show()
+                if (lang != AppSettings.LANGUAGE_SYSTEM) (context as? Activity)?.recreate()
+            },
+            ioActions = IoActions(
+                onExportAll = { exportAllTree.launch(null) }, // F-IO-02 批量导出
+                onBackup = {
+                    backupDoc.launch(FileNamer.backupFileName(System.currentTimeMillis())) // F-IO-07
+                },
+                onImport = {
+                    importDocs.launch(arrayOf("application/json", "application/zip", "application/octet-stream"))
+                },
+            ),
+            onOpenAbout = { showAbout = true },
+            modifier = modifier,
+        )
     } else {
-        // 主 Tab 页（P-02/07/10/14）：底部 tabbar 常驻（原型 tabbar）
+        // 主 Tab 页（P-02/07/10/21）：底部 tabbar 常驻（原型 tabbar）
         Box(modifier.fillMaxSize()) {
             when (currentTab) {
                 "plan" -> PlanListScreen(
@@ -745,24 +770,10 @@ private fun Root(
                     extraBottomPadding = TAB_BAR_HEIGHT,
                     modifier = Modifier.fillMaxSize(),
                 )
-                "me" -> SettingsScreen(
+                "me" -> ProfileScreen(
                     settingsRepository = settingsRepository,
-                    hasBarometer = hasBarometer,
-                    onLanguageChanged = { lang ->
-                        // F-I18N-11：偏好已写入 DataStore，重启后 attachBaseContext 生效
-                        Toast.makeText(context, context.getString(CoreR.string.set_language_restart), Toast.LENGTH_SHORT).show()
-                        if (lang != AppSettings.LANGUAGE_SYSTEM) (context as? Activity)?.recreate()
-                    },
-                    ioActions = IoActions(
-                        onExportAll = { exportAllTree.launch(null) }, // F-IO-02 批量导出
-                        onBackup = {
-                            backupDoc.launch(FileNamer.backupFileName(System.currentTimeMillis())) // F-IO-07
-                        },
-                        onImport = {
-                            importDocs.launch(arrayOf("application/json", "application/zip", "application/octet-stream"))
-                        },
-                    ),
-                    onOpenAbout = { showAbout = true },
+                    tripRepository = tripRepository,
+                    onOpenSettings = { showSettingsPage = true },
                     extraBottomPadding = TAB_BAR_HEIGHT,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -772,7 +783,6 @@ private fun Root(
                     session = session,
                     bottomInset = TAB_BAR_HEIGHT,
                     onOpenPlan = { showWizard = true }, // P-02 搜索条 → 向导步骤①
-                    onOpenPlanTab = { currentTab = "plan" },
                     onOpenPhotoMap = { showPhotoMap = true },
                     onRequestServiceStart = { pendingServiceStart = true }, // H-05
                     onOpenBlindWalk = { showBlindDialog = true },
@@ -920,7 +930,6 @@ private fun MapVerifyScreen(
     session: RecordingSession,
     modifier: Modifier = Modifier,
     onOpenPlan: () -> Unit = {},
-    onOpenPlanTab: () -> Unit = {}, // P-02 homebar「计划线路」→ 计划 Tab（原型 data-go=p07）
     onOpenPhotoMap: () -> Unit = {}, // P-12 照片地图（M4-B2）
     locationProvider: LocationProvider, // P-02 定位按钮/蓝点：复用全局 SwitchingLocationProvider
     plannedRouteDao: PlannedRouteDao, // 开始记录弹窗：计划列表 + 最近推荐
@@ -1316,7 +1325,8 @@ private fun MapVerifyScreen(
             )
         }
 
-        // ---- P-02 底部：计划线路（白）/ 盲步（蓝）/ 开始记录（红）----
+        // ---- P-02 底部：盲步（蓝）/ 开始记录（红）----
+        // 「计划线路」按钮已移除（F-MAP-09）：底部 Tab 已有「计划」入口，首页不再重复。
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1325,15 +1335,6 @@ private fun MapVerifyScreen(
                 .padding(start = 12.dp, end = 12.dp, bottom = 12.dp + bottomInset),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            GhPillButton(
-                text = stringResource(CoreR.string.plan_entry),
-                icon = Icons.Filled.Route,
-                container = GhColors.Surface,
-                content = GhColors.TextPrimary,
-                border = BorderStroke(1.dp, GhColors.Line),
-                onClick = onOpenPlanTab, // 原型 data-go="p07"：计划线路列表（Tab 模式切 Tab）
-                modifier = Modifier.weight(1f),
-            )
             // 盲步入口（盲步 F-BLIND-01）：与「开始记录」并列
             GhPillButton(
                 text = stringResource(CoreR.string.blind_entry),

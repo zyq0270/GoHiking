@@ -69,6 +69,15 @@ class MediaScanner @Inject constructor(
 
     data class ScanProgress(val scanned: Int, val total: Int)
 
+    /**
+     * **分批落库的批大小**（2026-11-10 真机崩溃修复）。
+     *
+     * 七千张照片原先是「全部读完再一次性 upsert」：内存峰值高，而且扫描中途挂掉时
+     * **一条都没落库**，下次进来又从第一张重读 → 又崩一次。改成小批落库后，
+     * 已扫过的部分立刻生效，下次只补没扫完的那几张。
+     */
+    private val WRITE_BATCH_SIZE = 200
+
     data class Result(
         val scanned: Int,
         val added: Int,
@@ -112,7 +121,7 @@ class MediaScanner @Inject constructor(
         var located = 0
         var approximate = 0
         val seenKeys = HashSet<Pair<Long, String>>(rows.size)
-        val toWrite = ArrayList<MediaIndexEntity>()
+        val toWrite = ArrayList<MediaIndexEntity>(WRITE_BATCH_SIZE)
         var reread = 0
 
         rows.forEachIndexed { index, row ->
@@ -135,6 +144,15 @@ class MediaScanner @Inject constructor(
             toWrite.add(entity)
             if (old == null) added++ else updated++
             reread++
+            // ⚠ **分批落库**（2026-11-10 真机崩溃修复）：
+            // 原来是把七千条全部攒完再一次性 upsert —— 内存峰值高，而且**在全部读完之前
+            // 一条都没落库**：扫描中途 OOM / 被杀，下次进来又是「从第一张重读」，于是又崩一次。
+            // 现在每 [WRITE_BATCH_SIZE] 条落一次库：内存有界，且已扫过的部分**落库即生效**，
+            // 下次进来靠增量比对只补没扫完的那几张，**不会重演整轮扫描**。
+            if (toWrite.size >= WRITE_BATCH_SIZE) {
+                mediaDao.upsertIndex(toWrite)
+                toWrite.clear()
+            }
             if (onProgress != null && (index % 50 == 0 || index == rows.size - 1)) {
                 onProgress(ScanProgress(index + 1, rows.size))
             }
@@ -149,13 +167,18 @@ class MediaScanner @Inject constructor(
         // 「还在、只是这次没查到」的媒体索引全部清掉；两张表都失败时更是直接清空
         // 整张 media_index —— 用户会看到照片地图一夜之间全空，且无法自愈。
         // 查询不可信时宁可留着旧数据（下次成功扫描会自愈），也绝不误删。
+        //
+        // ⚠ **批量删除**（2026-11-10 真机崩溃修复）：原来是一条一条 delete，
+        // 七千条索引全被删掉就是七千次独立事务 —— 在真机上这是几十秒的卡顿。
+        // 现在按 mediaType 分组，一次 `IN` 查询删一组。
         var removed = 0
         if (!anyTableFailed) {
-            oldKeys.keys.forEach { key ->
-                if (key !in seenKeys) {
-                    mediaDao.deleteIndex(key.first, key.second)
-                    removed++
-                }
+            val staleByType = oldKeys.keys.filter { it !in seenKeys }
+                .groupBy { it.second }
+            staleByType.forEach { (mediaType, keys) ->
+                if (keys.isEmpty()) return@forEach
+                mediaDao.deleteIndexBatch(keys.map { it.first }, mediaType)
+                removed += keys.size
             }
         } else {
             Timber.w("MediaStore 查询有失败，本次跳过删除同步（避免误删 %d 条索引）", oldKeys.size)
@@ -249,6 +272,42 @@ class MediaScanner @Inject constructor(
         return QueryResult(rows, anyTableFailed)
     }
 
+    /**
+     * 读 EXIF 里的 GPS 经纬度（返回 `[lat, lng]` 或 null）。
+     *
+     * ⚠ **为什么用 FileDescriptor 而不是 InputStream**（2026-11-10 真机崩溃修复）：
+     * `ExifInterface(InputStream)` 拿到的是**流**，只能从头顺序读；照片动辄几 MB 到十几 MB，
+     * 七千张照片顺序读一遍就是几十 GB 的堆分配与 GC 压力 —— 扫描到一半就 OOM，
+     * 而**扫描结果在全部读完之前不会落库**，于是「下次再进这个页面」又从第一张重来、
+     * 又崩一次（用户原话：「加载了7000多张图片后程序崩溃，下次再打开还是崩溃」）。
+     *
+     * `ExifInterface(FileDescriptor)` 走的是**可寻址**路径：只读文件头部的 EXIF 段
+     * （GPS 标签本来就在头部），不把整张照片读进堆。七千张照片的内存占用因此从
+     * 「照片总大小 × N」降到「每张几十 KB」。
+     *
+     * 降级链：① `openFileDescriptor` + `ExifInterface(FileDescriptor)`（首选）；
+     * ② 部分 ROM 对 media URI 不给可寻址 FD（或照片在云端、FD 不可寻址）→ 退回
+     * `openInputStream` + `ExifInterface(InputStream)`；③ 都不行 → 返回 null（该照片视为无位置）。
+     */
+    private fun readExifLatLong(uri: Uri): DoubleArray? {
+        // ① 可寻址文件描述符（只读文件头）
+        runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                ExifInterface(pfd.fileDescriptor).latLong
+            }
+        }.getOrNull()?.let { return doubleArrayOf(it[0], it[1]) }
+
+        // ② 退回流式读取
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).latLong
+            }
+        }.getOrNull()?.let { return doubleArrayOf(it[0], it[1]) }
+
+        Timber.w("EXIF 读取失败 uri=%s", uri)
+        return null
+    }
+
     /** 组装落库实体：GPS 来源优先级（F-MEDIA-02）+ WGS→GCJ 一次转换（F-MEDIA-03） */
     private fun buildEntity(row: StoreRow, hasMediaLocation: Boolean): MediaIndexEntity {
         var latWgs: Double? = null
@@ -295,16 +354,10 @@ class MediaScanner @Inject constructor(
                 Timber.w("setRequireOriginal 失败，降级为普通 URI id=%d", row.mediaStoreId)
                 row.uri
             }
-            runCatching {
-                context.contentResolver.openInputStream(originalUri)?.use { input ->
-                    val exif = ExifInterface(input)
-                    exif.latLong?.let { (la, lo) ->
-                        latWgs = la
-                        lngWgs = lo
-                    }
-                }
-            }.onFailure {
-                Timber.w("EXIF 读取失败 id=%d: %s", row.mediaStoreId, it.message)
+            val latLong = readExifLatLong(originalUri)
+            if (latLong != null) {
+                latWgs = latLong[0]
+                lngWgs = latLong[1]
             }
         }
 

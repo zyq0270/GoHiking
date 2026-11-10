@@ -39,6 +39,8 @@ var P = {
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
   file:   'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z|M14 3v5h5',
   mtn:    'M3 19h18|M8.5 10 12 5l3.5 5|M6 14l3-4 3 4 2-2.5 2 2.5',
+  compass:'M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6z|M15.9 8.1l-2.2 5.6-5.6 2.2 2.2-5.6z',
+  user:   'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z|M4.5 20a7.5 7.5 0 0 1 15 0',
   refresh:'M20 12a8 8 0 1 1-2.4-5.7|M20 4v5h-5',
   clock:  'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 7.5V12l3 2',
   steps:  'M4 20h16|M7 20v-6|M12 20v-9|M17 20v-4',
@@ -69,7 +71,7 @@ var STR = {
     p01_all:'全部允许', p01_skip:'稍后设置', p01_need:'需要先授予定位权限',
 
     p02_hint:'点击地图选点 · 搜索地名 · 点选地图标记',
-    p02_plan:'计划线路', p02_rec:'开始记录',
+    p02_blind:'盲步', p02_rec:'开始记录',
 
     p03_t:'选择起终点', p03_start:'起点', p03_end:'终点', p03_pick:'在地图上点击选择',
     p03_cur:'用我的位置', p03_swap:'交换', p03_next:'下一步：查看推荐',
@@ -136,6 +138,10 @@ var STR = {
     p15_t:'关于', p15_repo:'开源地址', p15_lic:'开源协议', p15_priv:'隐私政策', p15_issue:'问题反馈',
     p15_desc:'以地图为核心，面向登山/徒步爱好者的「计划 — 记录 — 回顾」一体化应用。数据只存在本地，可随时完整导出。',
 
+    p21_t:'我的', p21_nick_default:'未设置昵称', p21_nick_hint:'点击可修改昵称 · 仅保存在本机',
+    p21_st_trips:'已完成', p21_st_dist:'总里程', p21_st_asc:'总爬升', p21_st_time:'总时长',
+    p21_settings:'设置',
+
     p16_t:'导出', p16_prep:'正在准备…', p16_done:'导出完成', p16_open:'打开所在文件夹',
     p16_cancel_q:'确定取消导出吗？', p16_file:'文件名',
 
@@ -170,7 +176,7 @@ var STR = {
     p01_all:'Allow all', p01_skip:'Set later', p01_need:'Location permission is required',
 
     p02_hint:'Tap the map · Search a place · Tap a map label',
-    p02_plan:'Plan route', p02_rec:'Start recording',
+    p02_blind:'Blind walk', p02_rec:'Start recording',
 
     p03_t:'Pick start / end', p03_start:'Start', p03_end:'End', p03_pick:'Tap the map to choose',
     p03_cur:'Use my location', p03_swap:'Swap', p03_next:'Next: view suggestions',
@@ -237,6 +243,10 @@ var STR = {
     p15_t:'About', p15_repo:'Repository', p15_lic:'License', p15_priv:'Privacy policy', p15_issue:'Report an issue',
     p15_desc:'A map-centric, all-in-one plan / record / review app for hikers. Data stays local and can be exported in full at any time.',
 
+    p21_t:'Me', p21_nick_default:'No nickname', p21_nick_hint:'Tap to rename — stored on this device only',
+    p21_st_trips:'Finished', p21_st_dist:'Total distance', p21_st_asc:'Total ascent', p21_st_time:'Total time',
+    p21_settings:'Settings',
+
     p16_t:'Export', p16_prep:'Preparing…', p16_done:'Export complete', p16_open:'Open folder',
     p16_cancel_q:'Cancel the export?', p16_file:'File name',
 
@@ -275,6 +285,7 @@ var S = {
       dist:8456, asc:650, desc:630, min:146, diff:'MODERATE', created:'2026-09-18', legs:true }
   ],
   trips: [],
+  profile: { nick:'' },
   rec: { active:false, paused:false, sec:0, dist:0, asc:0, desc:0, steps:0, alt:120,
          markers:[], name:'梧桐山', note:'', lastD:0, lastA:0, lastDE:0 },
   cur: null,               // 当前查看的记录
@@ -404,7 +415,7 @@ function appbar(title, rightHTML, backTo) {
 }
 function tabbar() {
   var items = [['p02','map',t('tab_map')], ['p07','route',t('tab_plan')],
-               ['p10','hist',t('tab_hist')], ['p14','set',t('tab_me')]];
+               ['p10','hist',t('tab_hist')], ['p21','user',t('tab_me')]];
   return '<div class="tabbar">' + items.map(function (it) {
     return '<div class="tab' + (S.page === it[0] ? ' on' : '') + '" data-go="' + it[0] + '">' +
            ic(it[1]) + '<span>' + it[2] + '</span></div>';
@@ -510,7 +521,7 @@ pages.p02 = function () {
         'background:rgba(255,255,255,.86);padding:4px 8px;border-radius:6px">' + t('p02_hint') + '</div>' +
     '</div>' +
     '<div class="homebar">' +
-      '<button class="btn gray" data-go="p07">' + ic('route') + '<span>' + t('p02_plan') + '</span></button>' +
+      '<button class="btn pri" data-go="p19">' + ic('compass') + '<span>' + t('p02_blind') + '</span></button>' +
       '<button class="btn red" data-act="startrec">' + ic('play') + '<span>' + t('p02_rec') + '</span></button>' +
     '</div>' +
   '</div>';
@@ -1061,7 +1072,7 @@ pages.p14 = function () {
     });
     html += '</div>';
   });
-  return '<div class="page">' + appbar(t('p14_t')) + '<div style="padding-bottom:8px">' + html + '</div>' +
+  return '<div class="page">' + appbar(t('p14_t'), '', 'p21') + '<div style="padding-bottom:8px">' + html + '</div>' +
     '<div class="card" style="margin:0 12px 14px"><div class="rowline">' +
       '<div class="lb"><div class="t">' + t('s_lang') + '</div></div>' +
       '<div class="chips">' +
@@ -1069,6 +1080,36 @@ pages.p14 = function () {
           return '<button class="chip' + (S.lang === g ? ' on' : '') + '" data-act="lang" data-v="' + g + '">' +
             (g === 'zh' ? '简体中文' : 'English') + '</button>';
         }).join('') + '</div></div></div>' + '</div>';
+};
+
+/* P-21 个人信息（「我的」Tab 的落地页；设置页 P-14 由页内按钮进入） */
+pages.p21 = function () {
+  var tot = S.trips.reduce(function (a, x) {
+    a.d += x.dist; a.t += x.dur; a.a += x.asc; return a; }, {d:0,t:0,a:0});
+  var nick = S.profile.nick || t('p21_nick_default');
+  return '<div class="page">' + appbar(t('p21_t')) +
+    '<div class="card" style="margin:12px"><div class="rowline">' +
+      '<div style="width:52px;height:52px;border-radius:50%;background:#E8F1FE;color:#1B4F9C;' +
+        'display:flex;align-items:center;justify-content:center;flex:none">' + ic('user') + '</div>' +
+      '<div class="lb" style="margin-left:12px"><div class="t">' + esc(nick) + '</div>' +
+        '<div class="s">' + t('p21_nick_hint') + '</div></div>' +
+      '<div class="vl">' + ic('chevR','chev') + '</div>' +
+    '</div></div>' +
+    '<div class="card" style="margin:0 12px 12px"><div style="display:flex;flex-wrap:wrap">' +
+      '<div style="width:50%;text-align:center;padding:12px 0"><div style="font-size:19px;font-weight:600;color:#2F80ED">' +
+        S.trips.length + '</div><div style="font-size:11px;color:var(--text-2);margin-top:3px">' + t('p21_st_trips') + '</div></div>' +
+      '<div style="width:50%;text-align:center;padding:12px 0"><div style="font-size:19px;font-weight:600;color:#2F80ED">' +
+        (tot.d / 1000).toFixed(1) + ' ' + t('km') + '</div><div style="font-size:11px;color:var(--text-2);margin-top:3px">' + t('p21_st_dist') + '</div></div>' +
+      '<div style="width:50%;text-align:center;padding:12px 0"><div style="font-size:19px;font-weight:600;color:#2F80ED">' +
+        Math.round(tot.a) + ' m</div><div style="font-size:11px;color:var(--text-2);margin-top:3px">' + t('p21_st_asc') + '</div></div>' +
+      '<div style="width:50%;text-align:center;padding:12px 0"><div style="font-size:19px;font-weight:600;color:#2F80ED">' +
+        Math.round(tot.t / 3600) + 'h</div><div style="font-size:11px;color:var(--text-2);margin-top:3px">' + t('p21_st_time') + '</div></div>' +
+    '</div></div>' +
+    '<div class="card" style="margin:0 12px 14px"><div class="rowline" data-go="p14">' +
+      '<div class="lb"><div class="t">' + t('p21_settings') + '</div></div>' +
+      '<div class="vl">' + ic('chevR','chev') + '</div>' +
+    '</div></div>' +
+  '</div>';
 };
 
 /* P-15 关于 */
@@ -1643,7 +1684,7 @@ var PAGES = [
   ['p10','P-10','运动记录列表'], ['p11','P-11','运动记录详情'], ['p12','P-12','照片地图'],
   ['p13','P-13','全屏媒体查看器'], ['p14','P-14','设置'], ['p15','P-15','关于'],
   ['p16','P-16','导出进度'], ['p17','P-17','导入预览'], ['p18','P-18','导入结果'],
-  ['p19','P-19','盲步行走页'], ['p20','P-20','盲步揭晓面板']
+  ['p19','P-19','盲步行走页'], ['p20','P-20','盲步揭晓面板'], ['p21','P-21','个人信息页']
 ];
 function buildSide() {
   var box = document.getElementById('plist');

@@ -47,6 +47,8 @@ data class AppSettings(
     // 默认 **关闭**：底图会暴露位置（定位点 + 已走轨迹），开了就不算「盲」了。
     // 想看底图的用户可在设置里显式打开。
     val blindShowMap: Boolean = false, // 行走页是否显示底图（默认关闭 = 真盲步）
+    // 个人信息（P-21 / F-PROF-01）：本机昵称，仅存本机，无账号体系
+    val profileNickname: String = "", // 空串 = 未设置，界面显示默认文案
 ) {
     companion object {
         const val LANGUAGE_SYSTEM = "system"
@@ -127,4 +129,6 @@ object SettingsKeys {
     const val BLIND_DEFAULT_MODE = "blind_default_mode"
     const val BLIND_VOICE_ENABLED = "blind_voice_enabled"
     const val BLIND_SHOW_MAP = "blind_show_map"
+    // 个人信息（P-21 / F-PROF-01）
+    const val PROFILE_NICKNAME = "profile_nickname"
 }

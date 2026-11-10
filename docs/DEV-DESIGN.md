@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.12 |
+| 文档版本 | v1.14 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
-| 最后更新 | 2026-11-10 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.17**（新增盲步 `F-BLIND-01` ~ `F-BLIND-26`） |
+| 最后更新 | 2026-11-11 |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.20**（新增个人信息 `F-PROF-01` ~ `F-PROF-05`；订正 `F-MAP-09` / `F-MEDIA-08` / `F-MEDIA-11` / `F-MEDIA-14` / `F-MEDIA-15` / `F-MEDIA-16` / `F-MEDIA-17` / `F-PLAN-01`） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
@@ -276,9 +276,9 @@ sealed class GhError(val cause: Throwable? = null) {
                 └───────────────┬─────────────────────────┘
                                 │ depends on
                 ┌───────────────▼─────────────────────────┐
-                │            :feature:*（8 个）             │
+                │            :feature:*（9 个）             │
                 │ home plan recording history media io set │
-                │                blindwalk                 │
+                │                blindwalk profile         │
                 └───────────────┬─────────────────────────┘
                                 │ depends on
    ┌────────────────────────────▼────────────────────────────┐
@@ -329,7 +329,31 @@ sealed class GhError(val cause: Throwable? = null) {
 
 **同时新增的一条 core 依赖**：`core/map/build.gradle.kts` 增加 `implementation(project(":core:location"))` —— 目标生成器要用 `GeoMath.destinationPoint` / `bearingDeg`。这与本节依赖图「location → elevation → map」的方向一致（**map 依赖 location**），让代码向目标图靠拢（见 §9.3 D-32）。
 
-> ⚠ 上方依赖图中的「`:core:*`（10 个）」是**盲步落地之前**的快照（盲步未新增 core 模块，只改了 `core:map` 的依赖）。**`:feature:*` 已同步为 8 个**（含 `:feature:blindwalk`）。
+> ⚠ 上方依赖图中的「`:core:*`（10 个）」是**盲步落地之前**的快照（盲步未新增 core 模块，只改了 `core:map` 的依赖）。**`:feature:*` 已同步为 9 个**（含 `:feature:blindwalk` 与 `:feature:profile`）。
+
+#### 2.1.2 个人信息模块 `:feature:profile`（个人信息 F-PROF-01，＋设计补充）
+
+「我的」Tab 的落地页是**个人信息页**（P-21），不是设置页 —— 设置页（P-14）由 P-21 里的按钮进入。个人信息页是 v0.6.2 新增的**独立 feature 模块**，路径 `feature/profile`，包名 `com.gohiking.feature.profile`。
+
+| 项 | 说明 |
+| --- | --- |
+| 模块 | `:feature:profile`（路径 `feature/profile`） |
+| 依赖方向 | **只依赖 `core:*`，不依赖任何 `feature:*`** —— 设置页 P-14 住在 `:feature:settings`，本模块**不能**依赖它；「进设置页」由 app 壳层（`:app`）用导航参数接上 |
+| 职责 | 个人信息页（P-21）：本机用户信息区（默认头像 + 可编辑昵称）、累计统计（已完成次数 / 总里程 / 总爬升 / 总时长）、「设置」入口回调 |
+
+**依赖清单**（`feature/profile/build.gradle.kts`）
+
+| 依赖 | 用途 |
+| --- | --- |
+| `:core:designsystem` | `GhColors`（卡片 / 文字色） |
+| `:core:model` | 预留（当前无直接使用） |
+| `:core:resources` | `prof_*` 字符串 |
+| `:core:data` | `TripRepository`（累计统计的**唯一**数据源） |
+| `:core:database` | `TripSummaryRow`（VM 内映射 UI 模型） |
+| `:core:datastore` | `SettingsRepository`（本机昵称 `profile_nickname`） |
+| `:core:common` | `Formatters`（距离 / 爬升 / 时长格式化）+ `DisplayUnitProvider`（单位变更时重算） |
+
+**统计口径**：`TripRepository.observeSummary()` → `TripDao.observeSummary()`（`WHERE status = 'FINISHED'`）—— 与 P-10 记录列表页**同一个查询**，因此两处数字**永远一致**（不另写一套汇总查询）。
 
 ### 2.2 各 core 模块公开接口一览
 
@@ -511,6 +535,16 @@ media_index（全库媒体索引，独立于 trip）
 > 扫描仍把这些行跳过，照片地图就一直显示「未找到带位置信息的照片或视频」（2026-11-10 真机反馈）。
 > 因此落库时记下「本次扫描是否持有精确位置权限」，不可信的行下次一律重读。判定抽成纯函数
 > `MediaScanner.canSkipExifRead()`，有 JVM 单测覆盖（`MediaScannerSkipTest`）。
+
+**⚠ 扫描的内存与落库纪律（v1.20，`F-MEDIA-08`）** —— 2026-11-10 真机：7000 多张照片进照片地图页即崩溃，**再次进入仍然崩溃**。两条纪律：
+
+| 项 | 做法 | 为什么 |
+| --- | --- | --- |
+| **读 EXIF 只读文件头** | `openFileDescriptor(uri, "r")` + `ExifInterface(FileDescriptor)`（首选）；不可寻址 FD 时降级 `openInputStream` + `ExifInterface(InputStream)` | `ExifInterface(InputStream)` 拿到的是流，只能从头顺序读；照片动辄几 MB 到十几 MB，七千张顺序读一遍就是几十 GB 的堆分配与 GC 压力。`FileDescriptor` 走**可寻址**路径，只读头部 EXIF 段（GPS 标签本来就在头部） |
+| **分批落库** | 每 `WRITE_BATCH_SIZE` = 200 条 `upsertIndex` 一次，不再攒完七千条一次写 | 内存峰值有界；且**扫描中途挂掉时已扫过的部分已经落库**，下次进入靠增量比对只补没扫完的那几张 —— **不会重演整轮扫描、也就不会重演那次崩溃** |
+| **删除同步批量** | `MediaDao.deleteIndexBatch(ids, mediaType)`（按类型一次 `IN` 查询），不再一条一条删 | 用户删掉几千张照片就是几千次独立事务，在真机上卡几十秒 |
+
+> ⚠ **Room 版本不变**（仍是 v6）：本节只改扫描流程，**不改 `media_index` 表结构**，不需要迁移。
 
 **WGS-84 与 GCJ-02 都存**：转换有成本，且地图展示要求 GCJ-02、导出要求按用户选择（PRD 4.3、`F-IO-08`）。两列都存，避免每次渲染都算。
 
@@ -697,6 +731,9 @@ interface MediaDao {
     /** 全键 + 位置结论可信度：增量比对与删除同步按复合主键走（§3.1.1） */
     @Query("SELECT mediaStoreId, mediaType, dateModifiedMs, scanTrusted FROM media_index")
     suspend fun indexKeys(): List<MediaIndexKeyRow>
+    /** 批量删除同类型的一批索引（v1.20：不再一条一条删，几千次事务卡几十秒） */
+    @Query("DELETE FROM media_index WHERE mediaType = :mediaType AND mediaStoreId IN (:mediaStoreIds)")
+    suspend fun deleteIndexBatch(mediaStoreIds: List<Long>, mediaType: String)
     @Query("DELETE FROM media_index") suspend fun clearIndex()
     @Query("SELECT COUNT(*) FROM media_index WHERE dateTakenMs BETWEEN :from AND :to")
     fun observeCountInRange(from: Long, to: Long): Flow<Int>
@@ -1166,9 +1203,28 @@ object MediaClusterer {
 | 单元格边长 | **60dp → 密度换算成 px** 再换算成经纬度（随 zoom 动态，`F-MEDIA-12`） | 视觉大小恒定；**入参必须是换算后的像素**，不能写死 60f（高密度屏格子过小） |
 | 桶 key | `floor(lat / cell) to floor(lng / cell)` | 速度 O(n) |
 | 气泡直径分级 | 1–9 → 32dp；10–49 → 40dp；50–99 → 48dp；100+ → 56dp | `F-MEDIA-13` |
-| 单点（簇内 1 个） | 直接显示圆形缩略图 | `F-MEDIA-14` |
-| 视频点 | 缩略图 + 播放角标 | `F-MEDIA-15` |
+| 单点（簇内 1 个） | **同样显示带数量（1）的气泡**，不画照片缩略图 | `F-MEDIA-14`（v1.20 改口径） |
+| 视频点 | **缩略图条**里带播放角标（地图气泡不区分图片 / 视频） | `F-MEDIA-15`（v1.20 改口径） |
 | 重建时机 | zoom 变化结束时（**防抖 150ms**） | 避免手势中频繁重算 |
+| **簇数上限** | **300**（= 地图上 Marker 数上限） | `F-MEDIA-16`；见下 |
+| **Marker 图标** | **只有带数量的圆形气泡**；**渲染阶段不解码任何照片位图** | `F-MEDIA-17`；见下 |
+| 气泡位图缓存 | 按「数量」缓存，LRU 64 条 | 缩放重建时同一数量复用同一张位图 |
+
+⚠ **簇数上限与「自动放大聚合粒度」**（`F-MEDIA-16`，v1.20）
+
+固定 60dp 网格在照片多（几千张）时会散成几千个单点簇 → 地图上就是几千个 Marker，每个还带一张位图 —— 手机直接 OOM（2026-11-10 真机：7000 多张照片进照片地图页即崩溃，且再次进入仍崩溃）。
+
+`MediaClusterer.clusterCapped(items, zoom, cellPx, maxClusters)` 的做法：**簇数超上限就自动放大聚合粒度**（单元格边长 × `COARSEN_FACTOR` = 1.6 重算，最多 `MAX_COARSEN_STEPS` = 10 步），直到簇数落回上限内。
+
+- **不丢照片**：所有照片都还在，只是邻近的合并成一个带数量的气泡（气泡上照常显示数量）；
+- **不改语义**：仍满足 `F-MEDIA-12`「按当前 zoom 的视觉大小聚合」，只是照片极多时自动放宽粒度；
+- 代价：放大到极限后簇数仍超上限时，返回最后一次（最粗粒度）的结果 —— 此时 Marker 数仍可能偏大，但不会无界增长。
+
+⚠ **地图渲染阶段不加载照片**（`F-MEDIA-17`，v1.20）
+
+`renderMarkers()` 此前的实现是：每个单点簇都 `scope.launch(IO)` 解码一张 96×96 缩略图当 marker 图标。七千张单点簇 = 七千张位图（约 258MB）+ 七千个 Marker，**必崩**。
+
+现在：**每个簇一个带数量的圆形气泡，渲染阶段一张照片都不解码**。要看照片由用户点开气泡后的**聚合缩略图条**按需加载（一次只加载一簇，`F-MEDIA-20~23`）。气泡位图按数量做 LRU 缓存（64 条），退出照片地图页时清空。
 
 ⚠ TODO(M0)：确认所用高德 3D 地图 SDK 版本是否自带 `ClusterOverlay`。**若有，优先用它**（官方实现含动画与点击回调）；若无，用上面的自研网格聚类 + `Marker` 批量提交。
 
@@ -1587,7 +1643,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | 耗时操作 | 一律 `viewModelScope.launch { withContext(io) { ... } }` |
 | Compose 收集 | `collectAsStateWithLifecycle()`（不是 `collectAsState`），避免后台重组 |
 
-### 5.2 页面契约表（P-01 ~ P-20）
+### 5.2 页面契约表（P-01 ~ P-21）
 
 | 页面 | ViewModel | 核心 UiState | 主要 Event | Effect |
 | --- | --- | --- | --- | --- |
@@ -1611,6 +1667,9 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-18 导入结果** | `ImportResultViewModel` | `success: Int`、`skipped: Int`、`failed: Int`、`failures: List<FailureRowUi>`（文件 + 条目 + 原因） | `RetryFailed`、`Close` | `Back` |
 | **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / ascentText / avgPaceText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
 | **P-20 盲步揭晓面板** | —（`BlindRevealSheet` 是 Composable，回调由 P-19 的 ViewModel 驱动） | 见 §5.2.1 | `onAgain()`、`onFinish()`、`saveAsPlannedRoute()` | **无** |
+| **P-21 个人信息** | `ProfileViewModel` | `nickname: String`（本机昵称，空串 = 未设置）、`tripCount: Int`、`totalDistanceText: String`、`totalAscentText: String`、`totalDurationText: String` | `setNickname(value: String)` | **无**（进设置页 P-14 由 `:app` 壳层用 `onOpenSettings` 回调接上 —— `:feature:*` 之间不得互相依赖） |
+
+**P-21 个人信息页（`feature:profile`）**：契约细则见 §2.1.2。
 
 **P-19 / P-20（盲步行走页 / 揭晓面板）**：契约细则见 §5.2.1。
 
@@ -2593,6 +2652,9 @@ build/
 
 | D-39 | **权限按「必须 / 建议 / 按需 / 删除」四档落地**：① 清单移除 `WAKE_LOCK`（屏幕常亮走 `FLAG_KEEP_SCREEN_ON`，本就不需要权限）与 `VIBRATE`（全仓无 `Vibrator` / `HapticFeedback` 调用）；② 首启引导页（P-01）**不再索取媒体读取权限** —— 媒体只服务照片地图一个功能，PRD §8.1 P-01 早就写着「媒体权限不在此页申请」，实现此前跑偏了，进照片地图页时按需申请即可（声明仍须保留，否则页内申请不了）；③ 定位判定改为**只有精确位置才算就绪** —— `ACCESS_COARSE_LOCATION` 单独持有不算数（高德 `Hight_Accuracy` 模式下只有大致位置就取不到可用定位，记录静默失效），权限回调改为查真实授权状态而非看 `grants` 回调，并按「只授了大致」/「完全没授」给两种引导（前者只能去系统设置改精确，后者可再弹一次系统框）；④ 计步权限改为**查真实授权状态**（此前写死 `hasPermission = true`），无 `ACTIVITY_RECOGNITION` 时降级到加速度计自研算法而非「完全不可用」，注册监听被拒（`SecurityException`）也降级；⑤ 权限被拒后补授权成功时**接着做完待办动作**（开始记录 / 进盲步入口），不用让用户再点一次 | 全仓盘点 16 条声明后，发现三处「声明了但没用 / 申请了但不该申请 / 判定了但判错」：① 清单里两条权限在代码中零调用，白占系统设置里的权限条目；② 首启一次性弹 4 组系统对话框，其中媒体那组服务的是一个用户可能永远不会用的功能；③ 定位判定两套口径并存——`locationGranted()` 只看 FINE（正确），而两个授权回调把 COARSE 也算 granted（错误），用户在弹窗里选「大致位置」后 App 会开始一次拿不到任何轨迹的记录，而界面显示「正在记录」；④ 计步权限写死 `true` 意味着无授权时仍去注册系统计步传感器，Android 10+ 该传感器需要 `ACTIVITY_RECOGNITION`，拿不到数据且部分 ROM 直接抛 `SecurityException`。PRD 侧同步升 **v1.19**（§10 权限清单整表重写 + `F-REC-53` / `F-MEDIA-04` / §4.5.3 订正）。判定逻辑抽成纯函数 `StepSourcePlan.decide()` 并配 6 条 JVM 单测 | 实现补充（2026-11-10，权限四档整改时） |
 
+| D-40 | **照片地图的三条「有界」纪律**（PRD v1.20 `F-MEDIA-16/17`）：① **地图上一律是带数量的圆形气泡**，单点簇也画「1」气泡，**渲染阶段一张照片都不解码**（此前每个单点簇解码一张 96×96 缩略图当图标）；② **Marker 数上限 300**，超限时 `MediaClusterer.clusterCapped()` **自动放大聚合粒度**（单元格边长 ×1.6 重算，最多 10 步）直到落回上限内 —— **照片一张不丢**，只是邻近的合并成带数量的气泡；③ **扫描侧内存有界**：`ExifInterface(FileDescriptor)` 只读文件头（`InputStream` 构造会把整张照片读进堆）、`upsertIndex` 每 200 条落一次（中途被杀时已扫过的部分保留，下次只补未完成的）、删除同步改为按类型一次 `IN` 批量删 | 2026-11-10 真机：手机里 7000 多张照片，**进照片地图页即崩溃，再次进入仍然崩溃**。三条路径都会打爆内存：① 7000 个单点簇 = 7000 张 96×96 位图（约 258MB）+ 7000 个 Marker；② `ExifInterface(InputStream)` 只能顺序读整张，7000 张就是几十 GB 的堆分配；③ 扫描是「全部读完才一次性落库」，崩在中间时**一条都没存下来**，下次进来又从第一张重来 —— 这解释了「再次进入仍然崩溃」。用户裁定呈现策略为「**全数字气泡**」，与原型一致（原型 p12 本来就是数字气泡，是 App 此前给单点簇画了缩略图） | 实现补充（2026-11-11，照片地图崩溃修复时） |
+| D-41 | **「我的」Tab 的落地页由设置页改为个人信息页 P-21**（PRD v1.20 §6.10 `F-PROF-01~05`）：新增独立模块 `:feature:profile`（只依赖 `core:*`），个人信息页 = 本机用户信息区（默认头像 + 可编辑昵称，存 DataStore `profile_nickname`，限长 24 字符）+ 累计统计（复用 `TripDao.observeSummary()`，**与 P-10 记录列表页同一个查询**，口径永远一致）+ 底部「设置」按钮；设置页 P-14 降为**子页**（`showSettingsPage` 状态，底部 Tab 栏不常驻，返回键回 P-21） | 2026-11-10 真机反馈：「我的」打开的其实是设置页，「我的」应该是**个人信息页**，设置页由它里面的按钮进入。原型 `tabbar()` 此前把「我的」直接指向 `p14` 设置页 —— 是原型与实现一起跑偏，不是实现跑偏。**为什么不把 P-21 放进 `:feature:settings`**：`:feature:*` 之间不得互相依赖是硬规则（CI 用 `import` 静态检查强制），个人信息页与设置页是两个页面族，各自成模块更干净；「进设置页」由 `:app` 壳层用回调接上 | 实现补充（2026-11-11，个人信息页落地时） |
+
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
 ### 9.4 里程碑完成定义（DoD）
@@ -2712,3 +2774,4 @@ build/
 | v1.11 | 2026-11-10 | — | **盲步揭晓面板（P-20）补齐「累计爬升」与「平均配速」，`F-BLIND-11` 闭环**（实现随 **v0.6.2** 落地）。<br>**背景**：`docs/archive/盲步功能设计.md` §15.2 差异 13 与 `docs/archive/README.md` 的归档遗留表都挂着这一条 —— 设计稿 §6.3 线框与 PRD `F-BLIND-11` 都要求揭晓面板显示爬升与均配速，而 `BlindRevealSheet` 的统计区此前只接了 `distanceText` / `elapsedText`。<br>**改动**：① **§5.2.1** `BlindWalkUiState` 新增 `ascentText` / `avgPaceText` 两字段；② **§5.2.1 P-20** 统计区由 1×2 扩为 **2×2**（距离 / 运动时长 / 累计爬升 / 平均配速），距离 < 50 m 时配速显示「--」；爬升取 `SessionState.Active.ascentM`（与落库 `trip.totalAscentM` **同一个** `statAccumulator`），配速走 `TripStatsCalculator.avgPaceSecPerKm`（与记录落库**同一份**公式）；③ **§4.12** `avgPaceSecPerKm` 行补「唯一实现」落点；④ **§9.3** 新增 **D-37**（平均配速公式由 4 处拷贝收敛为 1 处）。<br>**本版不改 PRD** —— `F-BLIND-11` 的需求正文本就是对的，本次只是让实现追上需求。 |
 | v1.12 | 2026-11-10 | — | **照片位置读取修复（D-38）+ 盲步结束按钮去掉长按提示行**，PRD 同步升至 **v1.18**（订正 `F-MEDIA-04/05/09`）。<br>**背景（2026-11-10 真机反馈）**：① 用户手机里每张照片都有 GPS，点首页右上角照片地图图标、扫描全部完成后却显示「未找到带位置信息的照片或视频」；② 盲步行走页「结束本次」按钮内的小字「长按 1.5 秒直接结束」让两个并排按钮**高度不一致**。<br>**改动**：① **§3.1** 数据库版本 **5 → 6**，迁移链加 **`MIGRATION_5_6`**（`media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`）；② **§3.1.1 ②** `media_index` 表结构补 `scanTrusted` 行，「扫描增量策略」补「跳过一行必须同时满足『文件没变』与『上次扫描的位置结论可信』」，并说明**旧行一律置 0** 是修复的关键（升级后第一次扫描全量重读一次）；③ **§3.2** `MediaDao` 片段同步 `indexKeys()` 投影（含 `scanTrusted`）；④ **§5.2.1 P-19** 结束按钮去掉「按钮内常驻一行小字」的约定；⑤ **§9.3** 新增 **D-38**（精确位置权限单独申请 + `MediaStore.setRequireOriginal` + 增量比对加 `scanTrusted` 三个修正）。<br>**实现侧**：`MediaScanner` 读 EXIF 改走 `MediaStore.setRequireOriginal(uri)`；跳过判定抽成纯函数 `canSkipExifRead()` 并配 JVM 单测 `MediaScannerSkipTest`；`PhotoMapScreen` 独立申请 `ACCESS_MEDIA_LOCATION` + 常驻说明卡 + 右上角「重新扫描」；`MigrationTest` 补 v5→v6 用例。**PRD v1.18** 订正 `F-MEDIA-04/05/09` 与 §7 权限表的降级描述（Android 11+ 未授权是**根本没有位置**，不存在「模糊位置 ~1km」这档降级）。 |
 | v1.13 | 2026-11-10 | — | **权限按「必须 / 建议 / 按需 / 删除」四档整改（D-39）**，PRD 同步升至 **v1.19**。<br>**背景**：全仓盘点 16 条声明后确认三处偏差——① 首启引导页在索取**媒体读取权限**，而 PRD §8.1 的 P-01 行早就写着「媒体权限不在此页申请」（**实现跑偏，不是需求写错**）；② 清单里留着 `ACCESS_BACKGROUND_LOCATION`（早已按 N-52 移除）、`WAKE_LOCK` 与 `VIBRATE`（代码里零调用）；③ 定位判定两套口径并存——`locationGranted()` 只看 FINE（正确），两个授权回调却把 COARSE 也算 granted（错误）。<br>**改动**：① **§4.4** 计步降级改为「**无 `ACTIVITY_RECOGNITION` 权限时直接落到 ③（加速度计自研算法）**」，选择逻辑抽成纯函数 `StepSourcePlan.decide()`（含 `StepLevel` 枚举）并配 6 条 JVM 单测；② **§6.1** 权限降级行由「无 `ACCESS_BACKGROUND_LOCATION` → 仅前台记录」改为「无**精确位置**权限（只授『大致位置』等同未授）→ 不开始记录，提示并引导到系统设置改为精确位置」；③ **§5.2** P-01 契约补「首启只列定位 / 通知 / 计步三项，媒体读取权限进照片地图页再申请」；④ **§9.3** 新增 **D-39**。<br>**实现侧**：`AndroidManifest.xml` 移除 `WAKE_LOCK` / `VIBRATE`；P-01 引导页删掉媒体行（原型 `prototype/app.js` 同步）；两个定位授权回调改为查真实授权状态，提示弹窗按「只授了大致」/「完全没授」给两种入口（前者跳系统设置，后者重弹系统授权框）；`RecordingSession` 的计步权限改为 `context.checkSelfPermission` 真实判定（此前写死 `true`），`StepSourceFactory` 注册监听被拒（`SecurityException`）时降级到 ③。**PRD v1.19** 整表重写 §10 权限清单（增「档」列、补 `ACCESS_WIFI_STATE` 与 `READ_MEDIA_VISUAL_USER_SELECTED`、删 3 行），并订正 `F-REC-53` / `F-MEDIA-04` / §4.5.1 / §4.5.3 / `F-REC-70`。 |
+| v1.14 | 2026-11-11 | — | **照片地图崩溃修复（D-40）+ 个人信息页（D-41）+ 首页去掉「计划线路」按钮**，PRD 同步升至 **v1.20**。<br>**背景（2026-11-10 真机反馈）**：① 手机里 7000 多张照片，**进照片地图页即崩溃，再次进入仍然崩溃**；② 首页左下角的「计划线路」按钮与底部 Tab 的「计划」入口重复；③ 「我的」Tab 打开的其实是设置页，「我的」应该是**个人信息页**，设置页由它里面的按钮进入。用户裁定照片地图的呈现策略为「**全数字气泡**」（与原型 p12 一致）。<br>**改动**：① **§2.1** 依赖图 `:feature:*` 8 → **9 个**，新增 **§2.1.2** `:feature:profile` 模块（只依赖 `core:*`；「进设置页」由 `:app` 壳层回调接上，`:feature:*` 之间不得互相依赖）；② **§3.1.1 ②** 「扫描增量策略」补「**扫描的内存与落库纪律**」表（`ExifInterface(FileDescriptor)` 只读文件头 / 每 200 条分批落库 / 删除同步批量）；③ **§3.2** `MediaDao` 片段加 `deleteIndexBatch(ids, mediaType)`（不再一条一条删）；④ **§4.6** 照片聚合参数表改口径（单点簇也画「1」气泡、视频角标在缩略图条里），补「**簇数上限 300 + 自动放大聚合粒度**」与「**地图渲染阶段不加载照片**」两段规格；⑤ **§5.2** 页面契约表加 **P-21 个人信息**（`ProfileViewModel` / `ProfileUiState` / `setNickname`）；⑥ **§9.3** 新增 **D-40**（照片地图三条「有界」纪律）与 **D-41**（「我的」落地页改为个人信息页、P-14 降为子页）。<br>**实现侧**：`MediaClusterer.clusterCapped()`（上限 + 自动放大粒度）；`MediaScanner` 改用 FD 读 EXIF + 分批落库 + 批量删除；`MarkerBitmapFactory` 删掉缩略图路径、只留带数量的气泡（按数量 LRU 缓存 64 条，退出页清空）；`PhotoMapScreen.renderMarkers()` 同步简化；新增 `feature/profile`（`ProfileScreen` / `ProfileViewModel`）+ `AppSettings.profileNickname`（DataStore 键 `profile_nickname`，限长 24）；`MainActivity` 的「me」分支改渲染 P-21，新增 `showSettingsPage` 子页状态与返回键分流；`MediaDao.deleteIndex`（单条）删除，统一走批量版本。<br>**Room 版本不变（仍 v6）** —— 本批只改扫描与渲染流程，`media_index` 表结构未动，**不需要迁移**。 |

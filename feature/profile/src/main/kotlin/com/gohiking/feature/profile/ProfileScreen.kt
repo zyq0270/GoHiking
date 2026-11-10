@@ -1,0 +1,301 @@
+package com.gohiking.feature.profile
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.resources.R as CoreR
+
+/**
+ * 个人信息页（P-21，DEV §5.2）。
+ *
+ * 「我的」Tab 的落地页：**不是**设置页 —— 设置页（P-14）由本页底部的「设置」按钮进入。
+ *
+ * 三块内容：
+ * - 本机用户信息区：默认头像 + 可编辑昵称（**无账号体系**，昵称只存本机）；
+ * - 累计统计：已完成次数 / 总里程 / 总爬升 / 总时长（与 P-10 记录列表页同源同口径）；
+ * - 「设置」按钮 → P-14。
+ */
+@Composable
+fun ProfileScreen(
+    settingsRepository: com.gohiking.core.datastore.SettingsRepository,
+    tripRepository: com.gohiking.core.data.repository.TripRepository,
+    onOpenSettings: () -> Unit,
+    extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
+    modifier: Modifier = Modifier,
+) {
+    val viewModel: ProfileViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { ProfileViewModel(settingsRepository, tripRepository) }
+        },
+    )
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(GhColors.Bg)
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp),
+    ) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(CoreR.string.common_tab_me),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = GhColors.TextPrimary,
+        )
+
+        // ---- 本机用户信息区 ----
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = GhColors.Surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .clickable { editing = true },
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(GhColors.TagBlueBg),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = GhColors.TagBlueFg,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.nickname.ifBlank {
+                            stringResource(CoreR.string.prof_nickname_default)
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state.nickname.isBlank()) {
+                            GhColors.TextTertiary
+                        } else {
+                            GhColors.TextPrimary
+                        },
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(CoreR.string.prof_nickname_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhColors.TextSecondary,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = GhColors.TextTertiary,
+                )
+            }
+        }
+
+        // ---- 累计统计（2×2）----
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard(
+                value = state.tripCount.toString(),
+                label = stringResource(CoreR.string.prof_stat_trips),
+                modifier = Modifier.weight(1f),
+            )
+            StatCard(
+                value = state.totalDistanceText,
+                label = stringResource(CoreR.string.prof_stat_distance),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard(
+                value = state.totalAscentText,
+                label = stringResource(CoreR.string.prof_stat_ascent),
+                modifier = Modifier.weight(1f),
+            )
+            StatCard(
+                value = state.totalDurationText,
+                label = stringResource(CoreR.string.prof_stat_duration),
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (state.tripCount == 0) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(CoreR.string.prof_empty_stats),
+                style = MaterialTheme.typography.bodySmall,
+                color = GhColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // ---- 设置入口（P-14）----
+        Spacer(Modifier.height(20.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = GhColors.Surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenSettings() },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.set_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = GhColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = GhColors.TextTertiary,
+                )
+            }
+        }
+        Spacer(Modifier.height(32.dp + extraBottomPadding))
+    }
+
+    // ---- 昵称编辑对话框 ----
+    if (editing) {
+        NicknameDialog(
+            current = state.nickname,
+            onDismiss = { editing = false },
+            onConfirm = { value ->
+                viewModel.setNickname(value)
+                editing = false
+            },
+        )
+    }
+}
+
+/** 统计卡片（数值 + 标签） */
+@Composable
+private fun StatCard(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GhColors.Surface,
+        modifier = modifier,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp, horizontal = 8.dp),
+        ) {
+            Text(
+                text = value,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = GhColors.Primary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = GhColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 昵称编辑对话框（F-PROF-01：仅本机，无账号） */
+@Composable
+private fun NicknameDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(CoreR.string.prof_edit_nickname)) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                label = { Text(stringResource(CoreR.string.prof_nickname_label)) },
+            )
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(text) }) {
+                Text(stringResource(CoreR.string.common_action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(CoreR.string.common_action_cancel))
+            }
+        },
+    )
+}

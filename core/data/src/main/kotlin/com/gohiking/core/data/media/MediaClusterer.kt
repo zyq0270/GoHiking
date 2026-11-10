@@ -52,4 +52,38 @@ object MediaClusterer {
             )
         }
     }
+
+    /**
+     * **带上限的聚类**（F-MEDIA-12，DEV §4.6 + D-40）。
+     *
+     * 固定 60dp 网格在照片多的时候会散成几千个单点簇：地图上就是几千个 Marker，
+     * 每个 Marker 还要带一张位图（气泡或缩略图）——内存被打爆，应用直接崩。
+     *
+     * 这里在簇数超上限时**自动放大聚合粒度**（单元格边长 × [COARSEN_FACTOR] 重算），
+     * 直到簇数落回上限内：
+     * - **不丢照片**：所有照片都还在，只是邻近的合并成一个气泡（气泡上照常显示数量）；
+     * - **不改语义**：仍然满足 F-MEDIA-12「按当前 zoom 的视觉大小聚合」。
+     *
+     * @param maxClusters 簇数上限（= 地图上 Marker 数的上限）
+     */
+    fun clusterCapped(
+        items: List<MediaIndexEntity>,
+        zoom: Float,
+        cellPx: Float,
+        maxClusters: Int,
+    ): List<Cluster> {
+        var px = cellPx
+        repeat(MAX_COARSEN_STEPS) {
+            val result = cluster(items, zoom, px)
+            if (result.size <= maxClusters) return result
+            px *= COARSEN_FACTOR
+        }
+        return cluster(items, zoom, px)
+    }
+
+    /** 聚合粒度自动放大的步数上限（最多放大 [COARSEN_FACTOR]^(MAX_COARSEN_STEPS-1) 倍） */
+    const val MAX_COARSEN_STEPS = 10
+
+    /** 每次放大聚合粒度的倍数 */
+    const val COARSEN_FACTOR = 1.6f
 }

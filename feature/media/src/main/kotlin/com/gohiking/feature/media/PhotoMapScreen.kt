@@ -78,7 +78,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil3.compose.AsyncImage
-import coil3.imageLoader
 import coil3.request.crossfade
 import coil3.video.videoFrameMillis
 import com.amap.api.maps.AMap
@@ -108,11 +107,21 @@ import kotlin.math.abs
 private const val DEFAULT_MAP_ZOOM = 4.5f
 
 /**
+ * **地图上同时存在的 Marker 数上限**（2026-11-10 真机崩溃修复）。
+ *
+ * 七千张照片在固定 60dp 网格下会散成几千个簇 → 几千个 Marker，每个还带一张位图，
+ * 手机直接 OOM。现在两道闸：① 聚类阶段簇数超上限就**自动放大聚合粒度**；
+ * ② 地图上最多 [MAX_MARKERS] 个 Marker。照片一张不丢，只是邻近的合并成带数量的气泡。
+ */
+private const val MAX_MARKERS = 300
+
+/**
  * 照片地图页（P-12，F-MEDIA-10~15/20~25/30~34；P2 项 24/35/36/42 按 DEV §9.3 暂缓）。
  * - 权限（F-MEDIA-04/05）：媒体读取 + ACCESS_MEDIA_LOCATION，进页面按需申请；
  * - 聚合（F-MEDIA-11/12）：zoom 变化结束（防抖 150ms，DEV §4.6）→ MediaClusterer 网格聚类重建 marker；
- * - 气泡（F-MEDIA-13）四级直径；单点（F-MEDIA-14）异步换圆形缩略图，视频播放角标（F-MEDIA-15）；
- * - 点击聚合 → BottomSheet 缩略图条（F-MEDIA-20~23），选择缩略图时地图定位（F-MEDIA-21）；
+ *   **簇数有上限**（[MAX_MARKERS]）：超限时自动放大聚合粒度，照片不丢、只合并气泡；
+ * - 气泡（F-MEDIA-13）四级直径，**地图上一律是带数量的数字气泡**（不再解码照片缩略图，F-MEDIA-14 已改口径）；
+ * - 点击聚合 → BottomSheet 缩略图条（F-MEDIA-20~23）：横向滑动的缩略图条，点缩略图地图定位（F-MEDIA-21）；
  * - 点缩略图 → 全屏查看器（F-MEDIA-30~34）：双指缩放/双击放大 + 翻页 + 序号/拍摄时间。
  *   拖动平移（F-MEDIA-31 的一部分）在 v1.0 简化为随缩放视图整体缩放，平移手势与翻页冲突留 v1.1。
  */
@@ -204,6 +213,8 @@ fun PhotoMapScreen(
             // 必须保证 pause → destroy 的调用顺序（与 MainActivity 的修法一致）。
             mapView.onPause()
             mapView.onDestroy()
+            // 退出照片地图页：清空气泡位图缓存（这些位图只服务这一页，不留在内存里）
+            MarkerBitmapFactory.clearCache()
         }
     }
 
@@ -217,9 +228,12 @@ fun PhotoMapScreen(
     fun rebuildCluster(zoom: Float) {
         val photos = state.photos ?: return
         val cellPx = with(density) { 60.dp.toPx() } // DEV §4.6：必须密度换算（审阅 D8）
-        clusters = MediaClusterer.cluster(photos, zoom, cellPx)
+        // ⚠ **聚类带上限**（2026-11-10 真机崩溃修复）：固定 60dp 网格在照片多的时候会散成
+        // 几千个单点簇 → 几千个 Marker + 几千张位图 → OOM。这里让聚类器在簇数超上限时
+        // **自动放大聚合粒度**重算，照片一张不丢，只是邻近的合并成一个气泡。
+        clusters = MediaClusterer.clusterCapped(photos, zoom, cellPx, MAX_MARKERS)
         selected = null // 视角变化后旧簇失效；F-MEDIA-21 定位由缩略图条点击重新触发
-        renderMarkers(mapView.map, clusters, density.density, appContext, scope)
+        renderMarkers(mapView.map, clusters, density.density, appContext)
     }
 
     // N-10：扫描是异步完成的，而 rebuildCluster 此前**只在**相机 zoom 变化回调里被调用。
@@ -229,7 +243,7 @@ fun PhotoMapScreen(
         val photos = state.photos ?: return@LaunchedEffect
         if (photos.isEmpty()) {
             clusters = emptyList()
-            renderMarkers(mapView.map, emptyList(), density.density, appContext, scope)
+            renderMarkers(mapView.map, emptyList(), density.density, appContext)
             return@LaunchedEffect
         }
         rebuildCluster(mapView.map.cameraPosition?.zoom ?: DEFAULT_MAP_ZOOM)
@@ -497,16 +511,24 @@ fun PhotoMapScreen(
     }
 }
 
-/** 重建 marker：先清后加；单点簇异步换缩略图（IO 解码，主线程 setIcon） */
+/**
+ * 重建 marker：先清后加。
+ *
+ * ⚠ **只画数字气泡，不画照片缩略图**（2026-11-10 真机崩溃修复 + 用户裁定「全数字气泡」）：
+ * 此前每个单点簇都会为那张照片解码一张 96×96 缩略图当图标 —— 七千张照片就是七千张位图
+ * （约 258MB）外加七千个 Marker，手机直接 OOM。现在：
+ * - 每个簇一个带数量的圆形气泡，**渲染阶段不解码任何照片**；
+ * - 照片由用户点开气泡后的聚合缩略图条按需加载（一次只加载一簇）。
+ *
+ * Marker 数还有第二道闸：[MAX_MARKERS]（聚类阶段就会把簇数压到上限内）。
+ */
 private fun renderMarkers(
     map: AMap,
     clusters: List<MediaClusterer.Cluster>,
     density: Float,
     context: android.content.Context,
-    scope: kotlinx.coroutines.CoroutineScope,
 ) {
     map.clear()
-    val imageLoader = context.imageLoader
     clusters.forEachIndexed { index, c ->
         val marker = map.addMarker(
             MarkerOptions()
@@ -515,18 +537,11 @@ private fun renderMarkers(
                 .setFlat(true)
                 .title(index.toString()), // 簇下标走 title，点击回查（不展示）
         ) ?: return@forEachIndexed
-        scope.launch(Dispatchers.IO) {
-            val bmp: android.graphics.Bitmap? = if (c.items.size == 1) {
-                MarkerBitmapFactory.thumbnail(context, imageLoader, c.items[0].uri)
-                    ?.let { MarkerBitmapFactory.circleCrop(it) }
-            } else {
-                null
-            }
-            val icon = bmp ?: MarkerBitmapFactory.bubble(context, c.items.size, density)
-            withContext(Dispatchers.Main) {
-                if (!marker.isRemoved) marker.setIcon(BitmapDescriptorFactory.fromBitmap(icon))
-            }
-        }
+        marker.setIcon(
+            BitmapDescriptorFactory.fromBitmap(
+                MarkerBitmapFactory.bubble(context, c.items.size, density),
+            ),
+        )
     }
 }
 
