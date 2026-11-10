@@ -20,6 +20,7 @@
 6. **数据不编造**：传感器/网络不可用显示「—」并降级，绝不伪造数值。
 7. **i18n 一等公民**：字符串集中在 `core/resources`，`values/` 英文兜底、`values-zh-rCN/` 中文；枚举值不翻译。`checkStringKeys` 门禁强制两目录键集合对齐。
 8. **高德 SDK 隐私红线**：`updatePrivacyShow/updatePrivacyAgree` 必须在用户同意后才调用，且先于任何 MapView 创建。
+9. **文档生命周期**：`docs/` 根**只放活文档**（当前：`PRD.md` / `DEV-DESIGN.md` / `PROTOTYPE-ALIGNMENT.md` / `FEASIBILITY-TERRAIN.md`）。**完成使命的文档（功能已发布、审查已闭环、报告已过时）移入 `docs/archive/`**，并在 `docs/archive/README.md` 补台账行（文档 / 判定依据 / 被谁引用）。归档用 **`git mv`**，**never `rm`**，内容一字未删；移动时**必须同步改写全部入站引用**（`docs/<name>` → `docs/archive/<name>`，含源码 KDoc、CHANGELOG、基线文档、跨文档链接），并**手工清扫裸文件名**（前缀匹配抓不到）；改完重跑死链检查，**零命中**才算完。判定标准以 `CHANGELOG.md` / 基线文档 / 所有者结论为准 —— **不要信文档自己的状态标记**（它会过期）。归档 ≠ 已解决：归档时仍未关闭的遗留必须逐条写进台账。
 
 ## 3. 提交前门禁（全绿才算完成）
 

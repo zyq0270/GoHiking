@@ -2,8 +2,8 @@
 """doc-typeset: md -> business-report HTML (theme: business-modern)"""
 import json, re, pathlib, markdown
 
-BASE = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\output\20260919-review-docx")
-MD = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\文档审阅报告-2026-09-19.md")
+BASE = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\archive\output\20260919-review-docx")
+MD = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\archive\文档审阅报告-2026-09-19.md")
 OUT_HTML = BASE / "stage2" / "formatted-文档审阅报告.html"
 OUT_TOKENS = BASE / "stage2" / "design_tokens.json"
 

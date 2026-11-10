@@ -81,7 +81,7 @@ import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.resources.R as CoreR
 
 /**
- * 新建计划向导（docs/新建计划-交互设计.md）：五步（起点/终点/去程/返程/保存）
+ * 新建计划向导（docs/archive/新建计划-交互设计.md）：五步（起点/终点/去程/返程/保存）
  * 步骤条可任意往返；草稿态不落库，步骤⑤统一保存；起终点变更触发失效联动。
  */
 @Composable

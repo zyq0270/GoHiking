@@ -14,7 +14,7 @@ sys.exit(
 
 import pathlib  # noqa: E402  （不可达：上面的 exit 是刻意保留的护栏）
 
-P = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\output\20260919-review-docx\working\stage2_typeset.py")
+P = pathlib.Path(r"D:\hxzhang\MyGithubSoftware\GoHiking\docs\archive\output\20260919-review-docx\working\stage2_typeset.py")
 s = P.read_text(encoding="utf-8")
 
 pairs = [

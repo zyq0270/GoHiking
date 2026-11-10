@@ -3,7 +3,7 @@
 一款面向徒步登山爱好者的 Android 记录应用：离线可用、数据私有、专为山区场景设计。
 从选点规划、沿途记录到回顾分析，覆盖登山出行的完整闭环。
 
-> 当前版本 **0.5.3**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
+> 当前版本 **0.6.1**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
 
 ## 功能特性
 
@@ -42,7 +42,7 @@ GoHiking/                     # Gradle 多模块（18 个）
 │   ├── elevation/            #   高程三级降级 + 线路爬升/难度评估
 │   └── data/                 #   记录会话/仓库层
 ├── feature/                  # 页面层：home / recording / history / plan / media / io / settings
-├── docs/                     # PRD · 开发设计 · 可行性研究
+├── docs/                     # PRD · 开发设计 · 原型对标 · 可行性研究 · archive/（已完成文档归档）
 └── prototype/                # 可交互 HTML 原型（P-01~P-18，393×852）
 ```
 
@@ -96,7 +96,9 @@ AMAP_KEY_RELEASE=你的发布Key
 | --- | --- |
 | [docs/PRD.md](docs/PRD.md) | 产品需求基线（功能编号 `F-XXX-nn`、验收标准、路线图） |
 | [docs/DEV-DESIGN.md](docs/DEV-DESIGN.md) | 开发设计（模块/接口/算法参数/构建基线/设计补充登记） |
+| [docs/PROTOTYPE-ALIGNMENT.md](docs/PROTOTYPE-ALIGNMENT.md) | 原型对标清单（`prototype/` ↔ app 逐页对齐状态） |
 | [docs/FEASIBILITY-TERRAIN.md](docs/FEASIBILITY-TERRAIN.md) | 等高线/坡度/真 3D 地形可行性研究 |
+| [docs/archive/](docs/archive/README.md) | 已完成文档归档（功能已发布 / 审查已闭环的方案与报告，不再维护，仅作追溯） |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史与版本管理规则 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献指南（工程约束与提交前门禁） |
 
@@ -120,4 +122,5 @@ AMAP_KEY_RELEASE=你的发布Key
 - ✅ M2 计划线路（v0.3.0）
 - ✅ M3 提醒/TTS、设置页、导出导入 + M4 图表、照片地图、打磨（v0.4.0）
 - ✅ 两轮审查修复与文档体系收尾（v0.5.0，非里程碑批次）
+- ✅ 盲步特色功能：随机目的地 + 方向箭头 + 语音播报 + 独立记录类型（v0.6.0 / v0.6.1）
 - ⏳ 真机回归（M1 全流程 / 提醒 + TTS / 导出导入往返 / 照片地图 / 语言切换）与 v1.0 收尾

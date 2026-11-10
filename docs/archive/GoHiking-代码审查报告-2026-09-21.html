@@ -144,7 +144,7 @@ footer{text-align:center;color:var(--tx3);font-size:12px;padding:26px 0 0}
   <h2>一句话结论</h2>
   <div class="h2sub">本轮不是上轮问题的重复，而是「上轮修复引入的回归」+「上轮未覆盖的系统性缺陷」</div>
   <p style="font-size:14px;color:var(--tx2);margin-bottom:14px">
-  上轮《代码审查报告-2026-09-20》的 C-01~C-04 与 HIGH 批次已在 <code style="font-family:var(--mono);font-size:12px">a449c5b</code> 落地，本次逐条核对确认<b>主要问题确已修好</b>（保存失败不再白屏、崩溃恢复已接线、隐私 Gate 已加、返回键已分发）。
+  上轮《GoHiking-代码审查报告-2026-09-20.html》的 C-01~C-04 与 HIGH 批次已在 <code style="font-family:var(--mono);font-size:12px">a449c5b</code> 落地，本次逐条核对确认<b>主要问题确已修好</b>（保存失败不再白屏、崩溃恢复已接线、隐私 Gate 已加、返回键已分发）。
   但这些修复是<b>局部的</b>，而契约是全局的——本轮两个 CRITICAL 都源于此：
   </p>
   <div class="note">
@@ -163,7 +163,7 @@ footer{text-align:center;color:var(--tx3);font-size:12px;padding:26px 0 0}
 <!-- ============ 修复复核 ============ -->
 <section data-sec="R">
   <h2>上轮报告修复状态复核</h2>
-  <div class="h2sub">对《代码审查报告-2026-09-20》C-01~C-04 及代表性 HIGH/MEDIUM 条目的源码级核对</div>
+  <div class="h2sub">对《GoHiking-代码审查报告-2026-09-20.html》C-01~C-04 及代表性 HIGH/MEDIUM 条目的源码级核对</div>
   <table>
     <thead><tr><th style="width:78px">编号</th><th style="width:88px">状态</th><th>核对结论</th></tr></thead>
     <tbody>
@@ -782,7 +782,7 @@ if (sample.distanceM >= nextMark) { lastDistanceMarkM = nextMark; distanceSeq +=
       <tr><td><b>L-22</b></td><td><code>FormattersTest</code> 6 用例 32 断言<b>全在默认公制下</b>，H-02 新增的英制分支零测试（<code>resetToMetric()</code> 标注「仅供测试」却无人调用）</td><td>FormattersTest.kt · 补英制组用例</td></tr>
       <tr><td><b>L-23</b></td><td><code>PolylineSimplifier</code> 三个公开 API 中两个是死代码，真实渲染路径绕过它们并硬编码 12m —— PRD「按缩放抽稀」未实现</td><td>PolylineSimplifier.kt:17,83 vs TripDetailViewModel.kt:165 · 接线或删除</td></tr>
       <tr><td><b>L-24</b></td><td>CI 的 awk 分支 A 会把 <code>[Unreleased]</code> 段一起写进 Release 说明（已实测：25 行输出，首行即 <code>## [Unreleased]</code>）；分支 B 正确</td><td>.github/workflows/build.yml:116-120 · 显式跳过 Unreleased</td></tr>
-      <tr><td><b>L-25</b></td><td>工具脚本硬编码本机绝对路径，<code>stage2_fix.py</code> 是一次性脚本且已失效（重跑必 AssertionError）</td><td>tools/m2-verify/verify_amap_arrow.py:3,6 / docs/output/.../stage2_fix.py</td></tr>
+      <tr><td><b>L-25</b></td><td>工具脚本硬编码本机绝对路径，<code>stage2_fix.py</code> 是一次性脚本且已失效（重跑必 AssertionError）</td><td>tools/m2-verify/verify_amap_arrow.py:3,6 / docs/archive/output/.../stage2_fix.py</td></tr>
     </tbody>
   </table>
 </section>

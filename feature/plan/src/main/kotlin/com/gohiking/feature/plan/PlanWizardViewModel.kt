@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
-/** 新建计划向导步骤（docs/新建计划-交互设计.md §1） */
+/** 新建计划向导步骤（docs/archive/新建计划-交互设计.md §1） */
 enum class WizardStep { START, END, OUTBOUND, RETURN, SAVE }
 
 /** 返程方式（§6） */

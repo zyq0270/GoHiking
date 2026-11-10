@@ -3,7 +3,7 @@
 An Android hiking recorder for mountain lovers: fully offline-capable, private by design, and built for real terrain.
 From route planning to on-trail recording to post-hike analysis — the complete loop for a day in the mountains.
 
-> Current version **0.5.3** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
+> Current version **0.6.1** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
 
 ## Features
 
@@ -42,7 +42,7 @@ GoHiking/                     # Gradle multi-module (18 modules)
 │   ├── elevation/            #   Elevation 3-level fallback + route ascent/difficulty
 │   └── data/                 #   Recording session / repositories
 ├── feature/                  # Screens: home / recording / history / plan / media / io / settings
-├── docs/                     # PRD · Development design · Terrain feasibility
+├── docs/                     # PRD · Development design · Prototype alignment · Terrain feasibility · archive/
 └── prototype/                # Interactive HTML prototypes (P-01~P-18, 393×852)
 ```
 
@@ -81,6 +81,8 @@ AMAP_KEY_RELEASE=your release key
 | --- | --- |
 | [docs/PRD.md](docs/PRD.md) | Product requirements baseline (feature IDs `F-XXX-nn`, acceptance criteria, roadmap) |
 | [docs/DEV-DESIGN.md](docs/DEV-DESIGN.md) | Development design (modules / interfaces / algorithm parameters / build baseline) |
+| [docs/PROTOTYPE-ALIGNMENT.md](docs/PROTOTYPE-ALIGNMENT.md) | Prototype alignment checklist (per-page `prototype/` ↔ app status) |
+| [docs/archive/](docs/archive/README.md) | Archive of completed docs (shipped features / closed reviews — no longer maintained, kept for traceability) |
 | [CHANGELOG.md](CHANGELOG.md) | Release history & versioning rules |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide (engineering constraints & pre-commit gate) |
 
