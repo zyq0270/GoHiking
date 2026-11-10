@@ -146,7 +146,16 @@ var STR = {
     p17_cnt_t:'运动记录', p17_cnt_r:'计划线路', p17_cnt_m:'媒体文件', p17_range:'时间范围',
 
     p18_t:'导入结果', p18_ok:'成功', p18_skip:'跳过', p18_fail:'失败', p18_reason:'失败原因',
-    p18_pol:'跳过（默认）', p18_pol2:'覆盖', p18_pol3:'另存副本', p18_pol4:'逐条询问'
+    p18_pol:'跳过（默认）', p18_pol2:'覆盖', p18_pol3:'另存副本', p18_pol4:'逐条询问',
+
+    p19_walked:'已走', p19_left:'还剩', p19_note:'盲行模式 · 只显示方向和距离',
+    p19_end:'结束本次', p19_end_hint:'长按 1.5 秒直接结束', p19_again:'再走一个',
+    p19_voice:'语音播报',
+
+    p20_arrive:'已到达', p20_place:'老鹰崖观景平台', p20_unknown_place:'未知地点',
+    p20_lat:'北纬', p20_lng:'东经', p20_thumb:'目标位置缩略图',
+    p20_walked:'实际走了', p20_elapsed:'用时', p20_ascent:'爬升', p20_pace:'均配速',
+    p20_again:'再走一个', p20_save:'结束并保存', p20_save_plan:'存为计划线路'
   },
   en: {
     app:'GoHiking', tab_map:'Map', tab_plan:'Plan', tab_hist:'History', tab_me:'Me',
@@ -239,7 +248,16 @@ var STR = {
     p17_cnt_t:'Trips', p17_cnt_r:'Planned routes', p17_cnt_m:'Media files', p17_range:'Time range',
 
     p18_t:'Import result', p18_ok:'Imported', p18_skip:'Skipped', p18_fail:'Failed', p18_reason:'Failures',
-    p18_pol:'Skip (default)', p18_pol2:'Overwrite', p18_pol3:'Save as copy', p18_pol4:'Ask each time'
+    p18_pol:'Skip (default)', p18_pol2:'Overwrite', p18_pol3:'Save as copy', p18_pol4:'Ask each time',
+
+    p19_walked:'Walked', p19_left:'Remaining', p19_note:'Blind walk · direction and distance only',
+    p19_end:'End this walk', p19_end_hint:'Hold 1.5 s to end instantly', p19_again:'Another one',
+    p19_voice:'Voice guidance',
+
+    p20_arrive:'Arrived', p20_place:'Eagle Cliff Overlook', p20_unknown_place:'Unknown place',
+    p20_lat:'Lat', p20_lng:'Lng', p20_thumb:'Target location',
+    p20_walked:'Walked', p20_elapsed:'Time', p20_ascent:'Ascent', p20_pace:'Avg pace',
+    p20_again:'Another one', p20_save:'Finish & save', p20_save_plan:'Save as planned route'
   }
 };
 
@@ -1179,6 +1197,96 @@ pages.p18 = function () {
   '</div>';
 };
 
+/* P-19 盲步行走页
+   盲行模式：默认不渲染底图、轨迹与目标点，只给「方向 + 距离」。
+   结束本次的按钮里常驻一行小字，说明长按 1.5 秒可直接结束（点击同样有效）。 */
+pages.p19 = function () {
+  var paused = S.rec.paused;
+  var voiceOn = S.settings.voice;
+  var remaining = 1240;    // 剩余直线距离（米）
+  var walked = 320;        // 已走距离（米）
+  var walkedSec = 504;     // 运动时长（秒）
+  var speak = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.6L12.4 19V5L7.6 9.5H4z"/>' +
+    (voiceOn ? '<path d="M15.8 9.4a4 4 0 0 1 0 5.2"/><path d="M18.6 6.6a8 8 0 0 1 0 10.8"/>'
+             : '<path d="M16.2 9.8 21 14.2M21 9.8l-4.8 4.4"/>') + '</svg>';
+  return '<div class="page" style="background:var(--surface-2)">' +
+    appbar('',
+      '<button class="iconbtn" data-act="pause" title="' + (paused ? t('p08_resume') : t('p08_pause')) + '">' +
+        ic(paused ? 'play' : 'pause') + '</button>' +
+      '<button class="iconbtn" data-act="sw" data-k="voice" title="' + t('p19_voice') + '"' +
+        (voiceOn ? '' : ' style="color:var(--text-3)"') + '>' + speak + '</button>',
+      'p02') +
+    '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 20px">' +
+      (paused ? '<div style="margin-bottom:16px;padding:5px 14px;border-radius:999px;background:var(--surface);' +
+        'border:1px solid var(--line);font-size:12px;color:var(--text-2)">' + t('p08_paused') + '</div>' : '') +
+      /* 方向箭头：相对设备朝向旋转 35°（示意值） */
+      '<div style="width:96px;height:96px;border-radius:26px;background:var(--surface);border:1px solid var(--line);' +
+        'box-shadow:0 2px 10px rgba(27,31,36,.08);display:flex;align-items:center;justify-content:center">' +
+        '<div style="width:0;height:0;border-left:21px solid transparent;border-right:21px solid transparent;' +
+        'border-bottom:36px solid var(--primary);transform:rotate(35deg)"></div>' +
+      '</div>' +
+      '<div style="margin-top:26px;text-align:center">' +
+        '<div style="font-size:48px;font-weight:600;line-height:1;letter-spacing:4px;' +
+          'font-variant-numeric:tabular-nums">' + remaining + '</div>' +
+        '<div style="font-size:14px;color:var(--text-2);margin-top:6px">' + t('m') + '</div>' +
+        '<div style="font-size:12px;color:var(--text-3);margin-top:10px">' + t('p19_left') + '</div>' +
+      '</div>' +
+      '<div style="margin-top:24px;font-size:13px;color:var(--text-2)">' + t('p19_walked') + ' ' +
+        walked + ' ' + t('m') + ' · ' + fmtDur(walkedSec) + '</div>' +
+      '<div style="margin-top:8px;font-size:12px;color:var(--text-3);text-align:center">' +
+        t('p19_note') + '</div>' +
+    '</div>' +
+    '<div class="acts">' +
+      '<button class="btn gray" data-go="p20" style="flex-direction:column;gap:2px">' +
+        '<span>' + t('p19_end') + '</span>' +
+        '<span style="font-size:10px;font-weight:400;color:var(--text-3);white-space:normal">' +
+          t('p19_end_hint') + '</span>' +
+      '</button>' +
+      '<button class="btn pri" data-go="p02">' + t('p19_again') + '</button>' +
+    '</div>' +
+  '</div>';
+};
+
+/* P-20 盲步揭晓面板
+   已到达：这里才允许出现底图与目标标记。地点名三级兜底 = POI → 逆地理 → 未知地点。 */
+pages.p20 = function () {
+  var place = t('p20_place') || t('p20_unknown_place');
+  var walked = '1 180';    // 实际走的距离（米）
+  var durSec = 1471;       // 用时（秒）
+  var ascent = 62;         // 爬升（米）
+  return '<div class="page">' +
+    '<div style="text-align:center;padding:30px 16px 0">' +
+      '<div style="font-size:20px;font-weight:700;color:var(--ok)">✦ ' + t('p20_arrive') + '</div>' +
+      '<div style="font-size:24px;font-weight:700;margin-top:16px">' + place + '</div>' +
+      '<div style="font-size:13px;color:var(--text-2);margin-top:8px">' + t('p20_lat') + ' 40.0123 · ' +
+        t('p20_lng') + ' 116.4056</div>' +
+    '</div>' +
+    /* 目标位置缩略图 + 目标标记 */
+    '<div class="map fixed" style="height:150px;margin:16px 12px 0;border-radius:var(--r-card)">' +
+      contours() +
+      '<svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">' +
+        poly(TRACK, '#2F80ED', 5, null) + '</svg>' +
+      markerHTML({t:'WP', x:71, y:42, n:1}) +
+      '<div style="position:absolute;left:10px;bottom:10px;display:flex;align-items:center;gap:5px;' +
+        'font-size:10px;color:#5A616B;background:rgba(255,255,255,.9);padding:4px 8px;border-radius:6px">' +
+        '<span style="width:13px;height:13px;display:block;flex:none">' + ic('map') + '</span>' +
+        t('p20_thumb') + '</div>' +
+    '</div>' +
+    '<div style="padding:16px 16px 0;text-align:center">' +
+      '<div style="font-size:14px;color:var(--text-2)">' + t('p20_walked') + ' ' + walked + ' ' + t('m') +
+        ' · ' + t('p20_elapsed') + ' ' + fmtDur(durSec) + '</div>' +
+      '<div style="font-size:14px;color:var(--text-2);margin-top:8px">' + t('p20_ascent') + ' ' + ascent + ' ' +
+        t('m') + ' · ' + t('p20_pace') + ' 12\'21"</div>' +
+    '</div>' +
+    acts([{ label:t('p20_again'), go:'p19' },
+          { label:t('p20_save'), act:'savetrip', cls:'pri' }]) +
+    '<div style="text-align:center;padding:0 16px 24px">' +
+      '<button class="btn ghost sm" data-act="saveroute">' + t('p20_save_plan') + '</button>' +
+    '</div>' +
+  '</div>';
+};
+
 function gradOf(i) {
   var a = ['#7BA05B,#3D5A2A', '#5B84A0,#26404F', '#A08A5B,#4F4026',
            '#8A5B7B,#3F2540', '#5BA08C,#264F45', '#A05B5B,#4F2626'];
@@ -1539,7 +1647,8 @@ var PAGES = [
   ['p07','P-07','计划线路列表'], ['p08','P-08','记录页'], ['p09','P-09','记录保存页'],
   ['p10','P-10','运动记录列表'], ['p11','P-11','运动记录详情'], ['p12','P-12','照片地图'],
   ['p13','P-13','全屏媒体查看器'], ['p14','P-14','设置'], ['p15','P-15','关于'],
-  ['p16','P-16','导出进度'], ['p17','P-17','导入预览'], ['p18','P-18','导入结果']
+  ['p16','P-16','导出进度'], ['p17','P-17','导入预览'], ['p18','P-18','导入结果'],
+  ['p19','P-19','盲步行走页'], ['p20','P-20','盲步揭晓面板']
 ];
 function buildSide() {
   var box = document.getElementById('plist');

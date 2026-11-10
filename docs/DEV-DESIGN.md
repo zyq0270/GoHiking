@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.9 |
+| 文档版本 | v1.10 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
-| 最后更新 | 2026-09-21 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.14**（270 条需求，已评审） |
+| 最后更新 | 2026-11-10 |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.17**（新增盲步 `F-BLIND-01` ~ `F-BLIND-26`） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
@@ -276,8 +276,9 @@ sealed class GhError(val cause: Throwable? = null) {
                 └───────────────┬─────────────────────────┘
                                 │ depends on
                 ┌───────────────▼─────────────────────────┐
-                │            :feature:*（7 个）             │
+                │            :feature:*（8 个）             │
                 │ home plan recording history media io set │
+                │                blindwalk                 │
                 └───────────────┬─────────────────────────┘
                                 │ depends on
    ┌────────────────────────────▼────────────────────────────┐
@@ -301,6 +302,35 @@ sealed class GhError(val cause: Throwable? = null) {
 | 只有 `:core:data` 的 Impl 做跨模块编排 | 上层只依赖 Repository **接口**（接口放 `:core:data` 的 `repository/` 包，实现放 `impl/`） |
 | `:core:resources` 依赖 `:core:designsystem` 的方向 | 资源（strings/color/dimen）→ 设计系统组件引用资源，单向 |
 
+#### 2.1.1 盲步功能模块 `:feature:blindwalk`（盲步 F-BLIND-01，＋设计补充）
+
+盲步是 v0.6.1 上线的**独立 feature 模块**，路径 `feature/blindwalk`，包名 `com.gohiking.feature.blindwalk`。
+
+| 项 | 说明 |
+| --- | --- |
+| 模块 | `:feature:blindwalk`（路径 `feature/blindwalk`） |
+| 依赖方向 | **只依赖 `core:*`，不依赖任何 `feature:*`**（本节「`:feature:*` 之间不得互相依赖」硬规则的直接后果） |
+| 职责 | 盲步入口对话框（距离档位 + 运动方式）、盲步行走页（P-19）、到达揭晓面板（P-20） |
+
+**依赖清单**（`feature/blindwalk/build.gradle.kts`）
+
+| 依赖 | 用途 |
+| --- | --- |
+| `:core:model` | `BlindTarget` / `WalkType` |
+| `:core:resources` | `blind_*` 字符串与字符串数组（`core/resources`） |
+| `:core:data` | 复用 `RecordingSession`（盲步 = 普通记录 + 一个「隐藏目标」上下文） |
+| `:core:common` | `Formatters`（距离 / 时长格式化）+ `TtsSpeaker`（语音播报） |
+| `:core:database` | `BlindWalkEntity` / `BlindWalkDao`（另用 `TripEntity` / `PlannedRouteDao`） |
+| `:core:map` | `RouteSearchClient` / `AmapSearchClient`（目标生成与逆地理） |
+| `:core:location` | `CompassProvider`（设备朝向）/ `GeoMath`（距离与方位） |
+| `:core:datastore` | `SettingsRepository`（4 个 `blind_*` 设置项） |
+| `:core:designsystem` | `GhColors` / `GhTheme` 等设计系统组件 |
+| `libs.amap.combined` | 高德三合一（行走页底图与揭晓缩略图；`blind_show_map` 关闭时**不创建 `MapView`**，省内存与 GPU） |
+
+**同时新增的一条 core 依赖**：`core/map/build.gradle.kts` 增加 `implementation(project(":core:location"))` —— 目标生成器要用 `GeoMath.destinationPoint` / `bearingDeg`。这与本节依赖图「location → elevation → map」的方向一致（**map 依赖 location**），让代码向目标图靠拢（见 §9.3 D-32）。
+
+> ⚠ 上方依赖图中的「`:core:*`（10 个）」是**盲步落地之前**的快照（盲步未新增 core 模块，只改了 `core:map` 的依赖）。**`:feature:*` 已同步为 8 个**（含 `:feature:blindwalk`）。
+
 ### 2.2 各 core 模块公开接口一览
 
 | 模块 | 公开接口（供 feature 使用） | 内部实现 |
@@ -315,6 +345,33 @@ sealed class GhError(val cause: Throwable? = null) {
 | `:core:elevation` | `ElevationRepository`：`suspend fun query(points: List<LatLng>): GhResult<List<Double?>>` | 三级降级（见 §4.11） |
 | `:core:map` | `GhMapView`（Composable）/ `MapController` / `AmapPrivacyGate` / `LayerRenderer`（轨迹、线路、标记、聚合） | 高德地图 SDK 封装 |
 | `:core:data` | `TripRepository` / `PlannedRouteRepository` / `MediaRepository` / `ExportEngine` / `ImportEngine` / `RecordingSession`（单例 Holder） | 所有 Impl |
+
+#### 2.2.1 盲步相关的新增公开接口（盲步 F-BLIND-01，＋设计补充）
+
+| 模块 | 新增公开接口 | 说明 |
+| --- | --- | --- |
+| `:core:common` | `TtsSpeaker` | 2026-11-10 由 `feature/recording` **上移**到 `core/common/tts/TtsSpeaker.kt`（**纯移动，不改逻辑**）。只用 Android framework 类，**无新增 Gradle 依赖**。因 `TextToSpeech` 在 JVM 单测不可用，**不写单测**，改真机验证（见 §9.3 D-31） |
+| `:core:model` | `WalkType` | `NORMAL` / `BLIND` / `UNKNOWN`；带 `fromWire()`，未知值降级为 `UNKNOWN`（DEV §3.3 的枚举约定） |
+| `:core:model` | `BlindMoveMode` | `WALK` / `BIKE` |
+| `:core:model` | `BlindTargetKind` | `COORDINATE` / `POI` / `REVERSE_GEOCODE` |
+| `:core:model` | `BlindTarget` | 盲步目标数据类，字段见下 |
+
+```kotlin
+data class BlindTarget(
+    val lat: Double,                 // GCJ-02
+    val lng: Double,                 // GCJ-02
+    val label: String?,              // POI 名；可能为 null
+    val kind: BlindTargetKind,
+    val startLat: Double,            // GCJ-02
+    val startLng: Double,            // GCJ-02
+    val straightDistanceM: Double,   // 生成时的直线距离（米）
+    val pathDistanceM: Double?,      // 规划路径长度；不可达时为 null（绝不写 0）
+    val seed: Long,                  // 随机种子（可复现）
+    val mode: BlindMoveMode,
+)
+```
+
+> `WalkType` / `BlindMoveMode` / `BlindTargetKind` 三个枚举**落库一律为 String**（`walkType` / `targetKind` / `mode` 三列），与 `MarkerType` / `StepSource` 等既有枚举同一套路（DEV §3.3）。
 
 ### 2.3 Hilt 依赖注入图
 
@@ -366,7 +423,7 @@ object DispatchersModule {
 | 项 | 值 |
 | --- | --- |
 | 数据库名 | `gohiking.db` |
-| 版本 | **1**（v1.0 首发，不存在迁移历史） |
+| 版本 | **5**（迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`**，见 §3.1.2） |
 | 导出 schema | 开（`room.schemaLocation`），schema JSON 提交到仓库 `:core:database/schemas/` |
 | 迁移策略 | **禁止 `fallbackToDestructiveMigration`**（PRD 9.5「数据属于用户」，销毁迁移不可接受） |
 | 首次迁移时点 | v1.1 起，每加一次表/字段就 +1 版本并写一个 `Migration` |
@@ -462,6 +519,48 @@ elevation_cache
 **主键**：复合 `(latKey, lngKey)`。
 
 > DEM 数据不会变，因此缓存**长期有效**，不设过期；仅在用户主动「清除高程缓存」或更换 DEM 数据源时清空。缓存键用 5 位小数（约 1m）而非原始精度，是为了让相近查询命中同一缓存项——登山线路上的相邻采样点常常落在同一格子。
+
+**④ `blind_walk`（盲步专属信息，与 `trip` 1:1）** —— 承载盲步的目标与揭晓信息（盲步 F-BLIND-16）
+
+| 列 | 类型 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `tripId` | TEXT | PRIMARY KEY, NOT NULL | FK → `trip.id`，`onDelete = CASCADE`；索引 |
+| `targetLat` / `targetLng` | REAL | NOT NULL | 目标坐标（GCJ-02） |
+| `targetLabel` | TEXT | 可空 | 目标名（生成时 POI 名 / 揭晓后逆地理名） |
+| `targetKind` | TEXT | NOT NULL | `COORDINATE` / `POI` / `REVERSE_GEOCODE` |
+| `startLat` / `startLng` | REAL | NOT NULL | 起点坐标（GCJ-02） |
+| `plannedDistM` | REAL | NOT NULL | 生成时的直线距离（米） |
+| `plannedPathM` | REAL | 可空 | 规划路径长度（米）；路径规划失败时为 **null（绝不写 0）** |
+| `seed` | LONG | NOT NULL | 随机种子（可复现） |
+| `mode` | TEXT | NOT NULL | `WALK` / `BIKE` |
+| `createdAt` | LONG | NOT NULL | 创建时间戳 |
+| `revealedAt` | LONG | 可空 | 揭晓时间戳；null = 未揭晓 |
+
+同时，**`trip` 表新增 `walkType` 列**（`TEXT NOT NULL DEFAULT 'NORMAL'`），并新增索引 `(walkType, startTime)` —— 供历史页「按类型筛选 + 按时间排序」**同走一个索引**。
+
+> **设计理由（为什么不往 `trip` 表加 6 列）**：`trip` 是**所有记录**的公共表，盲步字段只对一部分记录有意义；独立表让盲步记录查询只需**一次主键命中**，也不污染 `trip` 的导出结构（导出 JSON 里盲步信息是独立的 `blindWalk` 段，见 `BlindWalkJson`）。
+
+#### 3.1.2 Room 迁移链（盲步 F-BLIND-16/17，＋设计补充）
+
+当前数据库版本 **5**，迁移链：`MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`**。
+
+| 迁移 | 改动 | 硬约束 |
+| --- | --- | --- |
+| `MIGRATION_1_2` | `planned_route` / `planned_leg` 的爬升、难度列改可空 | 高程不可用写 null，不写 0 |
+| `MIGRATION_2_3` | `trip` 加 3 个索引 | 纯 `CREATE INDEX`，不改列 |
+| **`MIGRATION_3_4`**（盲步数据模型，盲步 F-BLIND-16） | ① `trip` 增 `walkType TEXT NOT NULL DEFAULT 'NORMAL'`；② 新建 `blind_walk` 表（字段见 §3.1.1 ④）；③ `trip` 增索引 `(walkType, startTime)` | **只做加列 / 建表 / 加索引**，**不动任何既有列的类型与可空性**；加列带 `DEFAULT 'NORMAL'`，既有记录迁移后**一律为普通记录** |
+| **`MIGRATION_4_5`**（盲步崩溃恢复快照，盲步 F-BLIND-17） | `recording_state` 增两个**可空** TEXT 列：`blindContextJson`（目标上下文：目标坐标 / 起点 / 种子 / 模式 → 崩溃恢复后**目标点不变**）、`blindSpokenMarksJson`（播报基准：200m / 50m / 已到达 / 上次方向播报 → 恢复后**不重复播报**） | **只加可空列**，不动既有列的类型与可空性；**普通记录写 null** |
+
+```kotlin
+val MIGRATIONS: Array<Migration> = arrayOf(
+    MIGRATION_1_2,
+    MIGRATION_2_3,
+    MIGRATION_3_4,
+    MIGRATION_4_5,
+)
+```
+
+**迁移自测**（沿用本节「每次加迁移必须同时加一个 `MigrationTestHelper` 测试」的硬要求）：`MigrationTest` 覆盖 `Migration_3_4`（旧库 → 迁移 → 既有 `trip.walkType` 全为 `NORMAL`、`blind_walk` 表存在、既有数据不丢）与 `Migration_4_5`（旧库 → 迁移 → 两列可空且为 null、既有数据不丢）。
 
 ### 3.2 DAO 接口定义
 
@@ -621,6 +720,58 @@ interface ElevationCacheDao {
 
 > **Batch 查询的注意点**：上面这种 `IN (..) AND IN (..)` 的写法在批量点较多时会退化成笛卡尔积、且受 SQLite 变量数上限（默认 999）限制。若实测性能不佳，改为按经度分桶后逐桶查询，或直接用 `(latKey, lngKey)` 组合键的 `IN` 元组写法。此处**不下结论，以实现时的基准测试为准**（见 §8.3）。**正确性硬规则**：`IN(latKeys) AND IN(lngKeys)` 会返回**跨点错配**的行（纬度属于 A 点、经度属于 B 点）——Repository 层必须把结果按 `(latKey, lngKey)` **精确回配**到请求点（用请求键集合过滤），并配单测「三点同批查询不串值」。
 
+**盲步 DAO（盲步 F-BLIND-16/19，＋设计补充）**
+
+```kotlin
+@Dao
+interface BlindWalkDao {
+    /** 与 trip **同事务**写入（见 §3.4） */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(item: BlindWalkEntity)
+
+    @Query("SELECT * FROM blind_walk WHERE tripId = :tripId")
+    suspend fun byTripId(tripId: String): BlindWalkEntity?
+
+    @Query("SELECT * FROM blind_walk WHERE tripId = :tripId")
+    fun observeByTripId(tripId: String): Flow<BlindWalkEntity?>
+
+    /** 导出全量备份用（F-IO-03） */
+    @Query("SELECT * FROM blind_walk ORDER BY createdAt DESC")
+    suspend fun all(): List<BlindWalkEntity>
+
+    @Delete
+    suspend fun delete(item: BlindWalkEntity)
+
+    /** 丢弃本次盲步时清理 */
+    @Query("DELETE FROM blind_walk WHERE tripId = :tripId")
+    suspend fun deleteOf(tripId: String)
+
+    @Query("DELETE FROM blind_walk")
+    suspend fun clear()
+}
+```
+
+**`TripDao` 新增按类型筛选（盲步 F-BLIND-18，＋设计补充）**
+
+```kotlin
+/**
+ * 按记录类型筛选（盲步 F-BLIND-18）。
+ * @param walkType null = 不过滤（全部）；否则 "NORMAL" / "BLIND"
+ */
+@Query(
+    "SELECT * FROM trip WHERE status = 'FINISHED' " +
+        "AND (:walkType IS NULL OR walkType = :walkType) " +
+        "ORDER BY startTime DESC",
+)
+fun observeFinishedByType(walkType: String?): Flow<List<TripEntity>>
+```
+
+| 规则 | 说明 |
+| --- | --- |
+| 走 DAO 而非内存过滤 | 历史页「盲步 / 全部」筛选**必须在数据库侧过滤**：在内存里筛会让列表与汇总统计对不上 |
+| **列表与汇总统计同源同口径** | `observeFinishedByType` 与 `observeSummaryByType` **共用同一个 WHERE 条件**（`status = 'FINISHED' AND (:walkType IS NULL OR walkType = :walkType)`），避免「列表筛了但汇总没筛」 |
+| 枚举落库为 String | `walkType` 列存 `"NORMAL"` / `"BLIND"`，**不是数字**（DEV §3.3 的既有约定） |
+
 ### 3.3 实体 ↔ 领域模型映射
 
 | 层 | 类型 | 位置 | 说明 |
@@ -719,6 +870,23 @@ PRD 6.7 给了设置项与默认值，本节给键名与类型（供实现直接
 | --- | --- | --- | --- |
 | 距离阈值 | 50–5000 m | 50 | 不变 |
 | 海拔阈值 | 10–1000 m | 10 | **下限提到 30 m**（`F-REC-63`） |
+
+#### 3.5.1 盲步设置项（盲步 F-BLIND-21，＋设计补充）
+
+| 键 | 类型 | 默认 | 合法范围 | 说明 |
+| --- | --- | --- | --- | --- |
+| `blind_default_distance_m` | Int | 1500 | 300–5000，步进 100 | 默认目标直线距离 |
+| `blind_default_mode` | String | `WALK` | `WALK` / `BIKE` | 默认运动方式 |
+| `blind_voice_enabled` | Boolean | true | — | 盲步语音播报开关，与 `alert_voice_enabled` **相互独立**（盲步播报是**导航提示**，不是提醒） |
+| `blind_show_map` | Boolean | **false** | — | 行走页是否显示底图。**默认关闭**：底图会暴露当前位置与已走轨迹，显示出来就不算「盲步」；用户可在设置里显式打开 |
+
+**校验**（集中在 `AppSettings.validate()`，与本节既有的阈值校验同一入口；UI 与 DataStore 写入前都过一遍）：
+
+| 项 | 规则 |
+| --- | --- |
+| `blind_default_distance_m` | 对齐步进 **100** 后 clamp 到 **300–5000**（越界值落到边界，不报错） |
+| `blind_default_mode` | 非法值**降级为 `WALK`**（不报错、不抛异常） |
+| `blind_voice_enabled` / `blind_show_map` | 布尔量，无范围校验 |
 
 ---
 
@@ -1158,6 +1326,15 @@ class ElevationRepository @Inject constructor(
 | 照片关联时间窗 | ±30 min | `F-MEDIA-41` |
 | 照片关联距离 | 500 m | `F-MEDIA-41` |
 | 偏离计划提示 | 200 m | `F-PLAN-45` |
+| 盲步候选重试上限 | 10 次 | §4.13 |
+| 盲步路径/直线距离比上限 | 1.8 | §4.13 |
+| 盲步距离档位 | 500–1200 / 1200–3000 / 3000–6000 m | §4.13 |
+| 盲步路径规划超时 | 8 s | §4.13 |
+| 盲步目标生成目标耗时 | ≤ 3 s | §4.13 |
+| 盲步到达半径 | 20 m（定位精度优于 10 m 时收紧到实际精度） | §4.14 |
+| 盲步播报节点 | 200 m / 50 m | §4.14 |
+| 盲步方向播报节流 | 30 s | §4.14 |
+| 盲步方向播报阈值 | 45° | §4.14 |
 
 **单元测试用例清单**
 
@@ -1247,6 +1424,120 @@ object LegSplitter {
 | 汇总统计要落库 | `trip` 表的统计字段在**保存记录时算一次**并写入；详情页只读不算，保证列表页无需加载轨迹点即可显示距离/爬升 |
 | **`avgPaceSecPerKm` 是派生字段** | 不是传感器读数、也没有独立采集通道：它是 `movingDurationSec / (distanceM / 1000)` 的**派生值**（PRD 6.5.2 口径表），随上面「汇总统计要落库」一起在保存时算一次写入 `trip` 表。详情页与导出均**只读不算**，不重复计算。<br>空值约定：`distanceM < 50m` 时无意义，界面显示「—」，导出写 **`null`**；**不得**用步数那条历史哨兵 `-1`（PRD 7.3 空值约定：哨兵只用于步数，派生数值一律 `null`，两类写法不得混用） |
 
+### 4.13 盲步目标生成（`core/map/blind/BlindDestinationGenerator.kt`）
+
+盲步 F-BLIND-02/03/04。目标生成 = **圆环采样 → 高德步行路径规划可达性校验 → POI 兜底 → 可读报错**。
+
+#### 4.13.1 生成流程
+
+```
+起点（GCJ-02）
+   │
+   ├─▶ 圆环采样候选点：θ ∈ [0°, 360°)，d ∈ 所选档位区间
+   │      └─ GeoMath.destinationPoint(origin, θ, d)
+   │
+   ├─▶ 可达性校验：RouteSearchClient.walkRoute（单条，只请求 1 条路径）
+   │      ├─ 通过（点数 ≥ 2 且 pathDistanceM ≤ d × 1.8）→ 采纳（kind = COORDINATE）
+   │      └─ 失败 → 重试，≤ 10 次
+   │
+   ├─▶ 全部失败 → POI 候选兜底（类目词周边检索，kind = POI）
+   │
+   └─▶ 仍不可用 → 给出可读错误原因（不空转）
+```
+
+| 步骤 | 规则 |
+| --- | --- |
+| 圆环采样 | `GeoMath.destinationPoint(originLat, originLng, theta, d)`：θ 随机 **0–360°**，d 在**所选档位区间**内随机。采样在**圆环**（min ≤ d ≤ max）而不是圆盘上——盘内采样会让目标过于集中 |
+| 可达性校验 | 每个候选用高德**步行路径规划**校验：`RouteSearchClient.walkRoute`（**单条封装：只请求 1 条路径，不用 3 备选**，省配额）；请求**串行**（遵守 §4.8 的 QPS 约定：高德个人 Key 有 QPS 限制） |
+| 采纳条件 | 路径点数 ≥ 2 且 `pathDistanceM ≤ d × 1.8`（**路径/直线距离比上限**）。比值过大说明绕路过远，实际体验与预期距离不符 |
+| 重试 | 校验失败重试，**最多 10 次**（`MAX_ATTEMPTS`） |
+| POI 兜底 | 全部失败 → 用**周边 POI 候选**兜底（按类目词轮询周边检索，取落在距离区间内的候选；高德 `poiSearch` **必须给 keyword**，空 keyword 大概率返回空结果，故用一组覆盖率高的通用类目词逐个试）。兜底目标的 `pathDistanceM = null`（**绝不写 0**） |
+| 兜底再失败 | 给出**可读错误原因**（「附近没有找到可达的目的地」），**不空转** |
+
+> **为什么用「路径规划」而不是静态禁入区清单**：随机撒点可能落在水库中央、绝壁另一侧、封闭大院里；而高德步行规划**只返回可行走的路**，算不出路径的点基本就是不可去的点——用它当可达性判据，比维护静态禁入区清单更准也省事。
+
+#### 4.13.2 距离档位（**区间**而非固定值）
+
+| 档位 | 区间 | 适用 |
+| --- | --- | --- |
+| 短途 | 500–1200 m | 试玩、腿脚不便、雨天 |
+| 中途 | 1200–3000 m | 日常散步（默认） |
+| 长途 | 3000–6000 m | 半日探索 |
+
+> 固定距离会让用户在多次盲步中感到重复，因此取**区间**。默认档位由 `blind_default_distance_m`（§3.5.1）推出：落在某个区间内就用该档；落在所有区间之外（合法范围 300–5000 比档位区间更宽）时取**距离最近**的档位。
+
+#### 4.13.3 随机种子（可复现）
+
+```
+dailySeed(日期 + 0.01° 位置分块 + 序号)
+```
+
+| 组成 | 规则 |
+| --- | --- |
+| 日期 | `LocalDate.now().toEpochDay()` |
+| 位置分块 | `floor(lat / 0.01)` 与 `floor(lng / 0.01)` —— 分块边长 0.01° ≈ **1.1 km 见方** |
+| 序号 | `blindRunIndex`（由界面维护，0 起）；「再走一个」时 **+1** → 目标不同 |
+
+同一天、同一街区、同一序号 → 同一种子 → **目标完全相同**（可复现）。
+
+#### 4.13.4 工程约束
+
+| 约束 | 说明 |
+| --- | --- |
+| 坐标系 | 全程 **GCJ-02**，**不做任何转换**（高德原生坐标） |
+| `core:map` **不使用 Hilt** | 该模块无 Hilt 依赖；高德客户端（`RouteSearchClient` / `AmapSearchClient`）**由调用方构造并传入**（与 `PlanScreen` 同款范式） |
+| 超时 | 路径规划**单次 8 秒**；生成中界面显示「正在寻找目的地…」，目标生成**目标耗时 ≤ 3 秒** |
+| 失败 | 全部候选失败 → POI 兜底 → 仍不可用 → **可读错误原因**，不空转 |
+
+### 4.14 盲步方位与到达判定（`core/map/blind/BlindTargetResolver.kt` + `core/location/compass/`）
+
+盲步 F-BLIND-05/06/08/10。
+
+#### 4.14.1 方位角与相对角
+
+| 项 | 规则 |
+| --- | --- |
+| 绝对方位角 | `GeoMath.bearingDeg(from, to)` —— 球面公式，与 §4.2 `distanceMeters` 的 Haversine **同口径**（同一近似等级）；**输入必须同坐标系**（本项目内部统一 GCJ-02） |
+| 相对角 | 相对角 = 目标绝对方位角 − 设备朝向，归一化到 **−180° ~ +180°**（0 = 正前方，+ = 顺时针向右）；罗盘不可用时相对角为 **null**（调用方降级） |
+
+> ⚠ `LocationFix.bearing` 是 **GPS 航迹方向**（设备运动方向），**不是设备朝向**：站着不动时它没有意义，原地转身它也不变。用它画「目标在哪个方向」的箭头会给出错误指引。设备朝向必须来自 `TYPE_ROTATION_VECTOR`（陀螺仪 + 加速度计 + 磁力计融合）。
+
+#### 4.14.2 设备朝向（罗盘）
+
+`TYPE_ROTATION_VECTOR` → `SensorManager.getRotationMatrixFromVector` → `SensorManager.getOrientation`，须处理三件事：
+
+| 要处理的事 | 做法 |
+| --- | --- |
+| 设备无该传感器 | `getDefaultSensor(TYPE_ROTATION_VECTOR)` 判空 → `available = false` → 走降级链②③（**不静默失败**，界面给出「无方向传感器」说明） |
+| 屏幕旋转补偿 | 按当前 `Surface.ROTATION_*` 用 `SensorManager.remapCoordinateSystem` 重映射（屏幕上方 = 设备前方）；不补偿则横屏下箭头**偏 90°** |
+| 方位角跳变 | 上一帧 359°、当前帧 1° 的差值是 −358°（= +2°）；> 180° 时按**角度环绕插值**取最短路径，避免箭头瞬间转一整圈 |
+
+**降级链三级**（不得跳级、不得静默失败）：
+
+| 级 | 条件 | 表现 |
+| --- | --- | --- |
+| ① | 罗盘可用 | **相对方向箭头**（旋转到相对角） |
+| ② | 罗盘不可用 | **绝对方位角 + 文字方向**（八向本地化词走 `core/resources` 的字符串数组） |
+| ③ | 罗盘与绝对方位角都不可用 | **只显示距离** + 说明文案 |
+
+#### 4.14.3 到达判定
+
+| 项 | 规则 |
+| --- | --- |
+| 基础半径 | 直线距离 ≤ **20 m** |
+| 精度收紧 | GPS 精度**优于 10 m** 时，把阈值**收紧到实际精度**（如精度 5 m → 阈值 5 m） |
+| 精度差不放大 | 精度差（> 20 m）时**不放大**阈值——放大只会导致「还没到就揭晓」，且揭晓地点与实际位置严重不符。**收紧是唯一安全的选择** |
+
+#### 4.14.4 语音播报
+
+| 项 | 规则 |
+| --- | --- |
+| 播报节点 | 剩余 **200 m** / **50 m** / **到达**，三个节点各播一次（幂等，不重复） |
+| 方向提示节流 | **30 s** 节流 + **45°** 角度阈值（两个条件都满足才播；从未播过方向时直接播第一次）；剩余距离 ≤ 100 m 时不再播方向 |
+| 角度比较 | 两个角度取**最小夹角**（0–180°，跨 ±180° 边界也正确） |
+| 决策位置 | 播报决策**全在 `RecordingSession` 内完成**（`BlindVoiceEngine`），UI 层**只消费事件流播报**——**不出现两份播报基准**（见 §9.3 D-35） |
+| 基准持久化 | 已播报基准（200m / 50m / 已到达 / 上次方向播报）落 `recording_state.blindSpokenMarksJson`，崩溃恢复后**不重复播报** |
+
 ---
 
 ## 5. 页面 × ViewModel 契约
@@ -1278,7 +1569,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | 耗时操作 | 一律 `viewModelScope.launch { withContext(io) { ... } }` |
 | Compose 收集 | `collectAsStateWithLifecycle()`（不是 `collectAsState`），避免后台重组 |
 
-### 5.2 页面契约表（P-01 ~ P-18）
+### 5.2 页面契约表（P-01 ~ P-20）
 
 | 页面 | ViewModel | 核心 UiState | 主要 Event | Effect |
 | --- | --- | --- | --- | --- |
@@ -1300,6 +1591,83 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-16 导出进度** | `ExportProgressViewModel` | `phase: Phase`、`percent: Float`、`currentItem: String?`、`done: Boolean`、`resultPath: String?`、`error: GhError?` | `Cancel`、`OpenFolder`、`Share` | `OpenShareSheet(uri)`、`Toast` |
 | **P-17 导入预览** | `ImportPreviewViewModel` | `sourceCount: Int`、`trips: Int`、`routes: Int`、`conflicts: List<ConflictRowUi>`、`suspected: List<ConflictRowUi>`、`crsConvert: CrsConvertUi?`、`policy: ConflictPolicy`、`applyToAll: Boolean`、`previewOnly: Boolean`、`restoreSettings: Boolean`（默认 `false`，`F-IO-36`）、`settingsDiff: List<SettingDiffUi>`（勾选后才计算，`F-IO-37`）、`oversizeWarning: Boolean`（ZIP > 500MB 置位，`F-IO-64`） | `PolicyChanged`、`ApplyToAllToggled`、`RestoreSettingsToggled`、`Confirm`、`Cancel` | `OpenImportProgress`、`Toast` |
 | **P-18 导入结果** | `ImportResultViewModel` | `success: Int`、`skipped: Int`、`failed: Int`、`failures: List<FailureRowUi>`（文件 + 条目 + 原因） | `RetryFailed`、`Close` | `Back` |
+| **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
+| **P-20 盲步揭晓面板** | —（`BlindRevealSheet` 是 Composable，回调由 P-19 的 ViewModel 驱动） | 见 §5.2.1 | `onAgain()`、`onFinish()`、`saveAsPlannedRoute()` | **无** |
+
+**P-19 / P-20（盲步行走页 / 揭晓面板）**：契约细则见 §5.2.1。
+
+### 5.2.1 P-19 / P-20 盲步契约细则（盲步 F-BLIND-01，＋设计补充）
+
+> ⚠ **本项目的实际范式是「单个 `data class XxxUiState` + `StateFlow` + ViewModel 暴露普通方法」**，**没有 `UiEvent` / `UiEffect` 基类**——§5.1 描述的是设计稿形态。本节按**实际代码**写：上表「主要 Event」列填的是 ViewModel 暴露的**普通方法**，「Effect」列为空（一次性 UI 效果放 Screen 局部状态）。
+
+**P-19 盲步行走页 —— `BlindWalkUiState`**
+
+```kotlin
+data class BlindWalkUiState(
+    val active: Boolean = false,
+    val paused: Boolean = false,
+    val remainingDistanceText: String = "",        // 剩余直线距离（已按当前单位格式化）
+    val relativeBearingDeg: Double? = null,        // 相对设备朝向；null = 罗盘不可用
+    val absoluteBearingDeg: Double = 0.0,          // 相对正北（0–360°），降级展示
+    val walkedDistanceText: String = "",            // 已走距离（已按当前单位格式化）
+    val elapsedText: String = "0:00:00",           // 运动时长 h:mm:ss
+    val voiceEnabled: Boolean = true,              // 跟随设置项实时生效
+    val showMap: Boolean = false,                  // blind_show_map，默认关闭
+    val compassAvailable: Boolean = false,         // 决定走降级链①还是②③
+    val revealed: Boolean = false,                 // 是否已到达揭晓
+    val targetLat: Double? = null,                 // 仅揭晓面板使用，行走页不得展示
+    val targetLng: Double? = null,
+    val targetLabel: String? = null,               // 生成时拿到的 POI 名；可能为 null
+)
+```
+
+**`BlindWalkViewModel` 暴露的方法**（无 Event / Effect 类型）
+
+| 方法 | 签名 | 说明 |
+| --- | --- | --- |
+| 暂停 / 继续 | `fun onTogglePause()` | 转发给 `RecordingSession.pause()` / `resume()` |
+| 语音开关 | `fun onToggleVoice()` | 写 `blind_voice_enabled`，`RecordingSession` 侧即时生效 |
+| 结束本次 | `suspend fun stop(): TripDraft?` | 产出 draft，由调用方决定保存 / 丢弃 |
+| 放弃本次 | `suspend fun discard(draft: TripDraft)` | 丢弃已落库的轨迹点与标记 |
+| 保存本次 | `suspend fun save(draft: TripDraft): Boolean` | 走既有保存大事务（§3.4），盲步信息**同事务**落库 |
+
+**数据来源纪律**（只读 `RecordingSession`，UI 层不另算第二份）
+
+| 数据 | 来源 | ViewModel **不做**的事 |
+| --- | --- | --- |
+| 剩余距离 / 方位角 | `RecordingSession.state` | 不自己订阅 `LocationProvider` 算第二份 |
+| 已走距离 / 时长 | `RecordingSession.state` | 不自己计时 |
+| 语音开关 / 是否显示底图 | `SettingsRepository.settings` | 不存本地副本 |
+| 目标坐标 | `RecordingSession.state` 的 `blindContext` | 不自己持有 |
+
+**P-19 UI 组成**
+
+| 元素 | 规格 |
+| --- | --- |
+| 方向箭头 | **96 dp** 旋转箭头，旋转角 = `relativeBearingDeg`；罗盘不可用时**不渲染箭头**，改渲染绝对方位角 + 文字方向 |
+| 剩余距离 | **48 sp** 粗体；下方 13 sp 的「剩余」标签 |
+| 已走距离 / 时长 | 13 sp 副行：「已走 x · h:mm:ss」 |
+| 暂停 | 顶栏图标按钮 + 顶部「已暂停」浮层 |
+| 语音开关 | 顶栏图标按钮（音量开 / 关） |
+| 结束 | 底部按钮：**点击** → 弹「保存 / 丢弃」确认框；**长按 1.5 s** → 跳过确认直接结束（与 P-08 的 `F-REC-06/07` 同款口径）；按钮内**常驻一行小字**说明可用触发方式 |
+| 再走一个 | 底部按钮：先保存当前这一场，再生成新目标（种子序号 +1） |
+| 无底图说明行 | 11 sp 提示「盲行模式 · 只显示方向与距离」，让「看不到地图」读起来是**刻意设计**而不是功能缺失 |
+
+**P-20 盲步揭晓面板 —— `BlindRevealSheet`**
+
+| 元素 | 规格 |
+| --- | --- |
+| 地点名 | **三级兜底**：① 目标自带 POI 名 → ② 逆地理解析（`AmapSearchClient.regeocode`）→ ③ 「未知地点（坐标）」。**不得留空** |
+| 坐标 | `%.5f` 展示目标经纬度（GCJ-02） |
+| 目标缩略图 | 170 dp 高：目标标记 + 已走轨迹（**此处允许显示目标**——到达之后目标不再是秘密，与行走页的「不剧透」硬规则互补） |
+| 实际距离 | 本场记录的实际距离 |
+| 用时 | 本场记录的运动时长 |
+| 爬升 / 配速 | 取本场记录的统计值（`TripDraft.trip` 的 `totalAscentM` / `avgPaceSecPerKm`）；**不可用时显示「—」，绝不写 0** |
+| 再走一个 | 走 P-19 的「再走一个」流程 |
+| 结束并保存 | 停止会话 → `save(draft)` → 退出盲步页 |
+| 存为计划线路 | 写入既有 `planned_route` + `planned_leg`（`legType = OUTBOUND`，`source = "BLIND"`），名称取「盲步 · <地点名>」；高程不可用时 `ascentM` / `descentM` / `difficulty` 写 **null**（**绝不写 0**，PRD H-06） |
+
+> ⚠ **实现现状提示**：当前 `BlindRevealSheet` 只渲染了「实际距离」与「用时」两项统计（`RevealStat`），**爬升 / 配速两项尚未在面板上渲染**（数据在 `TripDraft.trip` 里已具备）。补齐前，界面口径以已渲染的两项为准。
 
 ### 5.3 P-08 记录页契约（最复杂，单列）
 
@@ -1483,10 +1851,12 @@ data class LocationFix(
 | `TYPE_PRESSURE` | `SENSOR_DELAY_NORMAL`，聚合到 1Hz | 启动记录时 `getDefaultSensor()` 判空（`F-REC-60`），结果写 `trip.hasBarometer` |
 | `TYPE_STEP_COUNTER` / `DETECTOR` | `SENSOR_DELAY_UI` | 见 §4.4 |
 | `TYPE_ACCELEROMETER` | 50 Hz（仅 ③ 启用时） | 记录结束必须 `unregisterListener` |
+| `TYPE_ROTATION_VECTOR` | `SENSOR_DELAY_UI` | **罗盘 / 设备朝向**（盲步 F-BLIND-06）。与既有气压计、计步传感器**并列**；仅在盲步行走页存活时注册监听，**离开页面立即注销**（省电——陀螺仪一直转比计步更耗电）。无该传感器时走 §4.14 的降级链②③（绝对方位角 + 文字方向 → 只显示距离） |
 
 | 规则 | 说明 |
 | --- | --- |
 | 注册时机 | **仅记录中注册**，暂停时注销（除计步，计步在暂停时需要维护基准） |
+| 罗盘监听 | **仅盲步行走页存活时注册**，离开页面立即 `unregisterListener`（§4.14.2）；罗盘用**工厂**创建（`CompassProviderFactory`），不跨场复用（见 §9.3 D-33） |
 | 一律提供 `FakeSensorSource` | 供单元测试注入固定序列（§8.2 依赖） |
 | 首次无气压计弹窗 | 只弹一次，`barometer_hint_shown` 控制（`F-REC-62`） |
 
@@ -2191,6 +2561,12 @@ build/
 | D-28 | **高程缓存回配抽纯函数 `ElevationCacheMatcher`**：`ElevationCacheDao.query` 的 `IN(latKeys) AND IN(lngKeys)` 是笛卡尔积语义，会返回跨点错配行；配对统一走 `ElevationCacheMatcher.pair(rows, wantedKeys)`，`ElevationRepository` 的格网 key 也统一由 `ElevationCacheMatcher.key()` 生成（消除两处口径漂移） | 文档审阅 D3：只有 DAO 上的注释性硬规则，没有可单测的落点——DAO 依赖 Room，纯 JVM 上测不了；抽成纯函数后补 `ElevationCacheMatcherTest`（错配行被丢弃 / 三点同批不串值 / 缺失点不在结果里） | 实现补充（2026-09-21，文档审阅收尾批次） |
 | D-29 | **`AltitudeFuser` 抽接口 `AltitudeFusion` + 工厂 `AltitudeFuserFactory`（`RealAltitudeFuserFactory` / `FakeAltitudeFuserFactory`）**：`RecordingSession` 注入工厂（`@Provides` 在 `AppModule`），`start()` 与崩溃恢复各 `create()` 一次；替身 `FakeAltitudeFuser` 支持「回放序列」与「透传回显」两种模式并记录全部输入 | 文档审阅 H-3 + D10：逐场状态（`altRef` / 气压基准 / 中值窗口）不得被 `@Singleton` 持有；§2.3 可替身清单与 §8.8 要求 `FakeAltitudeFuser`，此前只有文档没有代码。替身放在 main 源集（本工程尚无 testFixtures），生产路径一律走 `RealAltitudeFuserFactory` | 实现补充（2026-09-21，文档审阅收尾批次） |
 | D-30 | **§4.12 明确 `avgPaceSecPerKm` 是派生字段**：它不来自任何传感器，而是 `movingDurationSec / (distanceM / 1000)` 的派生值，随汇总统计在保存时算一次落库，详情页与导出只读不算；`distanceM < 50m` 时写 `null`（**不得**沿用步数那条 `-1` 哨兵） | 文档审阅 X7：PRD 7.1（v1.14 的 H-5）已给 `trip` 表补了该列并在列注释里写了「派生后落库」，但 DEV §4.12 全文未出现该字段，与本节「汇总统计落库、只读不算」之间缺一句衔接——实现者可能误以为它是独立采集值，或误用 `-1` 哨兵 | 实现补充（2026-09-21，文档审阅 P2 批次） |
+| D-31 | **`TtsSpeaker` 从 `feature/recording` 上移到 `core/common/tts/`**（纯移动，不改逻辑） | DEV §2.1 规定「`:feature:*` 之间不得互相依赖」，而 `:feature:blindwalk` 同样要播报，不能依赖 `:feature:recording`；上移后两个 feature 都从 core 依赖，feature 之间保持零依赖。只用 Android framework 类，**无新增 Gradle 依赖**；因 `TextToSpeech` 在 JVM 单测不可用，**不写单测**，改真机验证 | 架构补充（2026-11-10，盲步落地时） |
+| D-32 | **`core/map` 依赖 `core:location`**（`implementation(project(":core:location"))`） | 目标生成器要用 `GeoMath.destinationPoint` / `bearingDeg`；DEV §2.1 的目标依赖图本就是 location → elevation → map（**map 依赖 location**），此项让代码向目标图靠拢。`core:map` 仍**不使用 Hilt** —— 高德客户端由调用方构造传入 | 架构补充（2026-11-10，盲步落地时） |
+| D-33 | **罗盘用工厂（`CompassProviderFactory`）而非单例** | `RotationVectorCompassProvider` 构造时读取**当前屏幕旋转**做坐标重映射，单例会让横屏下箭头**偏 90°**；且传感器监听只在盲步行走期间存活，单例会跨场空转耗电。与 `AltitudeFuserFactory`（DEV 冻结决策 H-3/D10）同款思路：**有逐场状态的依赖注入工厂** | 架构补充（2026-11-10，盲步落地时） |
+| D-34 | **盲步上下文与播报基准持久化进 `recording_state`**（Room v5 增两个可空列 `blindContextJson` / `blindSpokenMarksJson`） | 崩溃恢复后**目标点不变**、播报节点**不重复播报**；只加可空列，**不动既有列**的类型与可空性，普通记录写 null | 实现补充（2026-11-10，盲步落地时） |
+| D-35 | **语音播报决策放在 `RecordingSession` 内，UI 层只消费事件流** | 避免出现**两份播报基准**（UI 自己算一次、会话再算一次 → 恢复后重复播报）；`RecordingSession` 是唯一可变状态源（DEV §2.4） | 架构补充（2026-11-10，盲步落地时） |
+| D-36 | **底图默认关闭**（`blind_show_map` 默认 `false`） | 底图会同时暴露「当前位置」与「已走轨迹」，显示出来就不算「盲步」；保留设置项供用户显式开启，并在行走页给一行说明让「看不到地图」读起来是刻意设计而非功能缺失 | 实现补充（2026-11-10，盲步落地时） |
 
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
 
@@ -2307,3 +2683,4 @@ build/
 | v1.6 | 2026-09-19 | — | **新增 §7.1.1「JDK 与构建工具链版本要求（已核实）」——补上全文一处空白：本文档原来只写了 `sourceCompatibility/targetCompatibility = 17` 与 `jvmTarget = JVM_17`，却从未定义「开发机需要什么 JDK」「用哪个 JDK 去跑 Gradle」，也没有 Gradle wrapper 版本。**<br>**核实结论**：① AGP **8.x / 9.x 都要求最低 JDK 17**（AGP 7.x 才是 11），本项目字节码级别就是 17 → **JDK 17 是硬门槛**；② 但「运行 Gradle 的 JDK」另有一道上限，由 Gradle 版本决定（JDK 21→Gradle ≥ 8.5 / 22→8.8 / 23→8.10 / 24→8.14 / **25→9.1.0** / 26→9.4.0），**错误组合会直接构建失败且报错指向不明**；③ **本机已存在该冲突**：Android Studio 自带 JBR 是 **JDK 25.0.2**，而 `~/.jdks` 下另有 **JDK 17.0.14**；沿用初始基线 AGP 8.7.3 + Gradle 8.9 时，若让 Gradle 用自带的 JDK 25 跑就会挂，必须把 Gradle JDK 显式设为 17；④ 给出 A（AGP 8.7.3 + Gradle 8.9 + Gradle JDK 17，稳）/ B（AGP 9.x + Gradle 9.1+ + JDK 21 或 25，新）两套组合，要求与 T-14 的依赖基线决策**合并锁定**；⑤ 明确不写死 `org.gradle.java.home` 绝对路径，改用 `GRADLE_LOCAL_JAVA_HOME` / `JAVA_HOME`；⑥ 说明为何暂不使用 `jvmToolchain(17)`（会触发联网下载，而本机 `~/.gradle/jdks` 为空）。**本版不改 PRD**——构建工具链属实现细节，不影响用户可感知行为。 |
 | v1.8 | 2026-09-21 | — | **《文档审阅报告-2026-09-19》代码侧收尾：把三条「文档写了、代码没有」的项补齐，需求总量与优先级不变。**<br>**X3 / `F-IO-64`（导入 >500MB 超限确认）**——`ImportSources.totalBytes` 汇总 SAF 实际读入的字节数，`ImportEngine.preview` 输出 `oversize` / `estimatedSec` / `fileCount`，P-17 预览页命中时展示体积与预估耗时并把确认按钮改为「仍要导入」（§9.3 D-27）。<br>**D3（高程缓存精确回配）**——配对逻辑抽成纯函数 `ElevationCacheMatcher.pair()`（DAO 的 `IN(lat) AND IN(lng)` 是笛卡尔积语义，会返回跨点错配行），格网 key 统一由 `ElevationCacheMatcher.key()` 生成，补 4 条单测（§9.3 D-28）。<br>**H-3 + D10（`AltitudeFuser` 可替身）**——抽 `AltitudeFusion` 接口与 `AltitudeFuserFactory`（Real / Fake），`RecordingSession` 改注入工厂，每场 `start()` 与崩溃恢复各 `create()` 一次；`FakeAltitudeFuser` 支持回放与透传两种模式并自带 5 条单测（§9.3 D-29）。<br>其余 67 条在 v1.7（文档侧）与 M0~M4 编码中已落地，本轮逐条回读源码复核确认。 |
 | v1.9 | 2026-09-21 | — | **《文档审阅报告-2026-09-19》P2（Low/措辞类）批次收尾，无需求与代码变更。**<br>**X7**——§4.12「实现要点」表补一行，明确 `avgPaceSecPerKm` 是 `movingDurationSec / (distanceM / 1000)` 的派生值（随汇总统计落库、详情页只读不算、`distanceM < 50m` 写 `null` 且不得用步数的 `-1` 哨兵），消除它与「汇总统计落库」表述之间的缺口（§9.3 D-30）。<br>**X8**——原型（`prototype/app.js`）为计划线路爬升补「(估算)」标注（新增 i18n 键 `p04_est_tag`：zh `(估算)` / en `(est.)`），落在 **P-04 推荐列表**候选卡、`p06` 保存页全程汇总、**P-07 计划线路列表**三处——这三处数值都来自 DEM 估算（`F-PLAN-46`）。<br>⚠ **报告原文写的「P-04/P-11」经核对为笔误**：原型 P-11 是**运动记录详情页**，其爬升是记录实测值（且已有「海拔来源」标签），若标注「(估算)」会直接违反 `F-PLAN-46`「不得与记录页的实测爬升并列展示而不作区分」；真正显示计划爬升的第二页是 **P-07**。本版按 P-04 / P-06 / P-07 处理，P-11 保持原样。<br>另复核确认 P2 批次其余项（X4 / X5 / D11 / D16 / D19）此前已落地。 |
+| v1.10 | 2026-11-10 | — | **新增「盲步」功能的设计归档（与 PRD v1.17 同步）**：盲步功能已实现、已提交、已发布为 **v0.6.1**，本版把已落地的实现规格补进本文档，使其与代码一致。<br>**新增内容**：① **§2.1.1** 新增模块 `:feature:blindwalk`（只依赖 `core:*`，不依赖任何 `feature:*`；`core:map` 新增 `core:location` 依赖）；② **§2.2.1** 新增公开接口 `TtsSpeaker`（由 `feature/recording` 上移到 `core/common/tts/`）、`WalkType` / `BlindMoveMode` / `BlindTargetKind` / `BlindTarget`；③ **§3.1** 数据库版本 **3 → 5**，迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`**（`trip` 增 `walkType` + 新建 `blind_walk` 表 + 增 `(walkType, startTime)` 索引）→ **`MIGRATION_4_5`**（`recording_state` 增 `blindContextJson` / `blindSpokenMarksJson` 两列）；④ **§3.1.1 ④** 新增 `blind_walk` 表结构（12 列，字段/类型/约束/说明全列）；⑤ **§3.2** 新增 `BlindWalkDao` 与 `TripDao.observeFinishedByType`（列表与汇总统计**同源同口径**）；⑥ **§3.5.1** 新增 4 个设置项 `blind_default_distance_m` / `blind_default_mode` / `blind_voice_enabled` / `blind_show_map`（底图**默认关闭**）及 `AppSettings.validate()` 的 clamp 规则；⑦ **§4.11** 参数总表补 9 条盲步参数；⑧ **§4.13** 盲步目标生成（圆环采样 + 步行路径规划可达性校验 + POI 兜底 + 可复现种子）与 **§4.14** 方位与到达判定（罗盘降级链三级、到达半径 20 m、播报节点 200/50 m、方向节流 30 s / 45°）；⑨ **§5.2 / §5.2.1** 新增 **P-19 盲步行走页**、**P-20 盲步揭晓面板**页面契约（按实际代码的「`UiState` + `StateFlow` + ViewModel 普通方法」范式，**无 `UiEvent` / `UiEffect` 基类**）；⑩ **§6.3** 传感器表补 `TYPE_ROTATION_VECTOR`；⑪ **§9.3** 新增 **D-31 ~ D-36** 六条实现层决策登记。<br>**本版不复制 PRD 需求正文**，一律以 `F-BLIND-01` ~ `F-BLIND-26` 编号引用 PRD。 |
