@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.17 |
+| 文档版本 | v1.18 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-11 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.22**（新增 `F-SET-07` 语音播报测试；§6.7 设置表「提醒」分组补测试入口） |
@@ -2042,6 +2042,41 @@ DisposableEffect(lifecycleOwner) {
 **试听面板的引擎生命周期**：引擎实例**只在面板打开期间**存在（打开时创建、关闭时 `shutdown()`）——
 设置页常驻一个绑定的 TTS 引擎没有意义，还会在用户离开后继续占用音频焦点。
 
+#### 6.5.2 ⚠ `TextToSpeech` 构造期**同步回调** `onInit` → NPE（2026-11-11 真机崩溃）
+
+**症状**：真机上点「测试语音播报」→ 面板一打开就崩：
+
+```
+java.lang.NullPointerException: Attempt to invoke virtual method 'void u4.X.i(java.lang.Object)' on a null object reference
+    at q2.c.onInit(Unknown Source:21)
+    at android.speech.tts.TextToSpeech.lambda$dispatchOnInit$0(TextToSpeech.java:934)
+    at android.speech.tts.TextToSpeech.initTts(TextToSpeech.java:907)
+    at android.speech.tts.TextToSpeech.<init>(TextToSpeech.java:800)
+    at q2.f.<init>(Unknown Source:21)          ← TtsSpeaker 的构造器
+```
+
+**根因**：栈底是 `TextToSpeech.<init>` —— 引擎构造函数**可能同步回调** `onInit`
+（本进程内 TTS 服务已绑定时，AOSP 走 legacy init 路径，在 `<init>` 里直接 `dispatchOnInit`）。
+此刻 Kotlin 的**字段初始化还没轮到 `tts`**，`onInit` 里触达的状态字段**全是未初始化的 `null`**：
+
+- `_engineState` 声明在 `tts` **之后** → 同步回调时是 `null`
+  → `_engineState.value = ...` 落到 `null` 接收者上 → **NPE**
+  （混淆后 `u4.X.i(Object)` 即 `StateFlowImpl.setValue`，接收者为 `null`）；
+- `ready` 若也声明在 `tts` 之后 → 即使不崩，`onInit` 同步写入的 `true` 也会被
+  **随后执行的字段初始化 `= false` 覆盖掉** → 引擎明明就绪却判为未就绪。
+
+**旧实现为什么从没暴露这个问题**：旧 `TtsSpeaker` 只在 `onInit` 里写原始类型 `ready`，
+未初始化时它只是 `false`（合法值），不会抛 NPE —— 同一个隐患一直潜伏，
+直到 D-47 引入**非空引用的 `MutableStateFlow`**（`_engineState`）才引爆。
+
+**修复**：把 `onInit` 会触达的**全部状态字段**（`_engineState` / `ready` / `languageSet` /
+`styleApplied` / `voiceApplied`）**移到 `tts` 属性之前**，`tts` 声明为**最后一个**被初始化的字段。
+代码里以注释固化了这个约束（⚠ 字段声明顺序不可调整）。
+
+**通用教训**：**Android 里凡是「构造函数可能同步回调监听器」的类**（`TextToSpeech` 是典型），
+监听器里访问的每一个字段都必须在该实例字段**之前**声明；否则 Kotlin 的初始化顺序会直接变成 NPE。
+`@Volatile` / `lateinit` / `by lazy` 都**不能**替代这个约束（`lateinit` 反而会把 NPE 推迟到更晚、更难查的地方）。
+
 ### 6.6 崩溃恢复（`F-REC-09`）
 
 ```
@@ -2484,6 +2519,41 @@ build/
 
 > ⚠ **未采纳但顺带查到**：`androidx.appcompat` 实际是**无用依赖** —— 主题用框架的 `android:Theme.Material.Light.NoActionBar`，`MainActivity` 继承 `ComponentActivity`，不碰 AppCompat。它还顺带拖进 `androidx.emoji2` 等约 100 KB dex。收益太小，**暂不清理**；若将来为别的目的动依赖，可以顺手摘掉。
 
+#### 7.7.1 ⚠ release 包丢高德 assets → 所有页面地图白屏（2026-11-11 真机事故）
+
+**症状**：装上某版 release APK 后，**所有页面的地图都白屏**（首页 / 记录页 / 详情页 / 照片地图），debug 包正常。
+
+**定位过程**（结论不靠推测，逐项排除）：
+
+| 排查项 | 结果 |
+| --- | --- |
+| AMap key 是否进了包 | ✅ 在（`com.amap.api.v2.apikey` = `60b7f02…`，debug/release 一致） |
+| native `.so` 是否完整 | ✅ 在（arm64 + v7a 两个 ABI 的 `libAMapSDK_MAP_v10_0_700.so` 都在） |
+| 打包配置是否被改动 | ❌ 本次改动**没碰**任何 Gradle / manifest 配置 |
+| **APK 内 assets** | ❌ **只有 2 条**，且是本 App 自己的 `dexopt/baseline.prof*`；高德的 `amap_sdk_shaders/`、`ae/res.zip`（离线底图）、`arrow/`、`map_assets/`（3D 样式 / 图标）**共 170 条全没了** |
+
+把坏包与好包**逐条目**对比：`res/`（383 条）、`classes.dex`（5.5 MiB）、`lib/`（10 条）、manifest、AMap key **完全一致**，**差异 100% 集中在 assets**。体积 34.89 MiB vs 37.70 MiB，差的 2.81 MiB 恰好就是 assets 的体积。
+
+**规避**：release 关闭 `isShrinkResources`（`app/build.gradle.kts`）。保留 R8 代码混淆与 `.so` 不压缩存储两项不变 —— 后者实测是好的（装到手机不双份占磁盘）。代价：APK 比开裁剪时大约多 2.9 MB（且**不能省**，省了地图就白屏）。
+
+> ⚠ **复现与定位的诚实说明**：本次在**干净重建**（`:app:clean` 后 `assembleRelease`）下，
+> `isShrinkResources = true` 与 `false` **都能产出完整的 172 条 assets** —— 即「开着裁剪就一定丢」
+> 这条因果链**未被完整复现**。能确证的是：① 坏包确实缺全部高德 assets，且差异只在该处；
+> ② AGP 的**资源裁剪 / assets 合并链路对 JAR 依赖（非 AAR）里的 `assets/**` 存在不可靠** ——
+> 高德 jar 不带任何 consumer 资源规则，aapt2 无从判断这些资源被 App 引用，裁剪 / 合并
+> 一旦走偏就会整目录丢掉。关掉裁剪是**消除这一整类失败模式**的保守做法（代价 2.9 MB，
+> 而体积本就不是我们的瓶颈 —— 84.7% 是高德 `.so`，自有代码只占 1.4%）。
+> **下轮若要收敛根因**：在干净环境用 AGP 8.7.3 单独复现「JAR 依赖 assets 被裁」的最小用例。
+
+**教训（比结论本身更重要）**：
+
+1. **同一个配置，两次构建产出可以不同** —— 增量构建下 `mergeAssets` 之类的中间产物被复用，裁剪结果与「干净重建」不一定一致。**排查打包类问题必须 `clean` 后重建**，否则会拿到上一次的产物而误判「改了没用」（本次即被此坑绊了两次）。
+2. **体积差是打包问题的第一信号** —— 坏包 34.89 MiB vs 正常 37.70 MiB，差的 2.81 MiB 恰好就是 assets 体积。D-46 已登记过 `assets/` 2.89 MB 的基线，两次数字一比立刻指向 assets。
+3. **「所有页面都坏」通常是全局资源缺失**，不是某个页面的代码 bug —— 首页 / 记录页 / 详情页 / 照片地图是四个互不相干的实现，共用同一套高德资源。
+4. **逐条目对比两个 APK 比读代码更快定位** —— 本次靠「res/dex/lib 全一致、只有 assets 差」直接锁定了范围。
+5. 并发构建会让 R8 报 `FileSystemException: …classes.dex 正被另一进程使用` —— 那是**文件锁**，不是代码缺陷；排查前先 `--stop` 掉 daemon 再重跑。
+
+
 ---
 
 ## 8. 测试计划
@@ -2748,6 +2818,8 @@ build/
 
 | D-46 | **APK 打包策略维持现状**（双 ABI 单包 + `.so` 未压缩存储），**不做体积瘦身**；§7.7 登记体积基线与四个候选方案的测算结论 | 2026-11-11 用户问「release 的 APK 为什么这么大」。拆包实测：39.53 MB 里 **84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19.99 MB + v7a 13.41 MB），**业务代码只占 1.4%**（dex 里 571 KB）—— 体积与本项目代码无关，`.so` 又是未压缩存储（`extractNativeLibs="false"`，AGP 8.x 默认，好处是装到手机上不双份占磁盘）。四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆包 −50% / C `.so` 压缩存储 −48% / D 叠加 −65%）各有明确代价（弃 32 位设备 / 用户自己挑包 / 安装时解压占双份磁盘），**用户裁定暂不动**，故只登记测算结论，避免后来人重复拆包或重开此话题 | 实现补充（2026-11-11，APK 体积分析后） |
 | D-47 | **语音播报「测试入口」与「提醒播报」共用同一个 `TtsSpeaker` 封装，但结果处理方式刻意不同**：① `TtsSpeaker.speak()` 改为返回 `TtsSpeakOutcome`（`SPOKEN` / `ENGINE_NOT_READY` / `LANGUAGE_UNAVAILABLE` / `VOICE_UNAVAILABLE` / `FAILED`），**提醒链路（记录页 / 盲步行走页）忽略返回值** → 行为与改动前完全一致（引擎不可用静默降级，F-ALERT-43）；**试听链路消费返回值** → 逐条显示「引擎仍在启动 / 语言包缺失 / 音色不可用 / 播报失败」，杜绝「点了没反应」；② 语音风格（音调 / 语速）只做**平台保证可用**的两个维度，音色**只在运行时枚举、不落盘**（音色集合因设备而异：取决于设备装了哪些 TTS 引擎、引擎里下了哪些语言包，落成设置项语义不稳定）；③ 试听引擎实例**只在面板打开期间**存在（关闭即 `shutdown()`），不在设置页常驻绑定 | 2026-11-11 用户要求「设置页加个测试语音输出，播放一段固定文字」，并问「能否实现不同风格的语音输出」。**能力边界已用 android-35 SDK 的 `javap` 逐个核实**：`setPitch` / `setSpeechRate` / `getVoices` / `setVoice` 均 API 21+；`getVoices()` 只返回**当前语言**下的音色且必须在 `setLanguage()` 之后调用；`setLanguage()` 会重置已选音色 → 调用顺序固定为 `setLanguage → setVoice → setPitch/setSpeechRate → speak`；音调 / 语速是**引擎级粘滞参数**，不施加时**不碰**它们（保留系统默认语速，不覆盖用户偏好），施加过后切回「正常」需复位到 1.0/1.0。**「可见反馈」是对 `F-ALERT-43` 的刻意区分**：静默降级适合后台提醒场景，但用户**主动点击**的测试按钮若无反应，会被直接判定为「功能坏了」——这与盲步「结束本次」按钮因无提示被判定为坏掉是同一类教训。**本条只做试听与对比，不把风格落成正式设置项**（是否落盘、生效到提醒与盲步播报，留待使用反馈再定，避免在未验证前改动既有播报行为） | 实现补充（2026-11-11，语音播报测试落地时） |
+| D-48 | **release 关闭 `isShrinkResources`**（`app/build.gradle.kts`）：release 产物**必须完整带上高德 SDK 的 `assets/**`**（170 条 2.81 MiB：`amap_sdk_shaders/`、`ae/res.zip` 离线底图、`arrow/`、`map_assets/` 3D 样式与图标）—— 缺了它们 **release 包里所有页面的地图都白屏**，而 debug 包正常。高德 jar **不带任何 consumer 资源规则**，`proguard-rules.pro` 只能保 class 保不住 assets，aapt2 无从判断这些资源被 App 引用 → AGP 的资源裁剪 / assets 合并链路对 **JAR 依赖（非 AAR）** 的 assets 存在不可靠 | 2026-11-11 真机反馈：装上新版 release APK 后**所有页面的地图都不显示**（首页 / 记录页 / 详情页 / 照片地图四个互不相干的实现同时白屏）。**排查不靠推测，逐项排除**：① AMap key 在包内且与 debug 一致 → 排除鉴权；② arm64 + v7a 两个 ABI 的 `libAMapSDK_MAP_v10_0_700.so` 都在 → 排除 native 缺失；③ 本次改动**没碰**任何 Gradle / manifest 配置 → 排除代码回归；④ 坏包 assets 只有 **2 条**（还是本 App 自己的 `dexopt/baseline.prof*`），高德 170 条全没 → 真凶锁定。**逐条目对比坏包与好包**：`res/`（383 条）、`classes.dex`（5.5 MiB）、`lib/`（10 条）、manifest、AMap key **完全一致**，差异 **100% 集中在 assets**；体积 34.89 MiB vs 37.70 MiB，差的 2.81 MiB 恰是 assets 体积。**教训比结论更重要**：① **同一个配置两次构建产出可以不同** —— 增量构建复用 `mergeAssets` 等中间产物，排查打包问题**必须 `clean` 后重建**，否则会拿到上一次的产物而误判「改了没用」（本次被此坑绊了两次）；② **体积差是打包问题的第一信号**（D-46 已登记 `assets/` 2.89 MB 基线，两数一比立刻指向 assets）；③ **「所有页面都坏」通常是全局资源缺失**，不是某页代码 bug；④ **逐条目对比两个 APK 比读代码更快定位**；⑤ 并发构建下 R8 报 `FileSystemException: classes.dex 正被另一进程使用` 是**文件锁**而非代码缺陷，先 `--stop` 掉 daemon 再重跑。**诚实说明**：干净重建下 `shrinkResources=true` 也能产出完整 assets，即「开着裁剪就必丢」这条因果链**未被完整复现** —— 能确证的是「坏包缺全部高德 assets 且差异只在该处」+「JAR 依赖的 assets 在裁剪/合并链路上不可靠」；关掉裁剪是**消除这一整类失败模式**的保守做法，代价 2.9 MB（体积本非瓶颈：84.7% 是高德 `.so`，自有代码仅 1.4%）。保留 R8 混淆与 `.so` 不压缩存储两项不变（后者实测是好的）。**下轮若要收敛根因**：用 AGP 8.7.3 在干净环境复现「JAR 依赖 assets 被裁」的最小用例 | 实现补充（2026-11-11，release 地图白屏事故） |
+| D-49 | **`TtsSpeaker` 中被 `onInit` 触达的状态字段（`_engineState` / `ready` / `languageSet` / `styleApplied` / `voiceApplied`）一律声明在引擎实例 `tts` 之前**，`tts` 是**最后一个**被初始化的字段（Kotlin 按声明顺序初始化字段） | 2026-11-11 真机反馈：点「测试语音播报」面板一打开就崩，NPE 栈为 `TextToSpeech.<init>` → `dispatchOnInit` → `onInit` → `u4.X.i(Object)` 接收者为 `null`。根因是 **`TextToSpeech` 构造函数可能同步回调 `onInit`**（本进程内 TTS 服务已绑定时 AOSP 走 legacy init 路径直接在 `<init>` 里 `dispatchOnInit`），此刻 `tts` 属性尚未赋值、`onInit` 触达的字段全部未初始化 → `_engineState.value = ...` 落在 `null` 接收者上抛 NPE。**旧实现为何从未暴露**：它只写原始类型 `ready`，未初始化时只是 `false`（合法值）不会抛 NPE —— 隐患一直潜伏，直到 D-47 引入**非空引用的 `MutableStateFlow`** 才引爆。**附带修掉一个隐蔽缺陷**：`ready` 若声明在 `tts` 之后，`onInit` 同步写入的 `true` 会被随后执行的字段初始化 `= false` **覆盖** → 引擎明明就绪却判为未就绪。**通用教训**：凡是「构造函数可能同步回调监听器」的 Android 类，监听器访问的每个字段都必须声明在该实例字段之前；`@Volatile` / `lateinit` / `by lazy` 都**不能**替代这个约束（`lateinit` 反而把 NPE 推迟到更难查的地方） | 实现补充（2026-11-11，TTS 试听面板真机崩溃） |
 
 **真机验证状态（2026-11-11）**：**D-42 ~ D-45 四项均已真机复测通过** —— 用户在同一台手机上逐条验证并确认「已完成测试，正确」：关闭大图后缩略图条保留、大图左右滑动能切图、「我的」页「关于」在「设置」下方且设置页不再有「关于」、昵称保存后立即显示且重进仍在。同期待复测通过的还有 **D-40** 的照片地图崩溃修复（7000+ 张照片进照片地图页并连续操作，未再崩溃）。
 
@@ -2876,3 +2948,4 @@ build/
 
 | v1.16 | 2026-11-11 | — | **登记 APK 体积基线与瘦身选项（D-46），打包策略维持现状**。PRD **不变**（仍 v1.21）—— 本次**不改代码、不改需求**，只是把一次拆包测算的结论落到文档里。<br>**背景**：用户问「release 的 APK 为什么这么大」。对 `v0.6.2` release APK（39,528,927 B = 37.70 MiB）逐条目统计后确认：**84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19,998,824 B + v7a 13,411,708 B）；`assets/` 2.89 MB 也全是高德的（3D 图标/样式/离线底图/粒子）；**业务代码在 dex 里只有 571 KB，占整个包 1.4%** —— 体积与本项目代码无关。<br>**改动**：① **§7.7 新增「APK 体积基线与瘦身选项」**：体积构成表、`lib/` 明细表、三个要点（`.so` 未压缩存储的副作用其实是好的——装到手机不双份占磁盘；dex 侧 R8 后已很健康）、四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆两个包 −50% / C `useLegacyPackaging` 压缩存储 −48% / D 叠加 −65%）及各自代价；另记两个**属产品决策**的方向（改用高德 2D 地图包 / 改发 AAB）；② **§9.3 新增 D-46**（打包策略维持现状，不做瘦身）。<br>**用户裁定**：**暂时不动**，四个方案均不实施。登记本节只为让后来人不用重新拆包测算、也不必重开这个话题。<br>**顺带查到但不动**：`androidx.appcompat` 是无用依赖（主题用框架 `android:Theme.Material.Light.NoActionBar`，`MainActivity` 继承 `ComponentActivity`），连带 `androidx.emoji2` 等约 100 KB dex；收益仅 0.25%，暂不清理。 |
 | v1.17 | 2026-11-11 | — | **设置页新增「语音播报测试」入口（`F-SET-07`），PRD 同步升至 v1.22**。<br>**背景**：用户要求「设置页面里加个测试语音输出的功能，播放一段固定的文字」，并要求**评估能否实现不同风格的语音输出**。此前 PRD 只有「语音播报」开关与模板约束（`F-ALERT-41`「模板可在设置中查看，v1 不可自定义」），**没有任何让用户验证语音效果或对比风格的入口**。<br>**改动**：① **§6.5 语音播报**新增 **§6.5.1「语音风格与音色」**：四个维度的平台能力边界（音调 / 语速 / 音色 / 引擎，均用 android-35 SDK 的 `javap` 逐个核实）、固定调用顺序 `setLanguage → setVoice → setPitch/setSpeechRate → speak`（`setLanguage()` 会重置已选音色）、音调语速的**粘滞参数**处理、`TtsSpeakOutcome` 五种结果在提醒链路与试听链路的**差异化处理**表、试听引擎的生命周期（只在面板打开期间存在）；② **§2.2** 补 `TtsStyle` / `TtsStylePreset` / `TtsVoiceInfo` / `TtsSpeakOutcome` / `TtsEngineState` 五个公开接口；③ **§9.3 新增 D-47**（测试入口与提醒播报共用引擎封装但结果处理刻意不同；音色只运行时枚举不落盘；本轮只做试听不落成正式设置项）。<br>**实现侧**：新增 `core/common/tts/TtsStyle.kt`（纯 Kotlin，可 JVM 单测 —— `TtsStyleTest` 8 条）；`TtsSpeaker` 增 `engineState` / `availableVoices()` / `speak(text, style, voiceName)` 并改为返回 `TtsSpeakOutcome`（**提醒链路忽略返回值 → 行为不变**）；`feature/settings` 新增 `VoiceTestDialog.kt` + 设置页 `Action` 行类型（动作行不落盘）；`core/resources` 补 18 个中英字符串（`checkStringKeys` 门禁 475 键对齐）。<br>**未做**：**不把语音风格落成正式设置项**（是否落盘、生效到提醒与盲步播报，留待使用反馈再定）—— 避免在未验证前改动既有播报行为。 |
+| v1.18 | 2026-11-11 | — | **两个真机事故的复盘与修复（PRD 不变，仍 v1.22 —— 本版只修实现缺陷，不新增需求）。**<br>**事故一：release 包所有页面地图白屏（D-48）** —— 真机反馈「各个页面的地图都无法显示」，而**地图原来没问题**（用户原话）。排查不靠推测、逐项排除：① AMap key 在包内且与 debug 一致 → 排除鉴权；② arm64 + v7a 两个 ABI 的 `libAMapSDK_MAP_v10_0_700.so` 都在 → 排除 native 缺失；③ 本次改动**没碰**任何 Gradle / manifest 配置 → 排除代码回归；④ **坏包 `assets/` 只有 2 条**（还是本 App 自己的 `dexopt/baseline.prof*`），高德的 170 条全没 → 真凶锁定。把坏包与好包**逐条目**对比：`res/`（383 条）、`classes.dex`（5.5 MiB）、`lib/`（10 条）、manifest、AMap key **完全一致**，**差异 100% 集中在 assets**；体积 34.89 MiB vs 37.70 MiB，差的 2.81 MiB 恰是 assets 体积。**规避**：release 关闭 `isShrinkResources`（保留 R8 混淆与 `.so` 不压缩存储两项不变），代价约 2.9 MB —— 体积本非瓶颈（84.7% 是高德 `.so`，自有代码仅 1.4%）。**诚实说明**：干净重建下 `shrinkResources=true` 也能产出完整 assets，即「开着裁剪就必丢」这条因果链**未被完整复现**；能确证的是「坏包缺全部高德 assets 且差异只在该处」+「JAR 依赖的 assets 在裁剪/合并链路上不可靠」，故关掉裁剪是**消除这一整类失败模式**的保守做法。<br>**事故二：点「测试语音播报」面板一打开就崩（D-49）** —— NPE 栈底是 `TextToSpeech.<init>` → `dispatchOnInit` → `onInit` → `u4.X.i(Object)` 接收者为 `null`。根因是 **`TextToSpeech` 构造函数可能同步回调 `onInit`**（本进程内 TTS 服务已绑定时 AOSP 走 legacy init 路径直接在 `<init>` 里 `dispatchOnInit`），此刻 Kotlin 字段初始化还没轮到 `tts`，`onInit` 触达的字段全是未初始化的 `null` → `_engineState.value = ...` 抛 NPE。**旧实现为何从未暴露**：它只写原始类型 `ready`，未初始化时只是 `false`（合法值）不会抛 NPE —— 隐患潜伏已久，直到 D-47 引入**非空引用的 `MutableStateFlow`** 才引爆。**修复**：把 `onInit` 触达的全部状态字段（`_engineState` / `ready` / `languageSet` / `styleApplied` / `voiceApplied`）**移到 `tts` 之前**，`tts` 声明为最后一个被初始化的字段；**附带修掉一个隐蔽缺陷** —— `ready` 若声明在 `tts` 之后，`onInit` 同步写入的 `true` 会被随后执行的 `= false` 覆盖 → 引擎明明就绪却判为未就绪。<br>**改动**：① **§7.7.1 新增**「release 包丢高德 assets → 所有页面地图白屏」事故复盘（症状 / 逐项排除表 / 逐条目对比 / 五条教训）；② **§6.5.2 新增**「`TextToSpeech` 构造期同步回调 `onInit` → NPE」事故复盘（含栈、通用教训）；③ **§9.3 新增 D-48 / D-49** 两条实现层登记；④ `app/build.gradle.kts` release 块 `isShrinkResources = true → false`（附 N-57 注释说明取舍）。<br>**顺带修掉自己引入的 i18n 违规**：试听面板音色标签原本在 Kotlin 里硬编码中文「需联网」→ 改为 `set_voice_test_voice_item` / `set_voice_test_voice_item_network` 两条中英资源（`checkStringKeys` 门禁 475 → **477 键**对齐）。<br>**教训**：① **「所有页面都坏」通常是全局资源缺失**，不是某页代码 bug；② **体积差是打包问题的第一信号**；③ **逐条目对比两个 APK 比读代码更快定位**；④ **同一个配置两次构建产出可以不同**，排查打包问题**必须 `clean` 后重建**；⑤ **凡是「构造函数可能同步回调监听器」的 Android 类**，监听器访问的每个字段都必须声明在该实例字段之前，`@Volatile` / `lateinit` / `by lazy` 都不能替代这个约束。 |

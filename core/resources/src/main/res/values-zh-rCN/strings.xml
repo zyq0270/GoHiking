@@ -382,6 +382,9 @@
     <string name="set_voice_style_calm">沉稳</string>
     <string name="set_voice_style_bright">轻快</string>
     <string name="set_voice_test_voice_label">音色</string>
+    <!-- 音色条目：%1$s = 可读音色名，%2$s = 语言标识；联网音色另用一条，避免在 Kotlin 里硬编码中文（F-I18N） -->
+    <string name="set_voice_test_voice_item">%1$s (%2$s)</string>
+    <string name="set_voice_test_voice_item_network">%1$s (%2$s, 需联网)</string>
     <string name="set_voice_test_play">播放</string>
     <string name="set_voice_test_playing">正在播放…</string>
     <string name="set_voice_test_engine_initializing">正在准备语音引擎…</string>

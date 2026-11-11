@@ -46,6 +46,8 @@
 - **大图查看器左右滑动切不动**：未放大时左右拖动改为翻页，放大后才拖动图片本身（`F-MEDIA-32`）
 - **「我的」页设置昵称后点保存不生效**：保存后页面立即显示新昵称，关掉页面重进仍在
 - **「我的」页的累计统计不刷新**：改为昵称 / 汇总 / 单位三源合并，任意一项变化都重算（DEV §9.3 D-45）
+- **所有页面的地图都不显示**（release 包）：根因是 release 产物丢失了高德 SDK 的 `assets/`（3D 样式 / 图标 / 离线底图 / 粒子，共 170 条）—— 缺了它们地图渲染不出任何内容。修复：release 关闭资源裁剪（`isShrinkResources`），确保这类资源必定进包（DEV §9.3 D-48 / §7.7.1）。代价：APK 比开裁剪时大约 2.9 MB（体积本非瓶颈：84.7% 是高德 `.so`）
+- **点「测试语音播报」面板一打开就崩溃**：`TextToSpeech` 的构造函数可能同步回调 `onInit`，此刻引擎状态字段还没初始化 → 空指针。修复：把被 `onInit` 触达的状态字段全部提前到引擎实例之前声明（DEV §9.3 D-49 / §6.5.2）
 
 ### Added
 - **设置页新增「测试语音播报」**：播放一段固定文案，可切换**语音风格**（正常 / 沉稳 / 轻快，即音调与语速）与**本机可用音色**试听对比；引擎未就绪、语言包缺失、音色不可用等异常都会明确提示，不会点了没反应（`F-SET-07`）
@@ -58,6 +60,7 @@
 - `MigrationTest` 新增 v5 → v6 用例
 - 文案：新增 `prof_nickname_default` / `prof_nickname_hint` / `prof_nickname_label` / `prof_edit_nickname` / `prof_stat_trips` / `prof_stat_distance` / `prof_stat_ascent` / `prof_stat_duration` / `prof_empty_stats`
 - 文案：新增 `set_voice_test` / `set_voice_test_title` / `set_voice_test_sample_label` / `set_voice_test_style_label` / `set_voice_style_normal` / `set_voice_style_calm` / `set_voice_style_bright` / `set_voice_test_voice_label` / `set_voice_test_play` / `set_voice_test_playing` / `set_voice_test_engine_initializing` / `set_voice_test_engine_ready` / `set_voice_test_engine_unavailable` / `set_voice_test_err_not_ready` / `set_voice_test_err_language` / `set_voice_test_err_voice` / `set_voice_test_err_failed` / `tts_test_sample`（中英双语）
+- 文案：新增 `set_voice_test_voice_item` / `set_voice_test_voice_item_network`（试听面板的音色条目文案，中英双语；原为 Kotlin 里硬编码的中文「需联网」）
 
 ### Changed
 - **首页底部操作区去掉「计划线路」按钮**，只保留「盲步」与「开始记录」（`F-MAP-09` / `F-PLAN-01`）
@@ -78,6 +81,7 @@
 - `TtsStyle` / `TtsStylePreset` 纯函数 + 8 条 JVM 单测（core:common）
 
 ### Docs
+- `docs/DEV-DESIGN.md` → **v1.18**：新增 §7.7.1「release 包丢高德 assets → 所有页面地图白屏」事故复盘、§6.5.2「`TextToSpeech` 构造期同步回调 `onInit` → NPE」事故复盘；新增 **D-48 / D-49**
 - `docs/PRD.md` → **v1.22**：新增 `F-SET-07`「语音播报测试」；§6.7 设置表「提醒」分组补测试入口；需求总数 304 → 305
 - `docs/DEV-DESIGN.md` → **v1.17**：新增 §6.5.1「语音风格与音色」（音调 / 语速 / 音色 / 引擎四个维度的平台能力边界）、§2.2 补 5 个公开接口；新增 **D-47**
 - `docs/PRD.md` → **v1.21**：新增 `F-MEDIA-26`；订正 `F-PROF-04`；§8.1 P-14 / P-21 入口；§6.4.6 / §6.10.2 验收标准补强；需求总数 303 → 304

@@ -96,13 +96,25 @@ class TtsSpeaker(context: Context) {
      */
     private val localeContext: Context = context
 
-    private var tts: TextToSpeech? = TextToSpeech(appContext, this::onInit)
-
-    /** 引擎状态（[TtsEngineState]，供 UI 显示「初始化中 / 不可用」） */
+    /**
+     * ⚠️ **字段声明顺序不可调整：以下状态必须全部早于 [tts]**。
+     *
+     * `TextToSpeech` 的构造函数**可能同步回调 `onInit`**（本进程内 TTS 服务已绑定时，
+     * AOSP 走 legacy init 路径直接在 `<init>` 里 `dispatchOnInit`）——
+     * 此刻 `tts` 属性尚未赋值，`onInit` 触达的每一个字段都**还没被初始化**。
+     *
+     * 2026-11-11 真机崩溃即此：`_engineState` 声明在 `tts` 之后 → 同步回调时它是 `null`
+     * → `onInit` 里 `_engineState.value = ...` 抛 NPE（栈：`TextToSpeech.<init>` → `onInit`）。
+     * 旧实现只写原始类型 `ready`，未初始化也只是 `false`，故此前从未暴露此问题。
+     *
+     * 同理 `ready` 也必须在此声明：否则 `onInit` 同步写入的 `true` 会被随后执行的
+     * 字段初始化 `= false` **覆盖掉**（Kotlin 初始化顺序）→ 引擎明明就绪却判为未就绪。
+     */
     private val _engineState = MutableStateFlow(TtsEngineState.INITIALIZING)
-    val engineState: StateFlow<TtsEngineState> = _engineState.asStateFlow()
 
+    /** 引擎就绪（`onInit` 同步回调时必须已初始化） */
     private var ready = false
+
     private var languageSet = false
 
     /** 已施加的音调/语速（用于在恢复「正常风格」时把引擎参数复位） */
@@ -110,6 +122,12 @@ class TtsSpeaker(context: Context) {
 
     /** 已选定的音色（用于在切回「默认音色」时复位） */
     private var voiceApplied = false
+
+    /** 引擎实例（**最后**创建：其构造函数可能同步回调 `onInit`） */
+    private var tts: TextToSpeech? = TextToSpeech(appContext, this::onInit)
+
+    /** 引擎状态（[TtsEngineState]，供 UI 显示「初始化中 / 不可用」） */
+    val engineState: StateFlow<TtsEngineState> = _engineState.asStateFlow()
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 

@@ -71,7 +71,17 @@ android {
         }
         release {
             isMinifyEnabled = true
-            isShrinkResources = true
+            // N-57：release 包**必须保留高德 SDK 的 assets/**（3D 样式 / 图标 / 离线底图 / 粒子，
+            // 共 170 条 2.81 MiB）—— 缺了它们，3D 地图渲染不出内容，**所有页面的地图都白屏**。
+            // 2026-11-11 真机事故：某次 release 产物里高德 assets 一条都没有（只剩本 App 自己的
+            // dexopt/baseline.prof 两条），其余部分（res/ 383 条、classes.dex 5.5 MiB、lib/ 10 条、
+            // manifest、AMap key）与正常包**逐条目一致** → 差异 100% 集中在 assets。
+            // 定位结论：AGP 的资源裁剪 / assets 合并链路对 **JAR 依赖（非 AAR）里的 assets/**
+            // 不可靠 —— 高德 jar 不带任何 consumer 资源规则，aapt2 看不到这些资源被 App 引用。
+            // 规避：release 关闭资源裁剪（保留 R8 代码混淆与 .so 不压缩存储两项不变，
+            // 后者实测是好的 —— 装到手机不双份占磁盘）。代价：APK 比开裁剪时多约 2.9 MB，
+            // 且**不能省** —— 省了地图就白屏（详见 DEV-DESIGN §7.7.1 与 §9.3 D-48）。
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // N-14：local.properties 被 .gitignore 排除，CI checkout 后不存在 → Properties 为空
             // → .orEmpty() → 空字符串写进 manifest → 产出的 release APK 地图全白屏，

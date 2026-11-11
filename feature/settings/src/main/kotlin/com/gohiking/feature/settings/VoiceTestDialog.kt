@@ -195,9 +195,14 @@ private fun TtsSpeakOutcome.messageRes(): Int = when (this) {
 }
 
 /** 音色显示名：引擎给的标识往往很长（`zh-CN-x-iaa#female_1-local`）→ 只展示可读部分 + 联网标记 */
+@Composable
 private fun voiceLabel(voice: TtsVoiceInfo): String {
     val readable = voice.name.substringAfterLast('#').substringBefore('#').ifBlank { voice.name }
-    return if (voice.requiresNetwork) "$readable (${voice.locale}, 需联网)" else "$readable (${voice.locale})"
+    return if (voice.requiresNetwork) {
+        stringResource(CoreR.string.set_voice_test_voice_item_network, readable, voice.locale)
+    } else {
+        stringResource(CoreR.string.set_voice_test_voice_item, readable, voice.locale)
+    }
 }
 
 /** 单选行（与设置页其他对话框的单选样式一致） */
