@@ -386,11 +386,20 @@
     <!-- 音色条目：%1$s = 可读音色名，%2$s = 语言标识；联网音色另用一条，避免在 Kotlin 里硬编码中文（F-I18N） -->
     <string name="set_voice_test_voice_item">%1$s (%2$s)</string>
     <string name="set_voice_test_voice_item_network">%1$s (%2$s, network required)</string>
+    <!-- 引擎不可用时的诊断与出路（D-51） -->
+    <string name="set_voice_test_engine_unavailable">Speech engine unavailable</string>
+    <string name="set_voice_test_engine_none_installed">No text-to-speech engine was found on this device.</string>
+    <string name="set_voice_test_engine_init_failed">The speech engine failed to start. Try another engine below.</string>
+    <string name="set_voice_test_engine_list_label">Engines installed on this device</string>
+    <string name="set_voice_test_engine_default_badge">system default</string>
+    <string name="set_voice_test_engine_settings_hint">If the list is empty or none of them works, install and enable an engine in Settings → System → Languages &amp; input → Text-to-speech output.</string>
+    <string name="set_voice_test_open_tts_settings">Open system speech settings</string>
+    <string name="set_voice_test_open_settings_failed">Could not open the system settings on this device.</string>
+    <string name="set_voice_test_engine_current">Current engine: %1$s</string>
     <string name="set_voice_test_play">Play</string>
     <string name="set_voice_test_playing">Playing…</string>
     <string name="set_voice_test_engine_initializing">Preparing the speech engine…</string>
     <string name="set_voice_test_engine_ready">Speech engine ready</string>
-    <string name="set_voice_test_engine_unavailable">No speech engine available on this device</string>
     <string name="set_voice_test_err_not_ready">The speech engine is still starting up. Try again in a moment.</string>
     <string name="set_voice_test_err_language">No speech data for the current language. Install the language pack in system settings.</string>
     <string name="set_voice_test_err_voice">That voice is not available for the current language.</string>

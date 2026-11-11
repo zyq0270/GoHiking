@@ -1,9 +1,12 @@
 package com.gohiking.core.common.tts
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -11,6 +14,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 
 /**
  * TTS 引擎状态（`onInit` 是异步回调，UI 据此显示「初始化中」而不是让用户对着没反应的按钮）。
@@ -63,6 +67,23 @@ data class TtsVoiceInfo(
 )
 
 /**
+ * 语音引擎信息（平台无关视图）。
+ *
+ * **引擎集合因设备而异**：取决于设备装了哪些 TTS 引擎（Google TTS / 讯飞 / ROM 自带引擎…）。
+ * 这些引擎都是**别的 App 提供的服务**，因此 Android 11+（API 30）起，
+ * **必须在 manifest 声明 `<queries>` 的 `TTS_SERVICE`** —— 否则既查不到引擎，
+ * 也绑不上引擎（绑定被静默拦截 → `onInit` 回调 ERROR → 表现为「本机没有可用的语音引擎」）。
+ */
+data class TtsEngineInfo(
+    /** 引擎包名（如 `com.google.android.tts`），回传给 `TextToSpeech(ctx, listener, engine)` */
+    val name: String,
+    /** 引擎显示名（来自引擎自身的 label） */
+    val label: String,
+    /** 是否是系统当前设置的默认引擎（`Settings.Secure.TTS_DEFAULT_SYNTH`） */
+    val isDefault: Boolean,
+)
+
+/**
  * TTS 播报器（F-ALERT-40~44，DEV §4.9）：
  * - Android `TextToSpeech`，播报语言跟随 App 当前语言（F-ALERT-40，取 configuration 首个 locale，
  *   每次播报前重设——App 内语言切换后自然跟随）；
@@ -82,8 +103,22 @@ data class TtsVoiceInfo(
  * - [engineState] 暴露引擎就绪状态；
  * - [speak] 改为返回 [TtsSpeakOutcome]：提醒链路忽略返回值 → 静默降级语义不变；
  *   试听链路据此给出可见反馈。
+ *
+ * 2026-11-11 增补「引擎可诊断 / 可切换」（D-51）：
+ * - 构造参数 [engineName]：指定引擎包名时直接绑定该引擎（null = 系统默认引擎）——
+ *   用于「默认引擎坏了但本机还有别的引擎可用」的场景；
+ * - [discoverEngines]：枚举本机已安装的引擎 —— **独立于初始化是否成功**，
+ *   因为引擎初始化失败时 `TextToSpeech.getEngines()`（实例方法，返回初始化时缓存的列表）
+ *   会是空的，只能靠 `PackageManager` 直接查。
  */
-class TtsSpeaker(context: Context) {
+class TtsSpeaker(
+    context: Context,
+    /**
+     * 指定要绑定的引擎包名（如 `com.iflytek.tts`）；**null = 系统默认引擎**。
+     * 用指定引擎时走三参构造器直接绑定，不受「默认引擎被禁用 / 未安装」影响。
+     */
+    private val engineName: String? = null,
+) {
 
     private val appContext = context.applicationContext
 
@@ -124,7 +159,7 @@ class TtsSpeaker(context: Context) {
     private var voiceApplied = false
 
     /** 引擎实例（**最后**创建：其构造函数可能同步回调 `onInit`） */
-    private var tts: TextToSpeech? = TextToSpeech(appContext, this::onInit)
+    private var tts: TextToSpeech? = createEngineInstance(engineName)
 
     /** 引擎状态（[TtsEngineState]，供 UI 显示「初始化中 / 不可用」） */
     val engineState: StateFlow<TtsEngineState> = _engineState.asStateFlow()
@@ -146,6 +181,25 @@ class TtsSpeaker(context: Context) {
     private fun onInit(status: Int) {
         ready = status == TextToSpeech.SUCCESS
         _engineState.value = if (ready) TtsEngineState.READY else TtsEngineState.UNAVAILABLE
+    }
+
+    /**
+     * 创建引擎实例。
+     *
+     * 指定 [engineName] 时用三参构造器直接绑定该引擎；否则用两参构造器绑系统默认引擎。
+     *
+     * **必须 try/catch**：引擎包不存在 / 被禁用时，个别 ROM 会直接抛异常 ——
+     * 设置页是个「试听面板」，绝不能因为一个坏引擎把页面搞崩。
+     */
+    private fun createEngineInstance(engine: String?): TextToSpeech? = try {
+        if (engine != null) {
+            TextToSpeech(appContext, this::onInit, engine)
+        } else {
+            TextToSpeech(appContext, this::onInit)
+        }
+    } catch (t: Throwable) {
+        Timber.e(t, "TTS 引擎创建失败 engine=%s", engine ?: "system-default")
+        null
     }
 
     /**
@@ -270,5 +324,48 @@ class TtsSpeaker(context: Context) {
         tts = null
         ready = false
         _engineState.value = TtsEngineState.UNAVAILABLE
+    }
+
+    /** 当前请求绑定的引擎包名（null = 系统默认引擎） */
+    val boundEngineName: String? get() = engineName
+
+    companion object {
+        /**
+         * 枚举本机已安装的 TTS 引擎。
+         *
+         * 走 `PackageManager.queryIntentServices(TTS_SERVICE)` —— 与框架自己查找引擎的方式一致。
+         *
+         * **为什么不用 `TextToSpeech.getEngines()`**：那是**实例方法**，返回的是
+         * **初始化时缓存**的引擎列表 —— 引擎初始化失败时它就是空的，
+         * 恰好在最需要诊断的时候给不出任何信息。这里不依赖引擎实例，
+         * **无论初始化成功与否都能列出本机的引擎**。
+         *
+         * **前提**：Android 11+（API 30）起必须在 manifest 声明
+         * `<queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>`，
+         * 否则包可见性过滤会让这里返回空列表（见 [TtsEngineInfo] 的说明）。
+         */
+        fun discoverEngines(context: Context): List<TtsEngineInfo> {
+            val pm = context.packageManager
+            val defaultEngine = runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
+            }.getOrNull()
+            val resolved = runCatching {
+                pm.queryIntentServices(
+                    Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE),
+                    PackageManager.GET_META_DATA,
+                )
+            }.getOrNull().orEmpty()
+            return resolved.mapNotNull { info ->
+                val service = info.serviceInfo ?: return@mapNotNull null
+                TtsEngineInfo(
+                    name = service.packageName,
+                    label = runCatching { service.loadLabel(pm).toString() }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: service.packageName,
+                    isDefault = service.packageName == defaultEngine,
+                )
+            }.sortedWith(
+                compareByDescending<TtsEngineInfo> { it.isDefault }.thenBy { it.label },
+            )
+        }
     }
 }

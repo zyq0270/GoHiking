@@ -385,11 +385,20 @@
     <!-- 音色条目：%1$s = 可读音色名，%2$s = 语言标识；联网音色另用一条，避免在 Kotlin 里硬编码中文（F-I18N） -->
     <string name="set_voice_test_voice_item">%1$s (%2$s)</string>
     <string name="set_voice_test_voice_item_network">%1$s (%2$s, 需联网)</string>
+    <!-- 引擎不可用时的诊断与出路（D-51） -->
+    <string name="set_voice_test_engine_unavailable">语音引擎不可用</string>
+    <string name="set_voice_test_engine_none_installed">本机没有找到任何文字转语音引擎。</string>
+    <string name="set_voice_test_engine_init_failed">语音引擎启动失败，可试试下面其它引擎。</string>
+    <string name="set_voice_test_engine_list_label">本机已安装的引擎</string>
+    <string name="set_voice_test_engine_default_badge">系统默认</string>
+    <string name="set_voice_test_engine_settings_hint">若列表为空或都不可用，请到「系统设置 → 系统 → 语言和输入法 → 文字转语音输出」安装并启用一个引擎。</string>
+    <string name="set_voice_test_open_tts_settings">打开系统语音设置</string>
+    <string name="set_voice_test_open_settings_failed">无法在本机打开系统设置。</string>
+    <string name="set_voice_test_engine_current">当前引擎：%1$s</string>
     <string name="set_voice_test_play">播放</string>
     <string name="set_voice_test_playing">正在播放…</string>
     <string name="set_voice_test_engine_initializing">正在准备语音引擎…</string>
     <string name="set_voice_test_engine_ready">语音引擎就绪</string>
-    <string name="set_voice_test_engine_unavailable">本机没有可用的语音引擎</string>
     <string name="set_voice_test_err_not_ready">语音引擎仍在启动，请稍后再试。</string>
     <string name="set_voice_test_err_language">当前语言没有语音数据，请在系统设置中下载语言包。</string>
     <string name="set_voice_test_err_voice">当前语言下没有该音色。</string>

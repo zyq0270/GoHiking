@@ -2,6 +2,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- N-59 / D-51：TTS 引擎的包可见性声明（**Android 11+ / API 30 起必填**）。
+         语音引擎是**别的 App 提供的服务**（com.google.android.tts / com.iflytek.tts /
+         ROM 自带引擎等），引擎在其 Service 的 intent-filter 里声明
+         <action android:name="android.intent.action.TTS_SERVICE" />。
+         自 API 30 起包可见性过滤生效：**不声明下面的 <queries>，本 App 既查不到任何引擎，
+         也绑不上引擎服务** —— 绑定被**静默拦截**（无异常、无日志），
+         TextToSpeech 的 onInit 回调直接返回 ERROR，
+         表现为「本机没有可用的语音引擎」，而设备上的引擎其实好着呢。
+         声明后引擎可被发现、可绑定，且 getEngines() 能列出音色所属引擎。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- 网络（地图瓦片 / 规划 / 高程 API）；ACCESS_WIFI_STATE 为高德 SDK 要求（3dmap 10.x 为 jar，权限需 App 自声明） -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
