@@ -48,6 +48,7 @@
 - **「我的」页的累计统计不刷新**：改为昵称 / 汇总 / 单位三源合并，任意一项变化都重算（DEV §9.3 D-45）
 
 ### Added
+- **设置页新增「测试语音播报」**：播放一段固定文案，可切换**语音风格**（正常 / 沉稳 / 轻快，即音调与语速）与**本机可用音色**试听对比；引擎未就绪、语言包缺失、音色不可用等异常都会明确提示，不会点了没反应（`F-SET-07`）
 - **新增个人信息页（P-21）**：本机昵称（可编辑，仅存本机）+ 累计统计（已完成次数 / 总里程 / 总爬升 / 总时长）+ 底部「设置」入口（`F-PROF-01` ~ `F-PROF-05`）
 - 新增 `feature:profile` 模块
 - 新增 `profile_nickname` 设置项（限长 24 字符）
@@ -56,6 +57,7 @@
 - `MediaScanner.canSkipExifRead()` 纯函数 + 5 条 JVM 单测
 - `MigrationTest` 新增 v5 → v6 用例
 - 文案：新增 `prof_nickname_default` / `prof_nickname_hint` / `prof_nickname_label` / `prof_edit_nickname` / `prof_stat_trips` / `prof_stat_distance` / `prof_stat_ascent` / `prof_stat_duration` / `prof_empty_stats`
+- 文案：新增 `set_voice_test` / `set_voice_test_title` / `set_voice_test_sample_label` / `set_voice_test_style_label` / `set_voice_style_normal` / `set_voice_style_calm` / `set_voice_style_bright` / `set_voice_test_voice_label` / `set_voice_test_play` / `set_voice_test_playing` / `set_voice_test_engine_initializing` / `set_voice_test_engine_ready` / `set_voice_test_engine_unavailable` / `set_voice_test_err_not_ready` / `set_voice_test_err_language` / `set_voice_test_err_voice` / `set_voice_test_err_failed` / `tts_test_sample`（中英双语）
 
 ### Changed
 - **首页底部操作区去掉「计划线路」按钮**，只保留「盲步」与「开始记录」（`F-MAP-09` / `F-PLAN-01`）
@@ -73,8 +75,11 @@
 ### Tests
 - `StepSourcePlan.decide()` 纯函数 + 6 条 JVM 单测（core:location）
 - `normalizeNickname()` 纯函数 + 5 条 JVM 单测（core:datastore）
+- `TtsStyle` / `TtsStylePreset` 纯函数 + 8 条 JVM 单测（core:common）
 
 ### Docs
+- `docs/PRD.md` → **v1.22**：新增 `F-SET-07`「语音播报测试」；§6.7 设置表「提醒」分组补测试入口；需求总数 304 → 305
+- `docs/DEV-DESIGN.md` → **v1.17**：新增 §6.5.1「语音风格与音色」（音调 / 语速 / 音色 / 引擎四个维度的平台能力边界）、§2.2 补 5 个公开接口；新增 **D-47**
 - `docs/PRD.md` → **v1.21**：新增 `F-MEDIA-26`；订正 `F-PROF-04`；§8.1 P-14 / P-21 入口；§6.4.6 / §6.10.2 验收标准补强；需求总数 303 → 304
 - `docs/DEV-DESIGN.md` → **v1.15**：新增 §9.3 **D-42** ~ **D-45**；§2.1.2 状态契约；§4.6 「重建后保持选中」；§5.2 P-21 契约补 `onOpenAbout`
 - `docs/PROTOTYPE-ALIGNMENT.md`：P-14 / P-21 行更新，D7 补「关于」入口迁移与昵称编辑弹窗

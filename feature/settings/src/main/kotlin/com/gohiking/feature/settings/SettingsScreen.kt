@@ -78,6 +78,8 @@ fun SettingsScreen(
     }
     var selectTarget by remember { mutableStateOf<SettingItemUi.Select?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    // F-SET-07：语音播报试听面板（动作行触发；面板自行持有 TTS 引擎）
+    var showVoiceTest by remember { mutableStateOf(false) }
 
     // N-11：targetSdk 35 强制 edge-to-edge；Tab 模式下无返回按钮（P-14 原型 appbar）
     Column(modifier = modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
@@ -126,6 +128,10 @@ fun SettingsScreen(
                                             item.key,
                                             (item.value + delta).coerceIn(item.min, item.max),
                                         )
+                                    }
+                                    // F-SET-07：动作行不落盘，点击直接开试听面板
+                                    is SettingItemUi.Action -> ActionRow(item) {
+                                        if (item.key == "voice_test") showVoiceTest = true
                                     }
                                 }
                                 if (i < group.items.size - 1) HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
@@ -223,7 +229,7 @@ fun SettingsScreen(
         )
     }
 
-    // F-SET-03 恢复默认确认
+    // F-SET-07 恢复默认确认
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -241,6 +247,11 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+
+    // F-SET-07：语音播报试听面板
+    if (showVoiceTest) {
+        VoiceTestDialog(onDismiss = { showVoiceTest = false })
     }
 }
 
@@ -312,6 +323,31 @@ private fun SettingsActionRow(label: String, onClick: () -> Unit) {
             .padding(horizontal = 13.dp, vertical = 12.dp),
     ) {
         Text(text = label, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = GhColors.TextTertiary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/**
+ * F-SET-07：动作行（点击即执行，不落盘）。
+ *
+ * 与 [SettingsActionRow] 的区别：后者是**分组外**的独立按钮行（数据组），
+ * 本行在设置项分组**内**，与其他设置项同列。
+ */
+@Composable
+private fun ActionRow(item: SettingItemUi.Action, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+    ) {
+        Text(stringResource(item.titleRes), modifier = Modifier.weight(1f))
         Icon(
             Icons.Filled.KeyboardArrowRight,
             contentDescription = null,

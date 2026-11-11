@@ -6,7 +6,61 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * TTS 引擎状态（`onInit` 是异步回调，UI 据此显示「初始化中」而不是让用户对着没反应的按钮）。
+ *
+ * - INITIALIZING：引擎连接中（首次创建 TextToSpeech 到 onInit 之间）；
+ * - READY：可用；
+ * - UNAVAILABLE：初始化失败（设备未装 TTS 引擎 / 引擎服务异常）。
+ */
+enum class TtsEngineState { INITIALIZING, READY, UNAVAILABLE }
+
+/**
+ * 单次播报的结果。
+ *
+ * **提醒链路忽略该返回值** → 行为与旧版一致：引擎不可用时静默降级，只打点不报错（F-ALERT-43）。
+ * **试听链路（设置页「测试语音播报」）消费该返回值** → 必须给用户可见反馈，
+ * 否则「点了没反应」会被误判为功能坏了。
+ */
+enum class TtsSpeakOutcome {
+    /** 已交给引擎播放 */
+    SPOKEN,
+
+    /** 引擎尚未初始化完成（UI 应提示稍后重试） */
+    ENGINE_NOT_READY,
+
+    /** 当前语言不可用（语言包缺失 / 引擎不支持该语言） */
+    LANGUAGE_UNAVAILABLE,
+
+    /** 指定音色不可用（引擎返回 ERROR） */
+    VOICE_UNAVAILABLE,
+
+    /** 播报请求被引擎拒绝（speak 返回 ERROR） */
+    FAILED,
+}
+
+/**
+ * 音色信息（`android.speech.tts.Voice` 的平台无关视图）。
+ *
+ * 音色集合**因设备而异**：取决于设备装了哪些 TTS 引擎、引擎里下了哪些语言包。
+ * 因此只在运行时枚举，不做持久化语义（详见 [TtsStyle] 注释）。
+ */
+data class TtsVoiceInfo(
+    /** 音色标识（引擎内部名，用于回传 setVoice） */
+    val name: String,
+    /** 音色所属语言（如 zh-CN） */
+    val locale: String,
+    /** 音质等级（对应 `Voice.QUALITY_*`：-2 很低 / -1 低 / 0 普通 / 1 高 / 2 很高） */
+    val quality: Int,
+    /** 是否需要联网合成（离线不可用 → 登山场景要提示） */
+    val requiresNetwork: Boolean,
+)
 
 /**
  * TTS 播报器（F-ALERT-40~44，DEV §4.9）：
@@ -21,13 +75,41 @@ import java.util.Locale
  * DEV §2.1 规定「`:feature:*` 之间不得互相依赖」，而 `:feature:blindwalk` 同样需要语音播报。
  * 上移后 feature/recording 与 feature/blindwalk 都从 core 依赖，feature 之间保持零依赖。
  * 本类只依赖 Android framework 类，不引入任何 Gradle 依赖、不引入 UI 框架。
+ *
+ * 2026-11-11 增补「试听」能力（语音播报测试，F-SET-07）：
+ * - [speak] 增加可选音调/语速（[TtsStyle]）与音色（[TtsVoiceInfo]）；
+ * - [availableVoices] 枚举当前语言下引擎提供的音色；
+ * - [engineState] 暴露引擎就绪状态；
+ * - [speak] 改为返回 [TtsSpeakOutcome]：提醒链路忽略返回值 → 静默降级语义不变；
+ *   试听链路据此给出可见反馈。
  */
 class TtsSpeaker(context: Context) {
 
     private val appContext = context.applicationContext
+
+    /**
+     * 播报语言的来源（F-ALERT-40）。
+     *
+     * 用**构造入参 context**（组合内 = Activity 级，已应用 App 内语言覆盖）而不是
+     * [appContext]：App 内语言切换只作用在 Activity 上（`MainActivity.attachBaseContext`），
+     * Application 上下文始终是系统语言 → 用 appContext 会导致「App 选中文 / 系统英文」时播英文。
+     */
+    private val localeContext: Context = context
+
     private var tts: TextToSpeech? = TextToSpeech(appContext, this::onInit)
+
+    /** 引擎状态（[TtsEngineState]，供 UI 显示「初始化中 / 不可用」） */
+    private val _engineState = MutableStateFlow(TtsEngineState.INITIALIZING)
+    val engineState: StateFlow<TtsEngineState> = _engineState.asStateFlow()
+
     private var ready = false
     private var languageSet = false
+
+    /** 已施加的音调/语速（用于在恢复「正常风格」时把引擎参数复位） */
+    private var styleApplied = false
+
+    /** 已选定的音色（用于在切回「默认音色」时复位） */
+    private var voiceApplied = false
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -45,23 +127,50 @@ class TtsSpeaker(context: Context) {
 
     private fun onInit(status: Int) {
         ready = status == TextToSpeech.SUCCESS
+        _engineState.value = if (ready) TtsEngineState.READY else TtsEngineState.UNAVAILABLE
     }
 
-    /** 播报一条文案；QUEUE_FLUSH：连续触发时新提醒顶掉未播完的旧提醒 */
-    fun speak(text: String) {
-        val engine = tts ?: return
-        if (!ready) return // F-ALERT-43 静默降级
+    /**
+     * 播报一条文案；QUEUE_FLUSH：连续触发时新提醒顶掉未播完的旧提醒。
+     *
+     * @param style 音调/语速；**null = 不施加任何调整**，沿用引擎（= 系统）默认语速与音调，
+     *   与改动前行为完全一致（提醒链路即用此形态）。非 null 时施加并在后续「无风格」播报前复位。
+     * @param voiceName 音色标识（来自 [availableVoices]）；null = 引擎默认音色。
+     * @return 播报结果。**提醒链路忽略它**（引擎不可用时静默降级，F-ALERT-43）；
+     *   试听链路用它给出可见反馈。
+     */
+    fun speak(
+        text: String,
+        style: TtsStyle? = null,
+        voiceName: String? = null,
+    ): TtsSpeakOutcome {
+        val engine = tts ?: return TtsSpeakOutcome.ENGINE_NOT_READY
+        if (!ready) return TtsSpeakOutcome.ENGINE_NOT_READY // F-ALERT-43 静默降级
         audioManager?.requestAudioFocus(focusRequest)
-        // F-ALERT-40：语言跟随 App 当前语言（configuration 首 locale，失败回退默认）
-        val locale = appContext.resources.configuration.locales[0]
-        val result = engine.setLanguage(locale)
+        // F-ALERT-40：语言跟随 App 当前语言
+        val result = engine.setLanguage(currentLocale())
         languageSet = result !in setOf(TextToSpeech.LANG_MISSING_DATA, TextToSpeech.LANG_NOT_SUPPORTED)
         // N-31：语言不可用时语音根本不会开始，UtteranceProgressListener 也就不会有任何回调
         // → 音频焦点永久被占用（用户的后台音乐/导航被持续压声）。这里直接归还焦点并返回。
         if (!languageSet) {
             audioManager?.abandonAudioFocusRequest(focusRequest)
-            return
+            return TtsSpeakOutcome.LANGUAGE_UNAVAILABLE
         }
+        // 顺序固定：setLanguage 会重置音色 → 必须先设语言，再设音色，最后设音调/语速
+        if (voiceName != null) {
+            val voice = engine.voices?.firstOrNull { it.name == voiceName }
+            if (voice == null || engine.setVoice(voice) == TextToSpeech.ERROR) {
+                audioManager?.abandonAudioFocusRequest(focusRequest)
+                return TtsSpeakOutcome.VOICE_UNAVAILABLE
+            }
+            voiceApplied = true
+        } else if (voiceApplied) {
+            // 切回「默认音色」：setVoice(null) 复位到该语言的默认音色。
+            // 不依赖「setLanguage 会顺带重置音色」这一引擎行为（各家引擎实现不一致）。
+            engine.setVoice(null)
+            voiceApplied = false
+        }
+        applyStyle(engine, style)
         val id = "gohiking-alert-${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
@@ -83,8 +192,58 @@ class TtsSpeaker(context: Context) {
         // N-31：speak 返回 ERROR 时同样不会有终态回调，必须就地归还焦点
         if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
             audioManager?.abandonAudioFocusRequest(focusRequest)
+            return TtsSpeakOutcome.FAILED
         }
+        return TtsSpeakOutcome.SPOKEN
     }
+
+    /**
+     * 施加音调 / 语速。
+     *
+     * `setPitch` / `setSpeechRate` 是**引擎级粘滞参数**（一次设置后持续生效），
+     * 所以：
+     * - style == null 且此前未施加过风格 → 什么都不做 → 保留系统/引擎默认语速（不覆盖用户偏好）；
+     * - style == null 且此前施加过风格 → 复位到 1.0/1.0（试听页切回「正常」时能真正还原）；
+     * - style != null → 施加（越界值先夹到平台可用区间）。
+     */
+    private fun applyStyle(engine: TextToSpeech, style: TtsStyle?) {
+        if (style == null) {
+            if (!styleApplied) return
+            engine.setPitch(TtsStyle.PITCH_NORMAL)
+            engine.setSpeechRate(TtsStyle.RATE_NORMAL)
+            styleApplied = false
+            return
+        }
+        val s = style.clamped()
+        engine.setPitch(s.pitch)
+        engine.setSpeechRate(s.speechRate)
+        styleApplied = true
+    }
+
+    /**
+     * 枚举当前语言下引擎提供的音色。
+     *
+     * `getVoices()` **只返回当前语言下的音色**，且必须在 `setLanguage()` 之后调用；
+     * 引擎未就绪时返回空列表。
+     */
+    fun availableVoices(): List<TtsVoiceInfo> {
+        val engine = tts ?: return emptyList()
+        if (!ready) return emptyList()
+        engine.setLanguage(currentLocale())
+        return engine.voices.orEmpty()
+            .map { voice ->
+                TtsVoiceInfo(
+                    name = voice.name,
+                    locale = voice.locale?.toLanguageTag().orEmpty(),
+                    quality = voice.quality,
+                    requiresNetwork = voice.isNetworkConnectionRequired,
+                )
+            }
+            .sortedWith(compareByDescending<TtsVoiceInfo> { it.quality }.thenBy { it.name })
+    }
+
+    /** App 当前语言（F-ALERT-40 / F-I18N-30） */
+    private fun currentLocale(): Locale = localeContext.resources.configuration.locales[0]
 
     fun shutdown() {
         audioManager?.abandonAudioFocusRequest(focusRequest)
@@ -92,5 +251,6 @@ class TtsSpeaker(context: Context) {
         tts?.shutdown()
         tts = null
         ready = false
+        _engineState.value = TtsEngineState.UNAVAILABLE
     }
 }

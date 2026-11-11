@@ -373,6 +373,26 @@
     <string name="set_body_weight">体重</string>
     <string name="set_alert_master">开启提醒</string>
     <string name="set_alert_voice">语音播报</string>
+    <!-- 语音播报测试（F-SET-07）：设置页试听面板 -->
+    <string name="set_voice_test">测试语音播报</string>
+    <string name="set_voice_test_title">语音播报测试</string>
+    <string name="set_voice_test_sample_label">待播报文案</string>
+    <string name="set_voice_test_style_label">语音风格</string>
+    <string name="set_voice_style_normal">正常</string>
+    <string name="set_voice_style_calm">沉稳</string>
+    <string name="set_voice_style_bright">轻快</string>
+    <string name="set_voice_test_voice_label">音色</string>
+    <string name="set_voice_test_play">播放</string>
+    <string name="set_voice_test_playing">正在播放…</string>
+    <string name="set_voice_test_engine_initializing">正在准备语音引擎…</string>
+    <string name="set_voice_test_engine_ready">语音引擎就绪</string>
+    <string name="set_voice_test_engine_unavailable">本机没有可用的语音引擎</string>
+    <string name="set_voice_test_err_not_ready">语音引擎仍在启动，请稍后再试。</string>
+    <string name="set_voice_test_err_language">当前语言没有语音数据，请在系统设置中下载语言包。</string>
+    <string name="set_voice_test_err_voice">当前语言下没有该音色。</string>
+    <string name="set_voice_test_err_failed">播报失败。</string>
+    <!-- 播报文案：与显示文案同源（PRD 9.7.2 的 strings_tts 尚未拆分，暂随主文件） -->
+    <string name="tts_test_sample">这是去爬山的语音播报测试，当前海拔一千二百米。</string>
     <string name="set_alert_distance">距离打点</string>
     <string name="set_alert_distance_interval">距离打点间隔</string>
     <string name="set_alert_altitude">海拔打点</string>

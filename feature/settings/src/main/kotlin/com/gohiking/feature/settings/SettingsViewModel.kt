@@ -43,6 +43,17 @@ sealed interface SettingItemUi {
         val step: Int,
         val suffixRes: Int,
     ) : SettingItemUi
+
+    /**
+     * 动作行（F-SET-07）：点击触发一次性行为，**不落盘**（没有对应的设置项状态）。
+     *
+     * 与 [Switch]/[Select]/[Number] 的区别：这三者读写 DataStore（F-SET-01），
+     * 本类型只是「按一下做件事」，如「测试语音播报」。
+     */
+    data class Action(
+        override val key: String,
+        override val titleRes: Int,
+    ) : SettingItemUi
 }
 
 data class OptionUi(val value: String, val labelRes: Int)
@@ -125,6 +136,8 @@ class SettingsViewModel(
             items = listOf(
                 SettingItemUi.Switch("alert_master", R.string.set_alert_master, s.alertMasterEnabled),
                 SettingItemUi.Switch("alert_voice", R.string.set_alert_voice, s.alertVoiceEnabled),
+                // F-SET-07：语音播报测试入口（动作行，不落盘）→ 打开试听面板
+                SettingItemUi.Action("voice_test", R.string.set_voice_test),
                 SettingItemUi.Switch("alert_distance", R.string.set_alert_distance, s.alertDistanceEnabled),
                 SettingItemUi.Number(
                     key = "alert_distance_interval",

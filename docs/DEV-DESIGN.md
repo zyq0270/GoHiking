@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.16 |
+| 文档版本 | v1.17 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-11 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.21**（新增 `F-MEDIA-26`；订正 `F-PROF-04`；§8.1 P-14 / P-21 入口变化；§6.4.6 / §6.10.2 验收标准补强） |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.22**（新增 `F-SET-07` 语音播报测试；§6.7 设置表「提醒」分组补测试入口） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
@@ -377,6 +377,8 @@ sealed class GhError(val cause: Throwable? = null) {
 | 模块 | 新增公开接口 | 说明 |
 | --- | --- | --- |
 | `:core:common` | `TtsSpeaker` | 2026-11-10 由 `feature/recording` **上移**到 `core/common/tts/TtsSpeaker.kt`（**纯移动，不改逻辑**）。只用 Android framework 类，**无新增 Gradle 依赖**。因 `TextToSpeech` 在 JVM 单测不可用，**不写单测**，改真机验证（见 §9.3 D-31） |
+| `:core:common` | `TtsStyle` / `TtsStylePreset` | 2026-11-11 语音播报测试（F-SET-07）新增。**纯 Kotlin、无 Android 依赖** → 可 JVM 单测（`TtsStyleTest`，8 条）。音调 / 语速两个维度（平台保证所有引擎可用），越界值显式夹到 0.5–2.0；`TtsStylePreset` 三档预设（正常 / 沉稳 / 轻快），其中「正常」= **不施加任何调整**（沿用引擎默认，作为对比基准） |
+| `:core:common` | `TtsVoiceInfo` / `TtsSpeakOutcome` / `TtsEngineState` | 2026-11-11 同上新增。`TtsVoiceInfo` 是 `android.speech.tts.Voice` 的**平台无关视图**（音色**运行时枚举、不落盘**，因音色集合因设备而异）；`TtsSpeakOutcome` 是 `TtsSpeaker.speak()` 的返回值（提醒链路忽略 → 静默降级不变；试听链路消费 → 可见反馈） |
 | `:core:model` | `WalkType` | `NORMAL` / `BLIND` / `UNKNOWN`；带 `fromWire()`，未知值降级为 `UNKNOWN`（DEV §3.3 的枚举约定） |
 | `:core:model` | `BlindMoveMode` | `WALK` / `BIKE` |
 | `:core:model` | `BlindTargetKind` | `COORDINATE` / `POI` / `REVERSE_GEOCODE` |
@@ -1663,7 +1665,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-11 记录详情** | `HistoryDetailViewModel` | `trip: TripDetailUi`、`tab: OV/CHART/SPLIT/MARKER/PHOTO`、`altitudeCurve: List<ChartPoint>`、`paceCurve`、`splits: List<SplitUi>`、`legs: LegsUi`（登顶点切分）、`markers: List<MarkerRowUi>`、`media: List<MediaThumbUi>`、`cursorIndex: Int?`、`altitudeLowPrecision: Boolean` | `SelectTab`、`CursorMoved(i)`、`Rename`、`Delete`、`Export`、`Share`、`LocateMarker(i)`、`EditMarkerNote(i)`、`SaveTrackScreenshot` | `OpenMediaViewer(i)`、`OpenExport`、`Toast` |
 | **P-12 照片地图** | `MediaMapViewModel` | `clusters: List<ClusterUi>`、`zoom: Float`、`selectedCluster: ClusterUi?`、`strip: List<MediaThumbUi>`、`stripIndex: Int`、`scanning: Boolean`、`scanProgress: Float`、`permissionMissing: Boolean`、`approximateLocation: Boolean` | `ZoomChanged`、`ClusterClicked`、`StripScrolled(i)`、`Rescan`、`SheetHeightChanged` | `OpenViewer(i)` |
 | **P-13 媒体查看器** | `MediaViewerViewModel` | `index: Int`、`total: Int`、`current: MediaFullUi`、`isVideo: Boolean` | `Swipe(delta)`、`ShowOnMap`、`Share`、`Delete` | `Back`、`Toast` |
-| **P-14 设置** | `SettingsViewModel` | `groups: List<SettingGroupUi>`（按 PRD 6.7 分组）、`barometerHint: Boolean`、`importRunning: Boolean` | `Toggle(key)`、`Select(key, value)`、`NumberChanged(key, v)`、`ResetToDefault`、`ExportOne`、`ExportAll`、`Import` | `PickExportDir(SAF)`、`PickImportFiles`、`OpenExportProgress`、`OpenImportPreview`、`Recreate`(语言切换)、`Toast` |
+| **P-14 设置** | `SettingsViewModel` | `groups: List<SettingGroupUi>`（按 PRD 6.7 分组）、`barometerHint: Boolean`、`importRunning: Boolean` | `Toggle(key)`、`Select(key, value)`、`NumberChanged(key, v)`、`ResetToDefault`、`ExportOne`、`ExportAll`、`Import` | `PickExportDir(SAF)`、`PickImportFiles`、`OpenExportProgress`、`OpenImportPreview`、`Recreate`(语言切换)、`Toast`、**`OpenVoiceTest`**（F-SET-07 语音播报试听面板；面板为 Screen 局部状态，自持 TTS 引擎） |
 | **P-15 关于** | `AboutViewModel` | `versionName`、`versionCode`、`repoUrl`、`license`、`privacyUrl` | `OpenLink(k)` | `OpenBrowser(url)` |
 | **P-16 导出进度** | `ExportProgressViewModel` | `phase: Phase`、`percent: Float`、`currentItem: String?`、`done: Boolean`、`resultPath: String?`、`error: GhError?` | `Cancel`、`OpenFolder`、`Share` | `OpenShareSheet(uri)`、`Toast` |
 | **P-17 导入预览** | `ImportPreviewViewModel` | `sourceCount: Int`、`trips: Int`、`routes: Int`、`conflicts: List<ConflictRowUi>`、`suspected: List<ConflictRowUi>`、`crsConvert: CrsConvertUi?`、`policy: ConflictPolicy`、`applyToAll: Boolean`、`previewOnly: Boolean`、`restoreSettings: Boolean`（默认 `false`，`F-IO-36`）、`settingsDiff: List<SettingDiffUi>`（勾选后才计算，`F-IO-37`）、`oversizeWarning: Boolean`（ZIP > 500MB 置位，`F-IO-64`） | `PolicyChanged`、`ApplyToAllToggled`、`RestoreSettingsToggled`、`Confirm`、`Cancel` | `OpenImportProgress`、`Toast` |
@@ -2007,6 +2009,38 @@ DisposableEffect(lifecycleOwner) {
 | 语言切换后 | `shutdown()` → 重新 `TextToSpeech(...)` 初始化（`F-I18N-33`） |
 | 文案来源 | **`strings_tts.xml`**，与显示文案分离（`F-I18N-31`） |
 | 生命周期 | 与 `Application` 同生命周期，记录结束时不必销毁，但**必须在语言变化时重建** |
+
+#### 6.5.1 语音风格与音色（F-SET-07，＋设计补充）
+
+> **能力边界已用 android-35 SDK 的 `javap` 逐个核实**（`TextToSpeech` / `Voice` / `EngineInfo`）。
+
+| 维度 | 平台 API | 可用性 | 本项目取舍 |
+| --- | --- | --- | --- |
+| 音调 | `setPitch(float)` | API 21+，**所有引擎都支持**；越界值框架静默截断 | **纳入**：作为「语音风格」预设（沉稳 / 轻快）的唯一手段，区间显式夹到 0.5–2.0 |
+| 语速 | `setSpeechRate(float)` | API 21+，同上 | **纳入**：同上 |
+| 音色 | `getVoices()` + `setVoice(Voice)` | API 21+，但**音色集合因设备而异**（取决于装了哪些 TTS 引擎、引擎里下了哪些语言包）；`getVoices()` 只返回**当前语言**下的音色，且必须在 `setLanguage()` 之后调用 | **仅运行时枚举，不落盘**：不进设置项语义，只在试听面板里现取现用 |
+| 引擎 | `getEngines()` + `TextToSpeech(ctx, listener, engine)` | API 21+；枚举引擎需在 manifest 声明 `TTS_SERVICE` 的 `<queries>`（Android 11+ 包可见性） | **不做**：换引擎等于换掉设备默认 TTS 服务，属系统设置范畴，不在 App 内代劳 |
+
+**调用顺序（固定，不可调换）**：`setLanguage()` → `setVoice()` → `setPitch()/setSpeechRate()` → `speak()`。
+`setLanguage()` 会**重置已选音色**，顺序反了则音色设置失效。
+
+**音调 / 语速是引擎级粘滞参数**（一次设置后持续生效）→ `TtsSpeaker` 记录「是否施加过风格」：
+未施加过时**不碰**这两个参数（保留系统/引擎默认语速，不覆盖用户偏好）；施加过后再切回「正常」则复位到 1.0/1.0。
+
+**播报结果需区分**（`TtsSpeaker.speak()` 返回 `TtsSpeakOutcome`）：
+
+| 结果 | 含义 | 提醒链路 | 试听链路 |
+| --- | --- | --- | --- |
+| `SPOKEN` | 已交给引擎播放 | 忽略 | 显示「正在播放…」 |
+| `ENGINE_NOT_READY` | 引擎尚未初始化完成 | 静默降级（F-ALERT-43） | 提示「引擎仍在启动，请稍后再试」 |
+| `LANGUAGE_UNAVAILABLE` | 当前语言无语音数据 | 静默降级（F-ALERT-43） | 提示「请在系统设置中下载语言包」 |
+| `VOICE_UNAVAILABLE` | 指定音色不可用 | 不适用（提醒链路不选音色） | 提示「当前语言下没有该音色」 |
+| `FAILED` | 引擎拒绝播报 | 静默降级 | 提示「播报失败」 |
+
+> **为什么不把 `speak()` 的返回值用在提醒链路上**：提醒链路按 `F-ALERT-43` 静默降级（引擎不可用只打点不报错）——那是**后台场景**的正确取舍；而试听是**用户主动点击**的场景，静默无反应会被直接判定为「功能坏了」。两条链路共用同一个引擎封装，但**消费结果的方式不同**。
+
+**试听面板的引擎生命周期**：引擎实例**只在面板打开期间**存在（打开时创建、关闭时 `shutdown()`）——
+设置页常驻一个绑定的 TTS 引擎没有意义，还会在用户离开后继续占用音频焦点。
 
 ### 6.6 崩溃恢复（`F-REC-09`）
 
@@ -2713,6 +2747,7 @@ build/
 | D-45 | **个人信息页的状态必须是「三源 combine 的产物」，不能靠「更新内部 flow + 某个别的触发器顺带刷新」**：`ProfileViewModel` 直接 `combine(settingsRepository.settings.map { it.profileNickname }, tripRepository.observeSummary(), DisplayUnitProvider.unitsFlow) { ... }` 产出整个 `ProfileUiState`；昵称规范化抽成纯函数 `normalizeNickname(raw)`（去首尾空白 + `take(MAX_NICKNAME_LENGTH)`），输入框侧同限长并显示字数 | 2026-11-11 真机反馈：「设置昵称后，**可以点击保存，但无法真正保存**，页面关闭后昵称还是未设置」。排查结论：**落库路径是对的**（`setProfileNickname` → DataStore 键 `profile_nickname` 写成功），断掉的是 **ViewModel 的 state 刷新** —— 此前把昵称 / 汇总各收进一个**内部** `MutableStateFlow`，两个收集器**只更新内部 flow、不刷新 `_state`**，而 `recompute()` 却只由 `unitsFlow` 触发。于是：① 保存昵称 → 写成功 → settings 流发射 → 内部 flow 更新 → **`_state` 不变** → 界面毫无反应；② 重进页面 → init 里的 `recompute()` 跑在设置流发射**之前** → 又回到「未设置」；③ 汇总数字同理，初始化时序一 race 就停在 0。**这是一类可复制的坑**（与历史列表页 N-07「单位切换不刷新」同源）：**内部 flow 更新了，但没触发 state 重建**。改成 combine 后，任一源变化都重新产出整个 state，不再依赖发射顺序。`normalizeNickname` 抽成纯函数是为了能被 JVM 单测覆盖（仓储本身需要 `Context`，测不了）——「限长 24 字符 + 去空白」是**静默截断**，写错了用户只会看到昵称莫名少几个字 |
 
 | D-46 | **APK 打包策略维持现状**（双 ABI 单包 + `.so` 未压缩存储），**不做体积瘦身**；§7.7 登记体积基线与四个候选方案的测算结论 | 2026-11-11 用户问「release 的 APK 为什么这么大」。拆包实测：39.53 MB 里 **84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19.99 MB + v7a 13.41 MB），**业务代码只占 1.4%**（dex 里 571 KB）—— 体积与本项目代码无关，`.so` 又是未压缩存储（`extractNativeLibs="false"`，AGP 8.x 默认，好处是装到手机上不双份占磁盘）。四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆包 −50% / C `.so` 压缩存储 −48% / D 叠加 −65%）各有明确代价（弃 32 位设备 / 用户自己挑包 / 安装时解压占双份磁盘），**用户裁定暂不动**，故只登记测算结论，避免后来人重复拆包或重开此话题 | 实现补充（2026-11-11，APK 体积分析后） |
+| D-47 | **语音播报「测试入口」与「提醒播报」共用同一个 `TtsSpeaker` 封装，但结果处理方式刻意不同**：① `TtsSpeaker.speak()` 改为返回 `TtsSpeakOutcome`（`SPOKEN` / `ENGINE_NOT_READY` / `LANGUAGE_UNAVAILABLE` / `VOICE_UNAVAILABLE` / `FAILED`），**提醒链路（记录页 / 盲步行走页）忽略返回值** → 行为与改动前完全一致（引擎不可用静默降级，F-ALERT-43）；**试听链路消费返回值** → 逐条显示「引擎仍在启动 / 语言包缺失 / 音色不可用 / 播报失败」，杜绝「点了没反应」；② 语音风格（音调 / 语速）只做**平台保证可用**的两个维度，音色**只在运行时枚举、不落盘**（音色集合因设备而异：取决于设备装了哪些 TTS 引擎、引擎里下了哪些语言包，落成设置项语义不稳定）；③ 试听引擎实例**只在面板打开期间**存在（关闭即 `shutdown()`），不在设置页常驻绑定 | 2026-11-11 用户要求「设置页加个测试语音输出，播放一段固定文字」，并问「能否实现不同风格的语音输出」。**能力边界已用 android-35 SDK 的 `javap` 逐个核实**：`setPitch` / `setSpeechRate` / `getVoices` / `setVoice` 均 API 21+；`getVoices()` 只返回**当前语言**下的音色且必须在 `setLanguage()` 之后调用；`setLanguage()` 会重置已选音色 → 调用顺序固定为 `setLanguage → setVoice → setPitch/setSpeechRate → speak`；音调 / 语速是**引擎级粘滞参数**，不施加时**不碰**它们（保留系统默认语速，不覆盖用户偏好），施加过后切回「正常」需复位到 1.0/1.0。**「可见反馈」是对 `F-ALERT-43` 的刻意区分**：静默降级适合后台提醒场景，但用户**主动点击**的测试按钮若无反应，会被直接判定为「功能坏了」——这与盲步「结束本次」按钮因无提示被判定为坏掉是同一类教训。**本条只做试听与对比，不把风格落成正式设置项**（是否落盘、生效到提醒与盲步播报，留待使用反馈再定，避免在未验证前改动既有播报行为） | 实现补充（2026-11-11，语音播报测试落地时） |
 
 **真机验证状态（2026-11-11）**：**D-42 ~ D-45 四项均已真机复测通过** —— 用户在同一台手机上逐条验证并确认「已完成测试，正确」：关闭大图后缩略图条保留、大图左右滑动能切图、「我的」页「关于」在「设置」下方且设置页不再有「关于」、昵称保存后立即显示且重进仍在。同期待复测通过的还有 **D-40** 的照片地图崩溃修复（7000+ 张照片进照片地图页并连续操作，未再崩溃）。
 
@@ -2840,3 +2875,4 @@ build/
 | v1.15 | 2026-11-11 | — | **照片地图两条交互修复（D-42 / D-43）+「关于」入口迁移（D-44）+ 个人信息页状态刷新（D-45）**，PRD 同步升至 **v1.21**（新增 `F-MEDIA-26`）。<br>**背景（2026-11-11 真机反馈）**：① 照片地图里从缩略图打开大图、关掉大图后，**下方的缩略图条也跟着没了**，用户没法继续看别的图；② 打开大图后**左右滑动切不动**照片；③ 设置窗口里的「关于」按钮应**迁移到「我的」页**，放在「设置」按钮下方；④ 设置昵称后**点保存没反应**，页面关闭后昵称仍未设置。<br>**改动**：① **§4.6** 照片聚合参数表加「**重建后保持选中**」一行（按 uri 重映射，`F-MEDIA-26`）；② **§2.1.2** `:feature:profile` 的依赖方向 / 职责两行补 **`onOpenAbout`（P-15）**，并加「**状态契约**」段（`ProfileUiState` 必须是三源 `combine` 的产物）；③ **§5.2** 页面契约表 P-21 行的 Effect 说明补 `onOpenAbout`；④ **§9.3** 新增 **D-42**（缩略图条保持：根因是 `rebuildCluster()` 里的 `selected = null` + `onLocate` 触发相机变化 → 防抖重建 → 选中被清空 → `ModalBottomSheet` 被移除）、**D-43**（大图「翻页 vs 缩放平移」分层：`transformable(canPan = { scale > 1f })`，未放大时横向拖动留给 `HorizontalPager`）、**D-44**（「关于」入口迁移 + `set_group_about` → `set_group_other`）、**D-45**（个人信息页状态刷新：根因是内部 flow 更新了但 `_state` 没重建）。<br>**实现侧**：`PhotoMapScreen.rebuildCluster()` 改为按 uri 重映射选中簇；`MediaViewerDialog` 的 `transformable` 加 `canPan` 并补 `@OptIn(ExperimentalFoundationApi::class)`；`SettingsScreen` 去掉 `onOpenAbout` 与「关于」行、末组改「其他」；`ProfileScreen` 新增 `onOpenAbout` 与「关于」行；`MainActivity` 改接回调；`ProfileViewModel` 改三源 `combine`；昵称规范化抽成纯函数 `normalizeNickname()` 并补 5 条 JVM 单测（`NicknameNormalizeTest`）；昵称输入框限长 24 + 字数计数；原型 `prototype/app.js` 同步「我的 → p21」与「关于 → p15」、补昵称编辑弹窗。<br>**需求口径**：`F-MEDIA-26` 为**新增**（PRD 303 → 304）；②「左右滑动切不动」与④「昵称存不上」经核查是**实现缺陷而非需求缺口**（`F-MEDIA-32` 自 v1.0 就有、`F-PROF-02` 与 §6.10.2 验收标准早已写明），本版只把验收口径写得更明确，**不新增需求**。 |
 
 | v1.16 | 2026-11-11 | — | **登记 APK 体积基线与瘦身选项（D-46），打包策略维持现状**。PRD **不变**（仍 v1.21）—— 本次**不改代码、不改需求**，只是把一次拆包测算的结论落到文档里。<br>**背景**：用户问「release 的 APK 为什么这么大」。对 `v0.6.2` release APK（39,528,927 B = 37.70 MiB）逐条目统计后确认：**84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19,998,824 B + v7a 13,411,708 B）；`assets/` 2.89 MB 也全是高德的（3D 图标/样式/离线底图/粒子）；**业务代码在 dex 里只有 571 KB，占整个包 1.4%** —— 体积与本项目代码无关。<br>**改动**：① **§7.7 新增「APK 体积基线与瘦身选项」**：体积构成表、`lib/` 明细表、三个要点（`.so` 未压缩存储的副作用其实是好的——装到手机不双份占磁盘；dex 侧 R8 后已很健康）、四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆两个包 −50% / C `useLegacyPackaging` 压缩存储 −48% / D 叠加 −65%）及各自代价；另记两个**属产品决策**的方向（改用高德 2D 地图包 / 改发 AAB）；② **§9.3 新增 D-46**（打包策略维持现状，不做瘦身）。<br>**用户裁定**：**暂时不动**，四个方案均不实施。登记本节只为让后来人不用重新拆包测算、也不必重开这个话题。<br>**顺带查到但不动**：`androidx.appcompat` 是无用依赖（主题用框架 `android:Theme.Material.Light.NoActionBar`，`MainActivity` 继承 `ComponentActivity`），连带 `androidx.emoji2` 等约 100 KB dex；收益仅 0.25%，暂不清理。 |
+| v1.17 | 2026-11-11 | — | **设置页新增「语音播报测试」入口（`F-SET-07`），PRD 同步升至 v1.22**。<br>**背景**：用户要求「设置页面里加个测试语音输出的功能，播放一段固定的文字」，并要求**评估能否实现不同风格的语音输出**。此前 PRD 只有「语音播报」开关与模板约束（`F-ALERT-41`「模板可在设置中查看，v1 不可自定义」），**没有任何让用户验证语音效果或对比风格的入口**。<br>**改动**：① **§6.5 语音播报**新增 **§6.5.1「语音风格与音色」**：四个维度的平台能力边界（音调 / 语速 / 音色 / 引擎，均用 android-35 SDK 的 `javap` 逐个核实）、固定调用顺序 `setLanguage → setVoice → setPitch/setSpeechRate → speak`（`setLanguage()` 会重置已选音色）、音调语速的**粘滞参数**处理、`TtsSpeakOutcome` 五种结果在提醒链路与试听链路的**差异化处理**表、试听引擎的生命周期（只在面板打开期间存在）；② **§2.2** 补 `TtsStyle` / `TtsStylePreset` / `TtsVoiceInfo` / `TtsSpeakOutcome` / `TtsEngineState` 五个公开接口；③ **§9.3 新增 D-47**（测试入口与提醒播报共用引擎封装但结果处理刻意不同；音色只运行时枚举不落盘；本轮只做试听不落成正式设置项）。<br>**实现侧**：新增 `core/common/tts/TtsStyle.kt`（纯 Kotlin，可 JVM 单测 —— `TtsStyleTest` 8 条）；`TtsSpeaker` 增 `engineState` / `availableVoices()` / `speak(text, style, voiceName)` 并改为返回 `TtsSpeakOutcome`（**提醒链路忽略返回值 → 行为不变**）；`feature/settings` 新增 `VoiceTestDialog.kt` + 设置页 `Action` 行类型（动作行不落盘）；`core/resources` 补 18 个中英字符串（`checkStringKeys` 门禁 475 键对齐）。<br>**未做**：**不把语音风格落成正式设置项**（是否落盘、生效到提醒与盲步播报，留待使用反馈再定）—— 避免在未验证前改动既有播报行为。 |

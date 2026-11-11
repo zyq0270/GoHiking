@@ -374,6 +374,26 @@
     <string name="set_body_weight">Body weight</string>
     <string name="set_alert_master">Alerts enabled</string>
     <string name="set_alert_voice">Voice announcements</string>
+    <!-- 语音播报测试（F-SET-07）：设置页试听面板 -->
+    <string name="set_voice_test">Test voice output</string>
+    <string name="set_voice_test_title">Voice test</string>
+    <string name="set_voice_test_sample_label">Text to be spoken</string>
+    <string name="set_voice_test_style_label">Style</string>
+    <string name="set_voice_style_normal">Normal</string>
+    <string name="set_voice_style_calm">Calm</string>
+    <string name="set_voice_style_bright">Bright</string>
+    <string name="set_voice_test_voice_label">Voice</string>
+    <string name="set_voice_test_play">Play</string>
+    <string name="set_voice_test_playing">Playing…</string>
+    <string name="set_voice_test_engine_initializing">Preparing the speech engine…</string>
+    <string name="set_voice_test_engine_ready">Speech engine ready</string>
+    <string name="set_voice_test_engine_unavailable">No speech engine available on this device</string>
+    <string name="set_voice_test_err_not_ready">The speech engine is still starting up. Try again in a moment.</string>
+    <string name="set_voice_test_err_language">No speech data for the current language. Install the language pack in system settings.</string>
+    <string name="set_voice_test_err_voice">That voice is not available for the current language.</string>
+    <string name="set_voice_test_err_failed">Playback failed.</string>
+    <!-- 播报文案：与显示文案同源（PRD 9.7.2 的 strings_tts 尚未拆分，暂随主文件） -->
+    <string name="tts_test_sample">This is a GoHiking voice test. Current altitude is twelve hundred meters.</string>
     <string name="set_alert_distance">Distance markers</string>
     <string name="set_alert_distance_interval">Distance interval</string>
     <string name="set_alert_altitude">Elevation markers</string>
