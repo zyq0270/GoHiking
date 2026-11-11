@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.15 |
+| 文档版本 | v1.16 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-11 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.21**（新增 `F-MEDIA-26`；订正 `F-PROF-04`；§8.1 P-14 / P-21 入口变化；§6.4.6 / §6.10.2 验收标准补强） |
@@ -2401,6 +2401,55 @@ build/
 | 文档改动 | 改 PRD 必升版本号 + 补修订记录；改本文档同理（见 §10） |
 | 提交前 | 本地跑一次 `./gradlew ktlintCheck detekt testDebugUnitTest`（可用 pre-commit 钩子） |
 
+### 7.7 APK 体积基线与瘦身选项（2026-11-11 测算，**暂不实施**）
+
+> **裁定**：**打包策略维持现状**（双 ABI 单包 + `.so` 未压缩存储）。本节只记录**测算结论**，不作为待办。
+> 目的：避免后来人重复拆包测算，或重新翻「APK 太大」这个话题时又从零开始。
+> 数据来源：`v0.6.2` release APK（39,528,927 B = 37.70 MiB），逐条目统计。
+
+**体积构成**
+
+| 组成 | 压缩后字节 | 占比 |
+| --- | ---: | ---: |
+| **`lib/`（native `.so`）** | **33,470,824** | **84.7%** |
+| `assets/` | 2,889,836 | 7.3% |
+| `classes.dex` | 2,632,604 | 6.7% |
+| `res/` | 164,411 | 0.4% |
+| `resources.arsc` | 159,408 | 0.4% |
+| `META-INF` + `kotlin/` + manifest | 25,779 | 0.1% |
+| ZIP 结构开销 / 对齐 | ~186,065 | 0.5% |
+
+**`lib/` 明细** —— 高德 `.so` 独占其中 99.8%：
+
+| 文件 | 字节 |
+| --- | ---: |
+| `lib/arm64-v8a/libAMapSDK_MAP_v10_0_700.so` | 19,998,824 |
+| `lib/armeabi-v7a/libAMapSDK_MAP_v10_0_700.so` | 13,411,708 |
+| `androidx.graphics.path.so` × 4 ABI | 37,392 |
+| `datastore_shared_counter.so` × 4 ABI | 22,900 |
+
+**三个要点**
+
+1. **体积与本项目代码无关**：业务代码在 dex 里只有 571 KB，占整个 APK 的 **1.4%**；`.so` 全部来自 `com.amap.api:3dmap-location-search`（高德三合一）。
+2. **`.so` 未压缩存储**：manifest `android:extractNativeLibs="false"`（AGP 8.x 默认），`.so` 必须原样存放才能被系统直接 mmap 加载。**副作用是好的** —— 装到手机上占的磁盘 ≈ APK 体积，没有「下载一份 + 解压一份」的双份浪费。
+3. **`assets/` 2.89 MB 也全是高德的**：`map_assets` 2.04 MB（3D 地图图标/样式/地形）、`ae/res.zip` 338 KB（离线底图）、`map_custom` 212 KB（粒子效果）、`icons_assets` 207 KB。本项目没有自己的大资源。
+
+**dex 侧已经很健康**（R8 已开，5.76 MB 原始 → 2.63 MB 压缩）。按 R8 映射反查代码区归属：`androidx.compose` 982 KB（运行时，砍不掉）、**`com.gohiking` 571 KB（自有代码）**、`com.amap` + `com.autonavi` 740 KB、vico 图表 97 KB、coroutines/datastore/room/serialization 240 KB。
+
+**候选瘦身方案与代价**（测算值，均**未实施**）
+
+| 方案 | 体积 | 代价 |
+| --- | ---: | --- |
+| A. 只打 `arm64-v8a` | 26.1 MB（−34%） | 32 位设备装不了（minSdk 26 的安卓 8/9 32 位机国内仍有） |
+| B. 按 ABI 出两个包（arm64 / armeabi-v7a） | 用户下载 26.1 MB 或 19.5 MB | 要自己挑包、挑错装不上；GitHub Release 挂两个附件即可 |
+| C. `useLegacyPackaging=true`（`.so` 压缩存储） | 20.5 MB（−48%） | 安装时把 33 MB `.so` 解压到 `/data/app`，多占磁盘 + 安装变慢；等于退回旧打包方式 |
+| D. A + C | 13.8 MB（−65%） | 同 A + C |
+| E. 去掉 `androidx.appcompat` | dex −100 KB | 收益 0.25%，不值得动依赖 |
+
+另有两个**属产品决策而非工程优化**的方向：改用高德 **2D** 地图包（`.so` 小一大截，但 PRD P-02 定的就是 3D 地图）、改发 **AAB**（Google Play 按 ABI 自动拆分，下载约 26 MB；但 v1 不上 Play，走 GitHub Releases 直接分发 APK）。
+
+> ⚠ **未采纳但顺带查到**：`androidx.appcompat` 实际是**无用依赖** —— 主题用框架的 `android:Theme.Material.Light.NoActionBar`，`MainActivity` 继承 `ComponentActivity`，不碰 AppCompat。它还顺带拖进 `androidx.emoji2` 等约 100 KB dex。收益太小，**暂不清理**；若将来为别的目的动依赖，可以顺手摘掉。
+
 ---
 
 ## 8. 测试计划
@@ -2663,6 +2712,8 @@ build/
 | D-44 | **「关于」入口从设置页 P-14 迁到「我的」页 P-21**（PRD v1.21 `F-PROF-04`）：`SettingsScreen` 去掉 `onOpenAbout` 参数与「关于」行，末组标题由 `set_group_about` 改为 **`set_group_other`（「其他」/「Other」）**，只保留「恢复默认」；`ProfileScreen` 新增 `onOpenAbout` 参数并在「设置」行下方加「关于」行；`:app` 壳层 `MainActivity` 把 `onOpenAbout = { showAbout = true }` 从 `SettingsScreen` 改接到 `ProfileScreen` | 2026-11-11 真机反馈：「设置窗口中的**关于**按钮，应该**迁移到「我的」页面**中，放在**设置按钮下方**」。理由：「我的」是个人信息页的落点，「关于」属于「关于我」，不该藏在设置页里。⚠ 文案键 `set_group_about` → `set_group_other` 是**改名不是新增**，避免留下一个语义已废的键；同批新增 `prof_nickname_counter`（昵称字数计数），键总数 456 → **457**（en == zh-rCN 对齐） |
 | D-45 | **个人信息页的状态必须是「三源 combine 的产物」，不能靠「更新内部 flow + 某个别的触发器顺带刷新」**：`ProfileViewModel` 直接 `combine(settingsRepository.settings.map { it.profileNickname }, tripRepository.observeSummary(), DisplayUnitProvider.unitsFlow) { ... }` 产出整个 `ProfileUiState`；昵称规范化抽成纯函数 `normalizeNickname(raw)`（去首尾空白 + `take(MAX_NICKNAME_LENGTH)`），输入框侧同限长并显示字数 | 2026-11-11 真机反馈：「设置昵称后，**可以点击保存，但无法真正保存**，页面关闭后昵称还是未设置」。排查结论：**落库路径是对的**（`setProfileNickname` → DataStore 键 `profile_nickname` 写成功），断掉的是 **ViewModel 的 state 刷新** —— 此前把昵称 / 汇总各收进一个**内部** `MutableStateFlow`，两个收集器**只更新内部 flow、不刷新 `_state`**，而 `recompute()` 却只由 `unitsFlow` 触发。于是：① 保存昵称 → 写成功 → settings 流发射 → 内部 flow 更新 → **`_state` 不变** → 界面毫无反应；② 重进页面 → init 里的 `recompute()` 跑在设置流发射**之前** → 又回到「未设置」；③ 汇总数字同理，初始化时序一 race 就停在 0。**这是一类可复制的坑**（与历史列表页 N-07「单位切换不刷新」同源）：**内部 flow 更新了，但没触发 state 重建**。改成 combine 后，任一源变化都重新产出整个 state，不再依赖发射顺序。`normalizeNickname` 抽成纯函数是为了能被 JVM 单测覆盖（仓储本身需要 `Context`，测不了）——「限长 24 字符 + 去空白」是**静默截断**，写错了用户只会看到昵称莫名少几个字 |
 
+| D-46 | **APK 打包策略维持现状**（双 ABI 单包 + `.so` 未压缩存储），**不做体积瘦身**；§7.7 登记体积基线与四个候选方案的测算结论 | 2026-11-11 用户问「release 的 APK 为什么这么大」。拆包实测：39.53 MB 里 **84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19.99 MB + v7a 13.41 MB），**业务代码只占 1.4%**（dex 里 571 KB）—— 体积与本项目代码无关，`.so` 又是未压缩存储（`extractNativeLibs="false"`，AGP 8.x 默认，好处是装到手机上不双份占磁盘）。四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆包 −50% / C `.so` 压缩存储 −48% / D 叠加 −65%）各有明确代价（弃 32 位设备 / 用户自己挑包 / 安装时解压占双份磁盘），**用户裁定暂不动**，故只登记测算结论，避免后来人重复拆包或重开此话题 | 实现补充（2026-11-11，APK 体积分析后） |
+
 **真机验证状态（2026-11-11）**：**D-42 ~ D-45 四项均已真机复测通过** —— 用户在同一台手机上逐条验证并确认「已完成测试，正确」：关闭大图后缩略图条保留、大图左右滑动能切图、「我的」页「关于」在「设置」下方且设置页不再有「关于」、昵称保存后立即显示且重进仍在。同期待复测通过的还有 **D-40** 的照片地图崩溃修复（7000+ 张照片进照片地图页并连续操作，未再崩溃）。
 
 **登记规则**：任何实现层新增项都要在此登记。若某项实质上改变了用户可感知的行为，**必须先回改 PRD**，不能只登记在这里。
@@ -2787,3 +2838,5 @@ build/
 | v1.14 | 2026-11-11 | — | **照片地图崩溃修复（D-40）+ 个人信息页（D-41）+ 首页去掉「计划线路」按钮**，PRD 同步升至 **v1.20**。<br>**背景（2026-11-10 真机反馈）**：① 手机里 7000 多张照片，**进照片地图页即崩溃，再次进入仍然崩溃**；② 首页左下角的「计划线路」按钮与底部 Tab 的「计划」入口重复；③ 「我的」Tab 打开的其实是设置页，「我的」应该是**个人信息页**，设置页由它里面的按钮进入。用户裁定照片地图的呈现策略为「**全数字气泡**」（与原型 p12 一致）。<br>**改动**：① **§2.1** 依赖图 `:feature:*` 8 → **9 个**，新增 **§2.1.2** `:feature:profile` 模块（只依赖 `core:*`；「进设置页」由 `:app` 壳层回调接上，`:feature:*` 之间不得互相依赖）；② **§3.1.1 ②** 「扫描增量策略」补「**扫描的内存与落库纪律**」表（`ExifInterface(FileDescriptor)` 只读文件头 / 每 200 条分批落库 / 删除同步批量）；③ **§3.2** `MediaDao` 片段加 `deleteIndexBatch(ids, mediaType)`（不再一条一条删）；④ **§4.6** 照片聚合参数表改口径（单点簇也画「1」气泡、视频角标在缩略图条里），补「**簇数上限 300 + 自动放大聚合粒度**」与「**地图渲染阶段不加载照片**」两段规格；⑤ **§5.2** 页面契约表加 **P-21 个人信息**（`ProfileViewModel` / `ProfileUiState` / `setNickname`）；⑥ **§9.3** 新增 **D-40**（照片地图三条「有界」纪律）与 **D-41**（「我的」落地页改为个人信息页、P-14 降为子页）。<br>**实现侧**：`MediaClusterer.clusterCapped()`（上限 + 自动放大粒度）；`MediaScanner` 改用 FD 读 EXIF + 分批落库 + 批量删除；`MarkerBitmapFactory` 删掉缩略图路径、只留带数量的气泡（按数量 LRU 缓存 64 条，退出页清空）；`PhotoMapScreen.renderMarkers()` 同步简化；新增 `feature/profile`（`ProfileScreen` / `ProfileViewModel`）+ `AppSettings.profileNickname`（DataStore 键 `profile_nickname`，限长 24）；`MainActivity` 的「me」分支改渲染 P-21，新增 `showSettingsPage` 子页状态与返回键分流；`MediaDao.deleteIndex`（单条）删除，统一走批量版本。<br>**Room 版本不变（仍 v6）** —— 本批只改扫描与渲染流程，`media_index` 表结构未动，**不需要迁移**。 |
 
 | v1.15 | 2026-11-11 | — | **照片地图两条交互修复（D-42 / D-43）+「关于」入口迁移（D-44）+ 个人信息页状态刷新（D-45）**，PRD 同步升至 **v1.21**（新增 `F-MEDIA-26`）。<br>**背景（2026-11-11 真机反馈）**：① 照片地图里从缩略图打开大图、关掉大图后，**下方的缩略图条也跟着没了**，用户没法继续看别的图；② 打开大图后**左右滑动切不动**照片；③ 设置窗口里的「关于」按钮应**迁移到「我的」页**，放在「设置」按钮下方；④ 设置昵称后**点保存没反应**，页面关闭后昵称仍未设置。<br>**改动**：① **§4.6** 照片聚合参数表加「**重建后保持选中**」一行（按 uri 重映射，`F-MEDIA-26`）；② **§2.1.2** `:feature:profile` 的依赖方向 / 职责两行补 **`onOpenAbout`（P-15）**，并加「**状态契约**」段（`ProfileUiState` 必须是三源 `combine` 的产物）；③ **§5.2** 页面契约表 P-21 行的 Effect 说明补 `onOpenAbout`；④ **§9.3** 新增 **D-42**（缩略图条保持：根因是 `rebuildCluster()` 里的 `selected = null` + `onLocate` 触发相机变化 → 防抖重建 → 选中被清空 → `ModalBottomSheet` 被移除）、**D-43**（大图「翻页 vs 缩放平移」分层：`transformable(canPan = { scale > 1f })`，未放大时横向拖动留给 `HorizontalPager`）、**D-44**（「关于」入口迁移 + `set_group_about` → `set_group_other`）、**D-45**（个人信息页状态刷新：根因是内部 flow 更新了但 `_state` 没重建）。<br>**实现侧**：`PhotoMapScreen.rebuildCluster()` 改为按 uri 重映射选中簇；`MediaViewerDialog` 的 `transformable` 加 `canPan` 并补 `@OptIn(ExperimentalFoundationApi::class)`；`SettingsScreen` 去掉 `onOpenAbout` 与「关于」行、末组改「其他」；`ProfileScreen` 新增 `onOpenAbout` 与「关于」行；`MainActivity` 改接回调；`ProfileViewModel` 改三源 `combine`；昵称规范化抽成纯函数 `normalizeNickname()` 并补 5 条 JVM 单测（`NicknameNormalizeTest`）；昵称输入框限长 24 + 字数计数；原型 `prototype/app.js` 同步「我的 → p21」与「关于 → p15」、补昵称编辑弹窗。<br>**需求口径**：`F-MEDIA-26` 为**新增**（PRD 303 → 304）；②「左右滑动切不动」与④「昵称存不上」经核查是**实现缺陷而非需求缺口**（`F-MEDIA-32` 自 v1.0 就有、`F-PROF-02` 与 §6.10.2 验收标准早已写明），本版只把验收口径写得更明确，**不新增需求**。 |
+
+| v1.16 | 2026-11-11 | — | **登记 APK 体积基线与瘦身选项（D-46），打包策略维持现状**。PRD **不变**（仍 v1.21）—— 本次**不改代码、不改需求**，只是把一次拆包测算的结论落到文档里。<br>**背景**：用户问「release 的 APK 为什么这么大」。对 `v0.6.2` release APK（39,528,927 B = 37.70 MiB）逐条目统计后确认：**84.7% 是 native `.so`，其中 99.8% 是高德 3D 地图 SDK 的两个 ABI**（arm64 19,998,824 B + v7a 13,411,708 B）；`assets/` 2.89 MB 也全是高德的（3D 图标/样式/离线底图/粒子）；**业务代码在 dex 里只有 571 KB，占整个包 1.4%** —— 体积与本项目代码无关。<br>**改动**：① **§7.7 新增「APK 体积基线与瘦身选项」**：体积构成表、`lib/` 明细表、三个要点（`.so` 未压缩存储的副作用其实是好的——装到手机不双份占磁盘；dex 侧 R8 后已很健康）、四个候选方案（A 只留 arm64 −34% / B 按 ABI 拆两个包 −50% / C `useLegacyPackaging` 压缩存储 −48% / D 叠加 −65%）及各自代价；另记两个**属产品决策**的方向（改用高德 2D 地图包 / 改发 AAB）；② **§9.3 新增 D-46**（打包策略维持现状，不做瘦身）。<br>**用户裁定**：**暂时不动**，四个方案均不实施。登记本节只为让后来人不用重新拆包测算、也不必重开这个话题。<br>**顺带查到但不动**：`androidx.appcompat` 是无用依赖（主题用框架 `android:Theme.Material.Light.NoActionBar`，`MainActivity` 继承 `ComponentActivity`），连带 `androidx.emoji2` 等约 100 KB dex；收益仅 0.25%，暂不清理。 |
