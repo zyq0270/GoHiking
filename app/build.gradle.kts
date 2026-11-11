@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.zip.ZipFile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // 高德 Key 注入：local.properties（gitignored），仓库只保留 local.properties.example（DEV §1.4）。
@@ -71,16 +72,31 @@ android {
         }
         release {
             isMinifyEnabled = true
-            // N-57：release 包**必须保留高德 SDK 的 assets/**（3D 样式 / 图标 / 离线底图 / 粒子，
-            // 共 170 条 2.81 MiB）—— 缺了它们，3D 地图渲染不出内容，**所有页面的地图都白屏**。
-            // 2026-11-11 真机事故：某次 release 产物里高德 assets 一条都没有（只剩本 App 自己的
-            // dexopt/baseline.prof 两条），其余部分（res/ 383 条、classes.dex 5.5 MiB、lib/ 10 条、
-            // manifest、AMap key）与正常包**逐条目一致** → 差异 100% 集中在 assets。
-            // 定位结论：AGP 的资源裁剪 / assets 合并链路对 **JAR 依赖（非 AAR）里的 assets/**
-            // 不可靠 —— 高德 jar 不带任何 consumer 资源规则，aapt2 看不到这些资源被 App 引用。
-            // 规避：release 关闭资源裁剪（保留 R8 代码混淆与 .so 不压缩存储两项不变，
-            // 后者实测是好的 —— 装到手机不双份占磁盘）。代价：APK 比开裁剪时多约 2.9 MB，
-            // 且**不能省** —— 省了地图就白屏（详见 DEV-DESIGN §7.7.1 与 §9.3 D-48）。
+            // N-57：release 关闭资源裁剪（isShrinkResources = false）。
+            //
+            // 背景（2026-11-11 真机事故）：某次 release 产物里高德 SDK 的 assets 一条都没有
+            // （只剩本 App 自己的 dexopt/baseline.prof 两条），其余部分（res/ 383 条、
+            // classes.dex 5.5 MiB、lib/ 10 条、manifest、AMap key）与正常包**逐条目一致**
+            // → 差异 100% 集中在 assets → **所有页面的地图都白屏**。
+            //
+            // ⚠ 关于「为什么关裁剪」的诚实结论（2026-11-11 复核订正）：
+            //   资源裁剪（`optimize<Variant>Resources`）在结构上**只处理 `res/`**
+            //   （产物目录 `optimized_processed_res`），assets 由 `mergeReleaseAssets` →
+            //   `packageRelease` **独立进包** —— 即裁剪在原理上就**不可能**删掉 assets 条目；
+            //   而且 `isShrinkResources = true` **自 M0 脚手架（3cc5852）起就一直开着**，
+            //   v0.6.0 / v0.6.1 的 release 包地图都正常。所以「开着裁剪就丢高德 assets」
+            //   这条因果链**已被证据排除**。真正的失效环节在 **assets 合并/打包链路**
+            //   （坏包里高德那 170 条是「根本没进合并产物」，不是「被裁成一半」），
+            //   且属**间歇性**失败 —— 干净重建与增量重建都能产出完整 172 条，未能完整复现。
+            //
+            // 仍然关掉裁剪的理由（保守取舍，**不是**已证实的根因）：
+            //   ① 排除一个变量，少一条可能相关的链路；② 省一次裁剪的构建时间；
+            //   ③ 代价仅约 2.9 MB —— 体积本非瓶颈（84.7% 是高德 `.so`，自有代码仅 1.4%）。
+            //   **一旦根因收敛、确认与裁剪无关，可随时改回 true**（复评条件见 DEV-DESIGN §7.7.1）。
+            //
+            // **真正兜底的不是这个开关，而是出包门禁 `verifyReleaseAssets`**（见本文件末尾）：
+            // 每次 release 出包后校验高德 assets 齐全，缺一条即**构建失败**
+            // ——「地图白屏包」不可能再流出去（DEV §9.3 D-48）。
             isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // N-14：local.properties 被 .gitignore 排除，CI checkout 后不存在 → Properties 为空
@@ -145,6 +161,104 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+// N-58：release 出包后的 assets 完整性门禁（DEV §7.7.1 / §9.3 D-48）。
+//
+// 背景：2026-11-11 真机事故 —— 某个 release APK 里高德 SDK 的 assets 全部缺失
+// （只剩本 App 自己的 dexopt/baseline.prof 两条），而 res/、classes.dex、lib/、
+// manifest、AMap key 与正常包**逐条目一致** → **所有页面的地图白屏**。
+// 失效环节在 assets 合并/打包链路且**间歇性**发生，尚未完整复现 ——
+// 与其赌某个开关，不如在出包环节设卡：assets 少一条就**构建失败**，坏包出不去。
+//
+// 校验内容：
+//   ① assets 条目总数 ≥ 170（高德 SDK 170 条 + 本 App 自产 2 条 = 正常包共 172 条）；
+//   ② 高德特有的**锚点条目**必须在场（每个锚点对应一类不可替代的资源）。
+//
+// 用法：
+//   ./gradlew :app:verifyReleaseAssets                     → 校验 outputs/apk/release/ 下所有 APK
+//   ./gradlew :app:verifyReleaseAssets -PverifyApk=<路径>  → 校验指定 APK
+//   （`assembleRelease` 通过 finalizedBy 自动带上它，CI 无需额外配置）
+val verifyReleaseAssets by tasks.registering {
+    group = "verification"
+    description = "Verifies the release APK still carries AMap SDK assets (a missing set means blank maps on every page)."
+
+    val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+    val explicitApk = (project.findProperty("verifyApk") as String?)?.takeIf { it.isNotBlank() }
+    // 必须精确命中的文件（每条对应一类不可替代的资源）
+    val exactAnchors = listOf(
+        "assets/ae/res.zip",                    // 离线底图资源包
+        "assets/amap_sdk_shaders/texture.glsl", // 3D 地形 / 道路纹理着色器
+        "assets/arrow/arrow_line_inner.png",    // 导航箭头
+        "assets/map_assets/bktile.data",        // 底图瓦片索引
+        "assets/map_assets/3d_sky_day.data",    // 3D 天空盒
+    )
+    // 必须至少有 1 条命中的目录前缀
+    val prefixAnchors = listOf(
+        "assets/map_assets/VM3DRes/",      // 3D 瓦片资源（21 条）
+        "assets/map_custom/particle/",     // 3D 粒子（6 条）
+        "assets/icons_assets/",            // 图标资源
+    )
+    val minAssetCount = 170
+
+    doLast {
+        val candidates: List<File> = if (explicitApk != null) {
+            listOf(File(explicitApk))
+        } else {
+            releaseApkDir.listFiles { f -> f.isFile && f.name.endsWith(".apk") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+        }
+        if (candidates.isEmpty()) {
+            logger.lifecycle("verifyReleaseAssets: 没有找到 release APK，跳过（请先跑 assembleRelease）")
+            return@doLast
+        }
+        val problems = mutableListOf<String>()
+        candidates.forEach { apk ->
+            ZipFile(apk).use { zip ->
+                val assets = zip.entries().toList().map { it.name }.filter { it.startsWith("assets/") }
+                val missingFiles = exactAnchors.filter { it !in assets }
+                val missingDirs = prefixAnchors.filter { p -> assets.none { it.startsWith(p) } }
+                val tooFew = assets.size < minAssetCount
+                if (missingFiles.isEmpty() && missingDirs.isEmpty() && !tooFew) {
+                    logger.lifecycle(
+                        "verifyReleaseAssets OK: ${apk.name} —— assets ${assets.size} 条（≥ $minAssetCount），高德锚点齐全",
+                    )
+                } else {
+                    problems += buildString {
+                        append(apk.name).append(" —— ")
+                        if (missingFiles.isNotEmpty()) {
+                            append("缺少必需条目 ").append(missingFiles.joinToString(", "))
+                        }
+                        if (missingDirs.isNotEmpty()) {
+                            if (missingFiles.isNotEmpty()) append("；")
+                            append("缺少必需目录下的条目 ").append(missingDirs.joinToString(", "))
+                        }
+                        if (tooFew) {
+                            if (missingFiles.isNotEmpty() || missingDirs.isNotEmpty()) append("；")
+                            append("assets 仅 ").append(assets.size).append(" 条（应 ≥ ").append(minAssetCount).append(" 条）")
+                        }
+                        append(" → 装到手机上所有页面的地图会白屏，禁止出包")
+                    }
+                }
+            }
+        }
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                "release APK 缺少高德 SDK 的 assets（地图白屏包）：\n" +
+                    problems.joinToString("\n") +
+                    "\n排查：DEV-DESIGN §7.7.1。解法：clean 后**单进程**重建（不要并发跑 gradle），" +
+                    "并确认 com.amap.api:3dmap-location-search 的 jar 依赖已解析。" +
+                    "\n（若确认是高德 SDK 升级导致 assets 条目数变化，请人工复核后更新 minAssetCount。）",
+            )
+        }
+    }
+}
+
+// AGP 的 assemble<Variant> 任务在 afterEvaluate 阶段才注册 → 必须惰性挂载，
+// 直接 tasks.named("assembleRelease") 会在脚本求值期报「task not found」。
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    finalizedBy(verifyReleaseAssets)
 }
 
 dependencies {
