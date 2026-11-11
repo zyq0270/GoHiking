@@ -44,10 +44,16 @@ data class TtsStyle(
  * 命名面向**登山播报**场景，而不是通用 TTS 参数：
  * - NORMAL 正常播报：**不施加任何音调/语速调整**，沿用引擎（= 系统）默认，
  *   与提醒链路实际播报效果完全一致 → 作为对比基准；
- * - CALM  沉稳播报：略降音调 + 略慢，适合长距离报点（不惊扰、不抢注意力）；
- * - BRIGHT 轻快播报：略高音调 + 略快，适合短促的方向 / 到达提示（嘈杂环境更易被注意到）。
+ * - CALM  沉稳播报：降音调 + 慢语速，适合长距离报点（不惊扰、不抢注意力）；
+ * - BRIGHT 轻快播报：高音调 + 快语速，适合短促的方向 / 到达提示（嘈杂环境更易被注意到）。
  *
  * 三档只动音调与语速（平台保证可用），不动音色（设备相关，见 [TtsStyle] 注释）。
+ *
+ * ## ⚠ 参数幅度必须**明显可辨**（2026-11-11 真机反馈订正）
+ * 原值 CALM 0.88/0.92、BRIGHT 1.15/1.08 相对基准 1.0 只有 **±8~15%** 的偏差，
+ * 在「一句短文案」上人耳基本分辨不出 → 用户真机反馈「**选择哪个风格，播放出的风格都一样**」。
+ * 现改为 **±20~25%**（音调与语速同时拉开），差异一眼可辨；
+ * `TtsStyleTest` 加了一条断言把这个下限**锁住**，防止将来又被调回「听不出来」的值。
  */
 enum class TtsStylePreset(
     /** 稳定标识（用于持久化 / 传输；枚举值不翻译，标签走 resources）。 */
@@ -59,8 +65,8 @@ enum class TtsStylePreset(
     val style: TtsStyle?,
 ) {
     NORMAL("normal", null),
-    CALM("calm", TtsStyle(pitch = 0.88f, speechRate = 0.92f)),
-    BRIGHT("bright", TtsStyle(pitch = 1.15f, speechRate = 1.08f)),
+    CALM("calm", TtsStyle(pitch = 0.78f, speechRate = 0.80f)),
+    BRIGHT("bright", TtsStyle(pitch = 1.25f, speechRate = 1.22f)),
     ;
 
     companion object {

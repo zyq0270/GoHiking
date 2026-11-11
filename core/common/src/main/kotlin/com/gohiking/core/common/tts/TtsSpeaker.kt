@@ -26,6 +26,17 @@ import timber.log.Timber
 enum class TtsEngineState { INITIALIZING, READY, UNAVAILABLE }
 
 /**
+ * 播放生命周期状态（与 [TtsEngineState] 正交：引擎可以是 READY，但此刻没在播）。
+ *
+ * - IDLE：没有正在进行的播报；
+ * - PLAYING：已入队、正在播。
+ *
+ * 存在的理由：[TtsSpeakOutcome.SPOKEN] 只表示「已交给引擎」，**不表示播完了** ——
+ * 拿它当「正在播放」的依据，提示就会永远挂着（2026-11-11 真机反馈）。
+ */
+enum class TtsPlaybackState { IDLE, PLAYING }
+
+/**
  * 单次播报的结果。
  *
  * **提醒链路忽略该返回值** → 行为与旧版一致：引擎不可用时静默降级，只打点不报错（F-ALERT-43）。
@@ -54,9 +65,16 @@ enum class TtsSpeakOutcome {
  *
  * 音色集合**因设备而异**：取决于设备装了哪些 TTS 引擎、引擎里下了哪些语言包。
  * 因此只在运行时枚举，不做持久化语义（详见 [TtsStyle] 注释）。
+ *
+ * ## ⚠ [name] **不保证唯一** —— 必须用 [id] 做标识
+ * 2026-11-11 真机：某引擎（按「语言包」划分音色的那类）返回的四个音色里，
+ * **三个的 `name` 都是 `zh`**，只有 locale 不同（zh-Hans / zh / zh-Hant）。
+ * 引擎把「名称」和「语言」当两个维度，而**名称维度会重复**。
+ * 早期实现拿 `name` 当唯一键 → 面板上三个音色**同时被选中**（用户实机发现）。
+ * 故一律用 [id]（name + locale 复合）做标识。
  */
 data class TtsVoiceInfo(
-    /** 音色标识（引擎内部名，用于回传 setVoice） */
+    /** 引擎给的音色名（**可能重复**，不可单独当标识） */
     val name: String,
     /** 音色所属语言（如 zh-CN） */
     val locale: String,
@@ -64,7 +82,10 @@ data class TtsVoiceInfo(
     val quality: Int,
     /** 是否需要联网合成（离线不可用 → 登山场景要提示） */
     val requiresNetwork: Boolean,
-)
+) {
+    /** **唯一标识** = 音色名 + 语言（两者合起来才唯一，见 KDoc 的真机案例） */
+    val id: String get() = "$name|$locale"
+}
 
 /**
  * 语音引擎信息（平台无关视图）。
@@ -147,6 +168,20 @@ class TtsSpeaker(
      */
     private val _engineState = MutableStateFlow(TtsEngineState.INITIALIZING)
 
+    /**
+     * 当前是否正在播放。
+     *
+     * [TtsSpeakOutcome.SPOKEN] 只说明「**已交给引擎**」，不代表「播完了」——
+     * 试听面板若拿它当「正在播放」的依据，播完后那句提示会永远挂着
+     * （2026-11-11 真机反馈：「语音播放完成后，界面下方的『正在播放…』没有清除掉」）。
+     * 故单独用一个状态表示**播放生命周期**：
+     * `speak()` 成功入队 → PLAYING；引擎回调 `onDone` / `onError` / `onStop` → IDLE。
+     *
+     * ⚠ 回调里**必须按 utteranceId 判定**：播报用 `QUEUE_FLUSH`，新播报会把上一条顶掉，
+     * 而引擎把被顶掉那条的 `onStop` 回调发给**当前**的监听器 —— 不判 id 会把新播报误置为 IDLE。
+     */
+    private val _playbackState = MutableStateFlow(TtsPlaybackState.IDLE)
+
     /** 引擎就绪（`onInit` 同步回调时必须已初始化） */
     private var ready = false
 
@@ -163,6 +198,9 @@ class TtsSpeaker(
 
     /** 引擎状态（[TtsEngineState]，供 UI 显示「初始化中 / 不可用」） */
     val engineState: StateFlow<TtsEngineState> = _engineState.asStateFlow()
+
+    /** 播放状态（IDLE = 没在播；PLAYING = 正在播）——UI 据此收起「正在播放…」提示 */
+    val playbackState: StateFlow<TtsPlaybackState> = _playbackState.asStateFlow()
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -207,14 +245,14 @@ class TtsSpeaker(
      *
      * @param style 音调/语速；**null = 不施加任何调整**，沿用引擎（= 系统）默认语速与音调，
      *   与改动前行为完全一致（提醒链路即用此形态）。非 null 时施加并在后续「无风格」播报前复位。
-     * @param voiceName 音色标识（来自 [availableVoices]）；null = 引擎默认音色。
+     * @param voiceId 音色唯一标识（[TtsVoiceInfo.id]）；null = 引擎默认音色。
      * @return 播报结果。**提醒链路忽略它**（引擎不可用时静默降级，F-ALERT-43）；
      *   试听链路用它给出可见反馈。
      */
     fun speak(
         text: String,
         style: TtsStyle? = null,
-        voiceName: String? = null,
+        voiceId: String? = null,
     ): TtsSpeakOutcome {
         val engine = tts ?: return TtsSpeakOutcome.ENGINE_NOT_READY
         if (!ready) return TtsSpeakOutcome.ENGINE_NOT_READY // F-ALERT-43 静默降级
@@ -229,8 +267,13 @@ class TtsSpeaker(
             return TtsSpeakOutcome.LANGUAGE_UNAVAILABLE
         }
         // 顺序固定：setLanguage 会重置音色 → 必须先设语言，再设音色，最后设音调/语速
-        if (voiceName != null) {
-            val voice = engine.voices?.firstOrNull { it.name == voiceName }
+        if (voiceId != null) {
+            // 按**复合 id**（音色名 + 语言）匹配，不按 name 单字段 ——
+            // 部分引擎的多个音色同名（2026-11-11 真机：三个音色 name 都是 "zh"），
+            // 按 name 匹配会命中第一个，界面上还会出现多个同时选中。
+            val voice = engine.voices?.firstOrNull {
+                voiceId(it.name, it.locale?.toLanguageTag().orEmpty()) == voiceId
+            }
             if (voice == null || engine.setVoice(voice) == TextToSpeech.ERROR) {
                 audioManager?.abandonAudioFocusRequest(focusRequest)
                 return TtsSpeakOutcome.VOICE_UNAVAILABLE
@@ -245,27 +288,35 @@ class TtsSpeaker(
         applyStyle(engine, style)
         val id = "gohiking-alert-${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            // 终态回调 → 播报结束。**必须判 utteranceId**：QUEUE_FLUSH 顶掉上一条时，
+            // 引擎把被顶掉那条的 onStop 发给**当前**监听器，不判 id 会把新播报误置为 IDLE。
             override fun onStart(utteranceId: String?) = Unit
+
             override fun onDone(utteranceId: String?) {
+                if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
 
             // N-31：QUEUE_FLUSH 会顶掉上一条未播完的语音，那条语音的终态回调是 onStop。
             // 不覆写它 → 被顶掉的那次永远不归还焦点。
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
         })
         // N-31：speak 返回 ERROR 时同样不会有终态回调，必须就地归还焦点
         if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
             audioManager?.abandonAudioFocusRequest(focusRequest)
+            _playbackState.value = TtsPlaybackState.IDLE
             return TtsSpeakOutcome.FAILED
         }
+        _playbackState.value = TtsPlaybackState.PLAYING
         return TtsSpeakOutcome.SPOKEN
     }
 
@@ -323,6 +374,7 @@ class TtsSpeaker(
         tts?.shutdown()
         tts = null
         ready = false
+        _playbackState.value = TtsPlaybackState.IDLE
         _engineState.value = TtsEngineState.UNAVAILABLE
     }
 
@@ -330,6 +382,15 @@ class TtsSpeaker(
     val boundEngineName: String? get() = engineName
 
     companion object {
+        /**
+         * 音色的**唯一标识** = 音色名 + 语言。
+         *
+         * 为什么不能只用音色名：部分引擎（按「语言包」划分音色的那类）会返回
+         * **多个同名音色** —— 2026-11-11 真机上是三个 `name` 都是 `zh`、
+         * locale 分别为 zh-Hans / zh / zh-Hant。只拿名字当键 → 面板上三个同时选中。
+         */
+        fun voiceId(name: String, locale: String): String = "$name|$locale"
+
         /**
          * 枚举本机已安装的 TTS 引擎。
          *

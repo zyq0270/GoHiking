@@ -91,4 +91,43 @@ class TtsStyleTest {
         val ids = TtsStylePreset.entries.map { it.id }
         assertEquals("id 不得重复", ids.size, ids.toSet().size)
     }
+
+    /**
+     * 2026-11-11 真机反馈：「**选择哪个风格，播放出的风格都一样**」。
+     *
+     * 原值 CALM 0.88/0.92、BRIGHT 1.15/1.08 相对基准 1.0 只有 ±8~15% 的偏差，
+     * 在「一句短文案」上人耳基本分辨不出 → 试听对比这个功能等于没有。
+     * 故规定：音调与语速相对基准的偏差**至少 0.15**，且两档之间的差距也至少 0.15。
+     */
+    @Test
+    fun `preset - 风格差异必须明显可辨（幅度下限，防止调回听不出来的值）`() {
+        val minDelta = 0.15f
+        val calm = requireNotNull(TtsStylePreset.CALM.style)
+        val bright = requireNotNull(TtsStylePreset.BRIGHT.style)
+        assertTrue(
+            "沉稳音调相对 1.0 的偏差应 ≥ $minDelta（实际 ${1.0f - calm.pitch}）",
+            1.0f - calm.pitch >= minDelta,
+        )
+        assertTrue(
+            "沉稳语速相对 1.0 的偏差应 ≥ $minDelta（实际 ${1.0f - calm.speechRate}）",
+            1.0f - calm.speechRate >= minDelta,
+        )
+        assertTrue(
+            "轻快音调相对 1.0 的偏差应 ≥ $minDelta（实际 ${bright.pitch - 1.0f}）",
+            bright.pitch - 1.0f >= minDelta,
+        )
+        assertTrue(
+            "轻快语速相对 1.0 的偏差应 ≥ $minDelta（实际 ${bright.speechRate - 1.0f}）",
+            bright.speechRate - 1.0f >= minDelta,
+        )
+        // 两档之间本身也要拉得开
+        assertTrue(
+            "沉稳与轻快的音调差距应 ≥ $minDelta（实际 ${bright.pitch - calm.pitch}）",
+            bright.pitch - calm.pitch >= minDelta,
+        )
+        assertTrue(
+            "沉稳与轻快的语速差距应 ≥ $minDelta（实际 ${bright.speechRate - calm.speechRate}）",
+            bright.speechRate - calm.speechRate >= minDelta,
+        )
+    }
 }
