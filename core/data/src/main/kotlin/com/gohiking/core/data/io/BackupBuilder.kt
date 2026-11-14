@@ -1,8 +1,11 @@
 package com.gohiking.core.data.io
 
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -25,7 +28,24 @@ private val DATA_DIR_PREFIXES = listOf("trips/", "planned_routes/")
 
 object BackupBuilder {
 
+    /** F-IO-10：单个媒体文件写入 ZIP 的上限（超过则截断，绝不整块进内存 / 不撑爆备份包） */
+    const val MAX_MEDIA_FILE_BYTES: Long = 64L * 1024 * 1024
+
+    private const val MEDIA_DIR = "media"
+
     data class Result(val bytes: ByteArray, val manifest: BackupManifest)
+
+    /**
+     * F-IO-10：一个待写入的媒体原文件。
+     * [entryName] 必须来自 [mediaEntryName]（已做路径穿越校验）；[open] 惰性打开 URI 流，
+     * 返回 null 表示原文件已不可用（导出侧跳过该条目，JSON 里的 media[].uri 引用照常保留）。
+     * [sizeBytes] 可预知时用于写前拒绝超限文件（避免无谓打开流）。
+     */
+    data class MediaEntry(
+        val entryName: String,
+        val sizeBytes: Long? = null,
+        val open: () -> InputStream?,
+    )
 
     fun build(
         trips: List<TripEnvelope>,
@@ -38,52 +58,207 @@ object BackupBuilder {
         readme: String = DEFAULT_README,
     ): Result {
         val out = ByteArrayOutputStream()
+        // 默认路径：不带任何媒体条目，与历史行为一致
+        // （media 空 → counts.mediaFiles=0 / options.containsMedia=false / checksums 无 media 项）。
+        val manifest = ZipOutputStream(out).use { zip ->
+            writeWithMedia(
+                zip = zip,
+                trips = trips,
+                routes = routes,
+                settingsJson = settingsJson,
+                includeChecksums = includeChecksums,
+                crs = crs,
+                generator = generator,
+                exportedAtMs = exportedAtMs,
+                readme = readme,
+                media = emptyList(),
+            )
+        }
+        return Result(out.toByteArray(), manifest)
+    }
+
+    /**
+     * F-IO-10：把备份包（可选含媒体原文件）流式写入已创建的 [zip]（调用方管 zip 关闭）。
+     * 媒体条目用 stream copy 边读边写、边算 SHA-256，绝不整块进内存；单文件大小受
+     * [mediaBytesLimit] 约束。trips/routes/settings/README/manifest 的写入顺序与 [build] 完全一致。
+     * manifest.checksums 的 key 即「条目清单」，媒体条目名也登记于此。
+     */
+    internal fun writeWithMedia(
+        zip: ZipOutputStream,
+        trips: List<TripEnvelope>,
+        routes: List<PlannedRouteEnvelope>,
+        settingsJson: String?,
+        includeChecksums: Boolean,
+        crs: String,
+        generator: GeneratorInfo?,
+        exportedAtMs: Long,
+        readme: String,
+        media: List<MediaEntry>,
+        mediaBytesLimit: Long = MAX_MEDIA_FILE_BYTES,
+    ): BackupManifest {
         val checksums = mutableMapOf<String, String>()
         val digest = if (includeChecksums) MessageDigest.getInstance("SHA-256") else null
 
-        fun putEntry(zip: ZipOutputStream, name: String, data: ByteArray) {
+        fun putEntry(name: String, data: ByteArray) {
             digest?.let { checksums[name] = it.digest(data).joinToString("") { b -> "%02x".format(b) } }
             zip.putNextEntry(ZipEntry(name))
             zip.write(data)
             zip.closeEntry()
         }
 
-        // L-10：原实现构造了**两个** manifest——包内那个在写 manifest.json 之前序列化
-        // （checksums 不含 manifest.json），返回值那个在之后构造（此时同一个可变 map 已被
-        // putEntry 追加了 manifest.json 自身一项）。于是 Result.manifest 永远比包内 manifest
-        // 多一条校验和，用它做「重放比对」必然对不上。改为只构造一次并取 checksums 快照，
-        // 返回值与包内字节严格一致。
-        lateinit var manifest: BackupManifest
-
-        ZipOutputStream(out).use { zip ->
-            // 条目顺序：manifest 最后写（checksums 已收齐）
-            settingsJson?.let { putEntry(zip, "settings.json", it.toByteArray(Charsets.UTF_8)) }
-            trips.forEach { t -> putEntry(zip, "trips/${t.trip.id}.json", IoCodecs.json.encodeToString(TripEnvelope.serializer(), t).toByteArray(Charsets.UTF_8)) }
-            routes.forEach { r -> putEntry(zip, "planned_routes/${r.plannedRoute.id ?: "route"}.json", IoCodecs.json.encodeToString(PlannedRouteEnvelope.serializer(), r).toByteArray(Charsets.UTF_8)) }
-            putEntry(zip, "README.txt", readme.toByteArray(Charsets.UTF_8))
-
-            manifest = BackupManifest(
-                exportedAt = IoCodecs.toIso(exportedAtMs),
-                generator = generator,
-                crs = crs,
-                counts = BackupCounts(
-                    trips = trips.size,
-                    plannedRoutes = routes.size,
-                    mediaFiles = 0,
-                ),
-                options = BackupOptions(
-                    containsMedia = false,
-                    settingsIncluded = settingsJson != null,
-                    checksumsIncluded = includeChecksums,
-                ),
-                checksumAlgorithm = if (includeChecksums) "SHA-256" else null,
-                // toMap()：快照。否则后续 putEntry("manifest.json") 会往同一个可变 map
-                // 里再加一项，导致内存里的 manifest 与刚写进包的字节不一致（见上方注释）。
-                checksums = checksums.toMap(),
-            )
-            putEntry(zip, MANIFEST_ENTRY, IoCodecs.json.encodeToString(BackupManifest.serializer(), manifest).toByteArray(Charsets.UTF_8))
+        // 单个媒体条目：流式 stream copy + 单文件上限 + 流式校验和；返回是否实际写入。
+        // 读失败 / 超限跳过的条目不登记 checksum，保证 manifest 与实际包内容严格一致。
+        fun putMedia(entry: MediaEntry): Boolean {
+            if (entry.sizeBytes != null && entry.sizeBytes > mediaBytesLimit) return false
+            val input = try {
+                entry.open()
+            } catch (t: Throwable) {
+                null
+            } ?: return false
+            input.use { inp ->
+                zip.putNextEntry(ZipEntry(entry.entryName))
+                val md = if (digest != null) MessageDigest.getInstance("SHA-256") else null
+                val buf = ByteArray(64 * 1024)
+                var written = 0L
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    val remaining = mediaBytesLimit - written
+                    if (remaining <= 0) break
+                    val take = minOf(n.toLong(), remaining).toInt()
+                    zip.write(buf, 0, take)
+                    md?.update(buf, 0, take)
+                    written += take
+                    if (take < n) break // 触顶截断，绝不超上限
+                }
+                zip.closeEntry()
+                md?.let {
+                    checksums[entry.entryName] = it.digest().joinToString("") { b -> "%02x".format(b) }
+                }
+            }
+            return true
         }
-        return Result(out.toByteArray(), manifest)
+
+        // 条目顺序：manifest 最后写（checksums 已收齐）
+        settingsJson?.let { putEntry("settings.json", it.toByteArray(Charsets.UTF_8)) }
+        trips.forEach { t ->
+            putEntry(
+                "trips/${t.trip.id}.json",
+                IoCodecs.json.encodeToString(TripEnvelope.serializer(), t).toByteArray(Charsets.UTF_8),
+            )
+        }
+        routes.forEach { r ->
+            putEntry(
+                "planned_routes/${r.plannedRoute.id ?: "route"}.json",
+                IoCodecs.json.encodeToString(PlannedRouteEnvelope.serializer(), r).toByteArray(Charsets.UTF_8),
+            )
+        }
+        putEntry("README.txt", readme.toByteArray(Charsets.UTF_8))
+
+        // F-IO-10：媒体条目写在 manifest 之前，校验和随之登记进 manifest.checksums（key 即条目清单）
+        val mediaWritten = media.count { putMedia(it) }
+
+        // L-10：checksums.toMap() 是快照，否则随后 putEntry("manifest.json") 会往同一个可变
+        // map 再加一项，导致内存里的 manifest 与刚写进包的字节不一致。
+        val manifest = BackupManifest(
+            exportedAt = IoCodecs.toIso(exportedAtMs),
+            generator = generator,
+            crs = crs,
+            counts = BackupCounts(
+                trips = trips.size,
+                plannedRoutes = routes.size,
+                mediaFiles = mediaWritten,
+            ),
+            options = BackupOptions(
+                containsMedia = mediaWritten > 0,
+                settingsIncluded = settingsJson != null,
+                checksumsIncluded = includeChecksums,
+            ),
+            checksumAlgorithm = if (includeChecksums) "SHA-256" else null,
+            checksums = checksums.toMap(),
+        )
+        putEntry(
+            MANIFEST_ENTRY,
+            IoCodecs.json.encodeToString(BackupManifest.serializer(), manifest).toByteArray(Charsets.UTF_8),
+        )
+        return manifest
+    }
+
+    /**
+     * F-IO-10：媒体 ZIP 条目名 `media/<id>.<ext>`。
+     * id 含路径穿越特征（/ \ .. : 控制符、空）一律拒绝返回 null（写侧防线，与读侧
+     * [BackupReader.validatePath] 同源）；ext 只保留字母数字，缺失/非法降级为 bin。
+     */
+    fun mediaEntryName(id: String, ext: String): String? {
+        if (id.isBlank()) return null
+        if (id.any { c -> c == '/' || c == '\\' || c == ':' || c < ' ' } || id.contains("..")) return null
+        val normalized = ext.lowercase(Locale.ROOT)
+        val safeExt = if (normalized.isNotEmpty() && normalized.length <= 8 &&
+            normalized.all { it.isLetterOrDigit() }
+        ) normalized else "bin"
+        val candidate = "$MEDIA_DIR/$id.$safeExt"
+        return if (BackupReader.validatePath(candidate) != null) null else candidate
+    }
+
+    /** 从媒体引用的文件名 / URI / 类型推断扩展名（交给 [mediaEntryName] 再清洗） */
+    fun mediaExtension(fileName: String?, uri: String?, mediaType: String?): String {
+        val fromName = fileName?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() && it.length <= 8 }
+        val fromUri = uri?.substringBefore('?')?.substringBefore('#')?.substringAfterLast('.', "")
+            ?.takeIf { it.isNotBlank() && it.length <= 8 }
+        return fromName ?: fromUri ?: if (mediaType == "VIDEO") "mp4" else "jpg"
+    }
+
+    /**
+     * F-IO-10 导入侧：把备份包 `media/` 条目流式解到 [destDir]（App 私有目录），
+     * 返回 mediaId → 可重建引用的 file URI。ZipInputStream 边读边写、不整块进内存；
+     * 复用 [BackupReader.validatePath] 拒绝路径穿越，单文件受 [maxBytesPerFile] 约束（超限丢弃）。
+     * 找不到 / 解压失败的条目直接跳过（调用方据此保留原 URI，绝不崩溃）。
+     */
+    fun extractMedia(
+        zipInput: InputStream,
+        destDir: File,
+        maxBytesPerFile: Long = MAX_MEDIA_FILE_BYTES,
+    ): Map<String, String> {
+        if (!destDir.isDirectory && !destDir.mkdirs()) return emptyMap()
+        val restored = mutableMapOf<String, String>()
+        val buf = ByteArray(64 * 1024)
+        val zip = ZipInputStream(zipInput.buffered())
+        try {
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name
+                if (!entry.isDirectory && name.startsWith("$MEDIA_DIR/") &&
+                    BackupReader.validatePath(name) == null
+                ) {
+                    val simple = name.removePrefix("$MEDIA_DIR/")
+                    val mediaId = simple.substringBeforeLast('.', simple)
+                    val target = File(destDir, simple)
+                    val inRoot = target.canonicalPath.startsWith(destDir.canonicalPath + File.separator)
+                    if (mediaId.isNotBlank() && !simple.contains('/') && !simple.contains('\\') && inRoot) {
+                        var written = 0L
+                        var overflow = false
+                        FileOutputStream(target).use { out ->
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                if (written + n > maxBytesPerFile) {
+                                    overflow = true
+                                    break
+                                }
+                                out.write(buf, 0, n)
+                                written += n
+                            }
+                        }
+                        if (overflow) target.delete()
+                        else restored[mediaId] = target.toURI().toString()
+                    }
+                }
+                zip.closeEntry()
+            }
+        } finally {
+            zip.close()
+        }
+        return restored
     }
 
     /** 包内 README 默认文案（中文兜底；UI 层可传 i18n 版本，PRD 7.4 README 要求） */
@@ -182,7 +357,9 @@ object BackupReader {
                 // 同时它只看 raw.entries（仅 trips/ 与 planned_routes/ 下的 JSON），
                 // settings.json / README.txt 的校验和从未被核验过。这里补上 extraBytes，
                 // 并把「声明了却验不到」显式暴露为 CHECKSUM_UNVERIFIED 提示。
-                val actual = (raw.entries[name] ?: raw.extraBytes[name])?.let { sha256(it) }
+                // F-IO-10：媒体条目在 collectEntries 里流式算出的 digest（不落内存）也在 mediaDigests。
+                val actual = raw.mediaDigests[name]
+                    ?: (raw.entries[name] ?: raw.extraBytes[name])?.let { sha256(it) }
                 if (actual == null) {
                     Timber.w("备份条目 %s 声明了校验和但包内不存在，无法核验", name)
                     unverified.add(name)
@@ -260,6 +437,11 @@ object BackupReader {
          * L-09：没有它，这些条目的校验和从未被核验过（原实现 `?: continue` 直接跳过）。
          */
         val extraBytes: Map<String, ByteArray> = emptyMap(),
+        /**
+         * F-IO-10：media/ 条目流式算出的 SHA-256（仅 32 字节 digest，不落内存）。
+         * 让 manifest 为媒体条目登记的校验和在导入侧也真能核验。
+         */
+        val mediaDigests: Map<String, String> = emptyMap(),
     )
 
     private fun collectEntries(input: InputStream): RawEntries {
@@ -269,6 +451,7 @@ object BackupReader {
         val invalid = mutableListOf<ParsedFile.Invalid>()
         val warnings = mutableListOf<ImportWarning>()
         val mediaNames = mutableListOf<String>()
+        val mediaDigests = mutableMapOf<String, String>()
         var settingsJson: String? = null
         var totalBytes = 0L
         var entryCount = 0
@@ -309,6 +492,9 @@ object BackupReader {
                 if (name.startsWith("media/")) {
                     mediaNames.add(name.removePrefix("media/"))
                     val sink = ByteArray(64 * 1024)
+                    // F-IO-10：顺带流式算 SHA-256（仅留 digest），使含媒体备份的 manifest
+                    // 校验和在导入侧也可核验，仍不把媒体字节读进内存。
+                    val md = MessageDigest.getInstance("SHA-256")
                     var hitLimit = false
                     while (true) {
                         val n = zip.read(sink)
@@ -318,11 +504,13 @@ object BackupReader {
                             hitLimit = true
                             break
                         }
+                        md.update(sink, 0, n)
                     }
                     if (hitLimit) {
                         warnings.add(ImportWarning(code = ImportWarningCode.SIZE_LIMIT))
                         break
                     }
+                    mediaDigests[name] = md.digest().joinToString("") { b -> "%02x".format(b) }
                     zip.closeEntry()
                     continue
                 }
@@ -360,7 +548,7 @@ object BackupReader {
                         settingsJson = bytes.toString(Charsets.UTF_8)
                         extraBytes[name] = bytes
                     }
-                    // media/ 已在上面处理（只登记文件名，不读入内存，N-20）
+                    // media/ 已在上面处理（只登记文件名与 digest，不读入内存，N-20）
                     name.endsWith(".json") -> entries[name] = bytes
                     // L-09：体积可控的非数据条目留着字节，供校验和核验（README.txt 等）
                     name.endsWith(".txt") -> extraBytes[name] = bytes
@@ -371,7 +559,7 @@ object BackupReader {
         } finally {
             zip.close()
         }
-        return RawEntries(manifest, entries, settingsJson, mediaNames, invalid, warnings, extraBytes)
+        return RawEntries(manifest, entries, settingsJson, mediaNames, invalid, warnings, extraBytes, mediaDigests)
     }
 
     private fun sha256(bytes: ByteArray): String =

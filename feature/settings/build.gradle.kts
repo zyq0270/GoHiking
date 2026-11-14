@@ -46,4 +46,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit4) // 诊断体积格式化 / 开关映射纯函数 JVM 单测
 }

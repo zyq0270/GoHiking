@@ -23,6 +23,7 @@ import com.gohiking.core.data.blind.BlindSpokenMarks
 import com.gohiking.core.data.blind.BlindVoice
 import com.gohiking.core.data.blind.BlindVoiceEngine
 import com.gohiking.core.data.blind.BlindVoiceSettings
+import com.gohiking.core.data.blind.resolveSpokenMarks
 import com.gohiking.core.data.stats.CalorieCalculator
 import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.SettingsRepository
@@ -34,6 +35,7 @@ import com.gohiking.core.location.altitude.RealAltitudeFuserFactory
 import com.gohiking.core.location.altitude.ThresholdAccumulator
 import com.gohiking.core.location.compass.CompassProvider
 import com.gohiking.core.location.compass.CompassProviderFactory
+import com.gohiking.core.location.device.DeviceStatus
 import com.gohiking.core.location.geo.GeoMath
 import com.gohiking.core.location.geo.RouteFollower
 import com.gohiking.core.location.geo.RouteReading
@@ -146,14 +148,13 @@ class RecordingSession @Inject constructor(
     private var alertEngine = AlertEngine(alertSettingsProvider.settings.value)
 
     init {
-        // F-ALERT-03：设置即时生效（含记录过程中变更）
+        // F-ALERT-03：设置即时生效（含记录过程中变更）。
+        // 提醒指示位按「设置 masterEnabled AND 会话级开关」合并发布，避免设置流把
+        // 记录页 setAlertsEnabled 的临时静默无条件覆盖回 masterEnabled（两处状态打架）。
         scope.launch {
             alertSettingsProvider.settings.collect { s ->
                 alertEngine.onSettingsChanged(s)
-                val active = _state.value as? SessionState.Active
-                if (active != null && active.alertsEnabled != s.masterEnabled) {
-                    _state.value = active.copy(alertsEnabled = s.masterEnabled)
-                }
+                publishAlertsEnabled()
             }
         }
     }
@@ -191,6 +192,37 @@ class RecordingSession @Inject constructor(
     private val blindVoiceEnabled: StateFlow<Boolean> = settingsRepository.settings
         .map { it.blindVoiceEnabled }
         .stateIn(scope, SharingStarted.Eagerly, true)
+
+    /** 省电定位模式（PRD 6.3.7）：开启时采样间隔 3000ms */
+    private val powerSaveEnabled: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.recordLocationMode == "power_saving" }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /**
+     * 会话级提醒总开关（F-ALERT-04）：记录页 [setAlertsEnabled] 写入，
+     * start() / 崩溃恢复时重置为 true（跟随设置 masterEnabled，逐场不继承临时静默）。
+     * @Volatile：onSample 在采集协程读、UI 线程写。
+     */
+    @Volatile
+    private var sessionAlertsSwitch: Boolean = true
+
+    /**
+     * 低电量信号（PRD 6.3.7）：会话内 startLocationCollection 自读 + UI 经 [setPowerSaving]
+     * 传入，共用同一字段，由 RecordingRules.sampleIntervalMs 与「设置省电」OR 合并，
+     * 避免「自读」与「外部入口」两处状态各算一套。运行时状态，不落 Room、不进快照。
+     */
+    @Volatile
+    private var lowBattery: Boolean = false
+
+    /**
+     * 崩溃恢复竞态仲裁（F-REC-09）：Service 自恢复成功置 true。
+     * Activity 的「继续 / 丢弃」对话框据此判断服务是否已在采集，避免误删正在记录的行程。
+     */
+    private val _recoveredByService = MutableStateFlow(false)
+    val recoveredByService: StateFlow<Boolean> = _recoveredByService.asStateFlow()
+
+    /** 等价的同步查询，供接线层非 Flow 场景使用 */
+    fun wasRecoveredFromService(): Boolean = _recoveredByService.value
 
     private var sampler = TrackSampler()
     private var statAccumulator = ThresholdAccumulator(10.0) // 无气压计阈值 10m；有气压计 3m（§4.3.1）
@@ -299,6 +331,8 @@ class RecordingSession @Inject constructor(
         sampler = TrackSampler()
         statAccumulator = ThresholdAccumulator(if (hasBarometer) 3.0 else 10.0)
         altitudeFuser = altitudeFuserFactory.create(hasBarometer)
+        sessionAlertsSwitch = true // 逐场跟随设置 masterEnabled，不跨场继承记录页临时静默
+        lowBattery = false // 逐场重建；startLocationCollection 自读 / UI 会刷新
         currentSteps = -1
         stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
@@ -314,6 +348,7 @@ class RecordingSession @Inject constructor(
         // L-05：且必须在启动采集**之前**置位。反过来的话，第一个定位点会在状态还是
         // Idle/Finished 时被处理：onSample 回写的 distanceM 会被随后的 Active(0.0) 覆盖，
         // 该点触发的提醒标记也会丢。
+        _recoveredByService.value = false // 用户主动开新会话 → 清除恢复态
         _state.value = SessionState.Active(
             tripId = requireNotNull(tripId),
             name = name,
@@ -329,7 +364,7 @@ class RecordingSession @Inject constructor(
             accumulatedPausedMs = 0,
             pausedAtMs = null,
             pointCount = 0,
-            alertsEnabled = alertSettingsProvider.settings.value.masterEnabled,
+            alertsEnabled = effectiveAlertsActive(),
             markers = emptyList(),
             walkType = if (blindContext != null) "BLIND" else "NORMAL",
             blindContext = blindContext,
@@ -404,6 +439,54 @@ class RecordingSession @Inject constructor(
         this.planName = planName
         _state.value = s.copy(plannedRouteId = routeId)
         Timber.i("关联计划 routeId=%s", routeId)
+    }
+
+    /**
+     * 记录过程中切换提醒总开关（F-ALERT-04）：关闭时 AlertEngine 不打点、TTS 不播报。
+     * **不影响**轨迹采集 / 距离 / 海拔 / 卡路里统计口径（门禁只包住 onSample 的提醒链）。
+     * 会话级开关：逐场重置、不写设置、不进崩溃快照。
+     */
+    fun setAlertsEnabled(enabled: Boolean) {
+        sessionAlertsSwitch = enabled
+        publishAlertsEnabled()
+        Timber.i("记录提醒总开关 enabled=%s effective=%s", enabled, effectiveAlertsActive())
+    }
+
+    /**
+     * 记录过程中传入低电量信号（PRD 6.3.7）：UI 用 DeviceStatus.isLowBattery 结果调用，
+     * 动态把定位采样间隔切到 3s 档。与「设置省电」OR 合并，任一为真即省电。
+     * 不新增 Room 迁移/字段；会话内 startLocationCollection 也会自读一次作初值，两者共用同一字段。
+     */
+    fun setPowerSaving(enabled: Boolean) {
+        if (lowBattery == enabled) return
+        lowBattery = enabled
+        val intervalMs = currentSampleIntervalMs()
+        // 正在采集 → 立即重配采样间隔（SwitchingLocationProvider.start 支持「未 stop 再 start」）
+        val s = _state.value as? SessionState.Active
+        if (s != null && s.isRecording) {
+            locationProvider.start(intervalMs = intervalMs)
+        }
+        Timber.i("省电/低电量信号 enabled=%s intervalMs=%d", enabled, intervalMs)
+    }
+
+    /** 当前采样间隔：设置省电 OR 低电量（纯判定下沉到 RecordingRules） */
+    private fun currentSampleIntervalMs(): Long =
+        RecordingRules.sampleIntervalMs(lowBattery, powerSaveEnabled.value)
+
+    /** 提醒是否激活：设置 masterEnabled AND 会话级开关 */
+    private fun effectiveAlertsActive(): Boolean =
+        RecordingRules.alertsActive(
+            alertSettingsProvider.settings.value.masterEnabled,
+            sessionAlertsSwitch,
+        )
+
+    /** 把合并后的提醒开关写回 Active 状态（s.copy 发布路径，供 UI 指示） */
+    private fun publishAlertsEnabled() {
+        val s = _state.value as? SessionState.Active ?: return
+        val effective = effectiveAlertsActive()
+        if (s.alertsEnabled != effective) {
+            _state.value = s.copy(alertsEnabled = effective)
+        }
     }
 
     /** —— 停止（F-REC-06/07）：产出 TripDraft；save 落库 / discard 丢弃 —— */
@@ -516,6 +599,7 @@ class RecordingSession @Inject constructor(
         tripId = null
         routeFollower = null
         blindWalkedM = 0.0
+        _recoveredByService.value = false // 会话结束 → 清除恢复态
         _state.value = SessionState.Finished(draft)
         Timber.i("记录停止 distance=%.1fm points=%d markers=%d", distance, pointCount, finalMarkers.size)
         return@withLock draft
@@ -559,9 +643,17 @@ class RecordingSession @Inject constructor(
         if (_state.value !is SessionState.Idle) return false
         val snap = db.recordingStateDao().get() ?: return false
         alertEngine = AlertEngine(alertSettingsProvider.settings.value)
+        // recording_state 无 name / plannedRouteId 列（不新增 Room 迁移）→ 按当前 tripId 从 trip 表读；
+        // 崩溃时 trip 尚未落库属常态，查不到就用安全默认值，绝不因此拒绝恢复。
+        val tripMeta = try {
+            withContext(Dispatchers.IO) { db.tripDao().byId(snap.tripId) }
+        } catch (t: Throwable) {
+            Timber.w(t, "恢复记录名/关联计划失败，按空值继续")
+            null
+        }
         tripId = snap.tripId
-        name = ""
-        plannedRouteId = null
+        name = tripMeta?.name ?: ""
+        plannedRouteId = tripMeta?.plannedRouteId
         planName = null
         startedAtMs = snap.startedAt
         currentSegment = snap.currentSegment + 1 // 恢复即新建 segment（DEV §3.1.1：绝不把恢复点与中断点连线）
@@ -597,6 +689,8 @@ class RecordingSession @Inject constructor(
         sampler = TrackSampler()
         sampler.reset() // 恢复点与中断点不连线 → 位移基准重建
         statAccumulator = ThresholdAccumulator(if (snap.hasBarometer) 3.0 else 10.0)
+        sessionAlertsSwitch = true // 崩溃恢复：提醒开关跟随设置（运行时态，不进快照）
+        lowBattery = false // 崩溃恢复：运行时态，startLocationCollection 自读 / UI 会刷新
         statAccumulator.restore(snap.statAnchorM, snap.ascentAccumM, snap.descentAccumM)
         alertEngine.restore(
             lastDistanceM = snap.lastDistanceMarkM,
@@ -612,13 +706,31 @@ class RecordingSession @Inject constructor(
             runCatching { Json.decodeFromString(BlindContext.serializer(), raw) }.getOrNull()
         }
         blindContext = restoredBlind
-        revealed = false
-        blindSpokenMarks = snap.blindSpokenMarksJson?.let { raw ->
+        val restoredBlindMarks = snap.blindSpokenMarksJson?.let { raw ->
             runCatching { Json.decodeFromString(BlindSpokenMarks.serializer(), raw) }.getOrNull()
         } ?: BlindSpokenMarks()
-        // 盲步沿路线导航（崩溃恢复）：折线随 BlindContext 一起恢复；已走累计不持久化，从 0 重新计
+        blindSpokenMarks = restoredBlindMarks
+        // 揭晓态从持久化快照读回（marks.revealed / spokenArrived），不再硬编码 false
+        revealed = RecordingRules.revealedFromMarks(restoredBlindMarks)
+        // 盲步沿路线导航（崩溃恢复）：折线随 BlindContext 一起恢复。
+        // 沿路线「已走」不归零：快照无该列 → 按 pathPoints + 已存轨迹点重算；重算不出才给 0。
         routeFollower = restoredBlind?.pathPoints?.takeIf { it.size >= 2 }?.let { RouteFollower(it) }
-        blindWalkedM = 0.0
+        val restoredWalkedM = if (restoredBlind != null && routeFollower != null) {
+            val storedPoints = try {
+                withContext(Dispatchers.IO) {
+                    db.trackPointDao().allOf(snap.tripId).map { LatLngValue(it.latitude, it.longitude) }
+                }
+            } catch (t: Throwable) {
+                Timber.w(t, "恢复沿路线已走量：读取轨迹点失败，按 0 继续")
+                emptyList()
+            }
+            // 预喂恢复后的跟随器，使其内部累计与重算值对齐 —— 否则首个新定位点会把已走量清零
+            storedPoints.forEach { routeFollower?.update(it) }
+            RecordingRules.recomputeWalkedAlongRouteM(restoredBlind.pathPoints, storedPoints) ?: 0.0
+        } else {
+            0.0
+        }
+        blindWalkedM = restoredWalkedM
         currentSteps = -1
         stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
@@ -627,8 +739,8 @@ class RecordingSession @Inject constructor(
         // L-05：与 start() 同理，先置位 Active 再启动采集
         _state.value = SessionState.Active(
             tripId = snap.tripId,
-            name = "",
-            plannedRouteId = null,
+            name = name,
+            plannedRouteId = plannedRouteId,
             startedAtMs = snap.startedAt,
             currentSegment = snap.currentSegment + 1, // 新建 segment
             status = "RECORDING",
@@ -642,14 +754,18 @@ class RecordingSession @Inject constructor(
             accumulatedPausedMs = accumulatedPausedMs,
             pausedAtMs = null,
             pointCount = 0,
-            alertsEnabled = alertSettingsProvider.settings.value.masterEnabled,
+            alertsEnabled = effectiveAlertsActive(),
             markers = restoredMarkers, // N-30
             // 盲步崩溃恢复（盲步 F-BLIND-17）：恢复后仍是盲步记录，类型与上下文都要延续
             walkType = if (restoredBlind != null) "BLIND" else "NORMAL",
             blindContext = restoredBlind,
             remainingDistanceM = restoredBlind?.straightDistanceM ?: 0.0,
             routeAvailable = routeFollower != null,
+            revealed = revealed,
+            walkedAlongRouteM = restoredWalkedM,
+            serviceRecovering = true, // 本次会话由 Service 自恢复启动
         )
+        _recoveredByService.value = true // 恢复竞态仲裁：服务已自恢复
         startLocationCollection()
         startCompassIfBlind()
         Timber.w(
@@ -696,20 +812,24 @@ class RecordingSession @Inject constructor(
             ),
             blindSpokenMarks,
         )
-        blindSpokenMarks = result.marks
         if (voiceOn) {
             result.events.forEach { _blindSpeakEvents.tryEmit(it) }
         }
+        // F-BLIND-09 修正：只在「语音开启且真正产生播报」时推进基准。
+        // 关闭语音期间节点不被悄悄消耗，重新打开后仍能补播 200m / 50m 节点。
+        blindSpokenMarks = resolveSpokenMarks(voiceOn, blindSpokenMarks, result)
 
         // 到达：判定一次就锁定（revealed 粘滞），避免定位抖动反复触发。
         // 判定用**直线剩余**（设计文档 §5.3.4：到点即揭晓，不要求走完整条规划路线）。
         if (!revealed && isBlindArrived(straightRemainingM, fix.accuracyM)) {
             revealed = true
+            // 揭晓是客观状态：无论语音开关都写进 marks，供崩溃恢复读回（F-REC-09）。
+            blindSpokenMarks = blindSpokenMarks.copy(revealed = true)
             val arrived = blindVoiceEngine.onArrived(blindContext?.targetLabel, blindSpokenMarks)
-            blindSpokenMarks = arrived.marks
             if (voiceOn) {
                 arrived.events.forEach { _blindSpeakEvents.tryEmit(it) }
             }
+            blindSpokenMarks = resolveSpokenMarks(voiceOn, blindSpokenMarks, arrived)
             val cur = _state.value as? SessionState.Active
             if (cur != null) _state.value = cur.copy(revealed = true)
             Timber.i("盲步到达 revealed=true remaining=%.1fm", straightRemainingM)
@@ -807,17 +927,34 @@ class RecordingSession @Inject constructor(
     }
 
     /** C-02（F-REC-09 前半）：丢弃快照里已分批落库的轨迹点 */
-    suspend fun discardRecoverable() {
+    suspend fun discardRecoverable(force: Boolean = false) {
         val snap = db.recordingStateDao().get() ?: return
+        val active = _state.value as? SessionState.Active
+        val isCollecting = active != null && active.isRecording
+        // 恢复竞态护栏：服务已自恢复且正在采集时，默认拒绝丢弃（需接线层显式 force = true）。
+        if (!RecordingRules.discardGuardAllows(_recoveredByService.value, isCollecting, force)) {
+            Timber.w("服务已自恢复且正在采集，拒绝丢弃（需 force=true）；tripId=%s", snap.tripId)
+            return
+        }
         db.withTransaction {
             db.trackPointDao().deleteOf(snap.tripId)
             db.recordingStateDao().clear()
         }
-        Timber.i("丢弃可恢复快照 tripId=%s", snap.tripId)
+        _recoveredByService.value = false
+        Timber.i("丢弃可恢复快照 tripId=%s force=%s", snap.tripId, force)
     }
 
     private fun startLocationCollection() {
-        locationProvider.start(intervalMs = 1_000) // 高精度 1s（PRD 6.3.7；省电 3s 由设置项控制）
+        // PRD 6.3.7：采样间隔可配置（低电量或省电设置 → 3000ms，否则 1000ms）。
+        // 低电量读一次设备状态（runCatching 兜底），失败按非低电量处理，绝不编造。
+        // 与 UI 经 setPowerSaving 传入的信号共用同一字段：OR 合并在 sampleIntervalMs 内完成，
+        // 避免「会话自读」与「外部入口」两处状态各算一套互相打架。
+        lowBattery = try {
+            DeviceStatus.snapshot(context, lastAcceptedFix?.timestampMs).isLowBattery
+        } catch (t: Throwable) {
+            false
+        }
+        locationProvider.start(intervalMs = currentSampleIntervalMs())
         val id = requireNotNull(tripId)
         collectJob?.cancel()
         collectJob = scope.launch {
@@ -851,10 +988,14 @@ class RecordingSession @Inject constructor(
         // 照旧累加（实测单次 300m 跳变可让距离虚增约 600m，且跳变点还成为后续位移门基准）。
         // 这里让只有 quality==0 的点更新基准；异常点把基准置为无效，使「进入」与「离开」
         // 两段都不累加，也不会把跨越异常区间的直线距离误算成实际路程。
+        // 当前速度：相邻有效点位移 / 时间；算不出 → null（绝不编造）
+        var currentSpeed: Double? = null
         if (sample.quality == 0) {
             val last = lastAcceptedFix
             if (distanceBaseValid && last != null) {
-                distanceM += GeoMath.distanceMeters(last.lat, last.lng, fix.lat, fix.lng)
+                val segDist = GeoMath.distanceMeters(last.lat, last.lng, fix.lat, fix.lng)
+                distanceM += segDist
+                currentSpeed = RecordingRules.currentSpeedMps(segDist, fix.timestampMs - last.timestampMs)
             }
             lastAcceptedFix = fix
             distanceBaseValid = true
@@ -883,8 +1024,10 @@ class RecordingSession @Inject constructor(
             if (maxAltitudeM == null || altitude > maxAltitudeM!!) maxAltitudeM = altitude
             if (minAltitudeM == null || altitude < minAltitudeM!!) minAltitudeM = altitude
         }
-        // 提醒引擎（DEV §4.9）：仅有效点参与；打点 + 播报（voiceEnabled 裁剪，F-ALERT-06）
-        if (sample.quality == 0) {
+        // 提醒引擎（DEV §4.9）：仅有效点参与；打点 + 播报（voiceEnabled 裁剪，F-ALERT-06）。
+        // F-ALERT-04 总开关：关闭时连 onSample 都不调用（不打点、不播报）；
+        // 上面的距离/海拔统计与下面的 TrackPointEntity 轨迹落点完全不受影响。
+        if (sample.quality == 0 && effectiveAlertsActive()) {
             alertEngine.onSample(
                 AlertSample(
                     distanceM = distanceM,
@@ -948,6 +1091,12 @@ class RecordingSession @Inject constructor(
             // 罗盘可用时同步刷新相对角，避免箭头只随罗盘节拍更新而滞后
             val relative = deviceHeadingDeg?.let { GeoMath.normalizeBearingDeg(absoluteBearing - it) }
                 ?: s.relativeBearingDeg
+            // 运动时长口径与 stop() 一致：优先逐段累计，无逐段数据时退化用状态 getter
+            val movingDurationSec = if (movingSecBySegment.isEmpty()) {
+                s.movingDurationSec
+            } else {
+                movingSecBySegment.values.sum()
+            }
             _state.value = s.copy(
                 distanceM = distanceM,
                 ascentM = statAccumulator.ascent,
@@ -970,6 +1119,11 @@ class RecordingSession @Inject constructor(
                 offRouteM = reading?.lateralOffsetM ?: 0.0,
                 routeTurn = reading?.turn ?: RouteTurn.STRAIGHT,
                 distanceToTurnM = reading?.distanceToTurnM ?: 0.0,
+                // —— PRD v1.28 F-BLIND-05：主指标仍是 remainingDistanceM（沿路线剩余）；
+                //    直线剩余降为副行展示，速度 / 配速算不出一律给 null ——
+                straightRemainingDistanceM = if (blind != null) straightRemaining else null,
+                currentSpeedMps = currentSpeed,
+                avgPaceSecPerKm = RecordingRules.avgPaceSecPerKm(distanceM, movingDurationSec),
             )
             // 盲步播报与到达（F-BLIND-08/10）：低精度点也要走这条链 ——
             // 户外整段 quality=1 时会一次都不触发，到达既不锁存也不播报
@@ -1136,14 +1290,23 @@ class RecordingSession @Inject constructor(
     }
 
     private fun bumpStateTick() {
-        // Active 状态下每秒 bump 一次，驱动 UI 时长/速度刷新（copy 相同值也触发 collector）
+        // Active 状态下每秒 bump 一次，驱动 UI 时长/速度刷新（copy 相同值也触发 collector）；
+        // 顺带按「最近一次采样时间」刷新无定位诊断位（DeviceStatus.hasStaleFix 为纯判定）。
         val s = _state.value as? SessionState.Active ?: return
-        _state.value = s.copy()
+        val noFix = DeviceStatus.hasStaleFix(lastSampleTsMs, System.currentTimeMillis())
+        _state.value = s.copy(deviceNoFix = noFix)
     }
 
-    private companion object {
+    companion object {
         /** 盲步到达基础半径（米；盲步 F-BLIND-10） */
         const val BLIND_ARRIVE_RADIUS_M = 20.0
+
+        /**
+         * PRD 6.3.7 采样间隔判定（纯函数，供接线层与 RecordingRules JVM 单测）。
+         * 低电量或省电设置开启 → 3000ms，否则 1000ms。
+         */
+        fun sampleIntervalMs(lowBattery: Boolean, powerSaveEnabled: Boolean): Long =
+            RecordingRules.sampleIntervalMs(lowBattery, powerSaveEnabled)
 
         /** 定位精度优于该值时按实际精度收紧阈值（米） */
         const val BLIND_ARRIVE_MIN_RADIUS_M = 10.0f

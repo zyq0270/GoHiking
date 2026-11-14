@@ -26,6 +26,44 @@
 
 > 本节用于记录尚未定版的变更。任何改动先写在这里，发布时改为版本号 + 日期。
 
+## [v0.7.0] - 2026-11-14
+
+### Added
+- **计划链路**：五步向导补齐候选方案名（最优 / 最短 / 缓坡 / 备选）、爬升 / 最高点 / 时长估算与难度分级、计划复制 / 重命名、从计划直达记录；计划列表可链接到历史记录
+- **记录链路**：统计区补累计下降 / 速度 / 平均配速，定位无解 / 离线 / 低电量 / 前台服务异常四类告警与电量提示
+- **盲步**：沿规划路线导航（前方引导点 + 转向提示）、偏离路线提示、目标不可达兜底 / 更改目标、罗盘缺失降级、路线保存与骑行提示
+- **回顾与导出**：诊断日志导出、GPX 1.1（恒 WGS-84）导出、批量导出所选、系统分享 / 从其他 App 分享导入、ZIP 备份可选含媒体、历史列表真轨迹缩略图、详情页关联计划与盲步目标
+- **发布工程化**：`tools/verify_16kb_alignment.py`（ELF `p_align` 复核，含 `unittest` 自测）、`tools/check_test_baseline.py`（JVM 用例数下限门禁）、CI 新增 `16kb-check` 与 `instrumentation`（默认禁用）job、`test` job 补 `:core:resources:checkStringKeys`
+- **架构清理**：`feature:home` 不再作为空壳（本轮落地）；`feature:blindwalk` / `feature:profile` 补入模块清单
+
+### Fixed
+- **PRD `F-BLIND-05` 口径订正为「沿路线剩余（导航口径）」**：盲步行走页主数字取沿规划路线的剩余距离，直线距离降为副行；此前「剩余直线距离」的表述与导航语义不一致
+- `CHANGELOG.md` 补上 `## [v0.6.3]` / `## [v0.7.0]` 版本节 —— CI 按 `## [vTAG]` 提取 Release 说明，此前该节缺失会取到空内容
+
+### Changed
+- 字符串键 **500 → 571**（`core:resources` 两份 `strings.xml` 中英对齐，`checkStringKeys` 门禁覆盖）
+- 应用版本 `0.6.3` → **`0.7.0`**、`versionCode` 10 → **11**（`gradle.properties` 单一事实源）
+- README / README_EN 版本、功能特性表、工程结构与「16 KB 页对齐」复核用法同步更新
+
+### Tests
+- 插桩测试基线：`core/database/src/androidTest` 补 6 条（Room v5→v6、v3→v5 迁移；盲步筛选 DAO 查询、FINISHED 过滤、`walkType` 汇总一致性、媒体索引复合主键）—— **已补齐，尚未在真机 / 模拟器执行**
+- `app/src/androidTest` 新增 `SmokeUiTest`（隐私门同意后可见底部 Tab）；`ui-test-junit4` / `ui-test-manifest` / `androidx.test.ext:junit` 已通过 version catalog 接入，`assembleDebugAndroidTest` 编译通过，**用例未在真机 / 模拟器运行**
+- 16 KB 检查脚本内嵌 `unittest` 自测（手工构造 4 KB / 16 KB ELF64 program header，7 例）
+- `PolylineSimplifierTest` 的墙钟断言改为 JIT 预热后取 3 次最小耗时，消除全量门禁并行执行时的冷启动抖动，**200ms 预算语义不变**
+- **全量门禁通过**：`:core:resources:checkStringKeys`、`:app:assembleDebug`、`:app:assembleDebugAndroidTest`、`testDebugUnitTest`（378 条）、`:app:lintDebug` 全绿；lint `UseTomlInstead` 三项已改用 version catalog
+
+### Verified
+- `:app:assembleRelease` 成功：`app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk`（38 MB），`:app:verifyReleaseAssets` 通过（高德 assets 172 条 ≥ 170 下限，8 个锚点齐全）
+- 16 KB 页对齐脚本对真实 release APK 实测：10 个 `.so` 中 8 个合规，**2 个高德 `.so`**（`libAMapSDK_MAP_v10_0_700.so`，arm64-v8a / armeabi-v7a）`p_align` 仍为 4 KB —— 上游 SDK 未修复，CI 用 allow-list 只报告不阻断，**不是本版本修复项**
+
+### Docs
+- `docs/PRD.md` → **v1.28**；`docs/DEV-DESIGN.md` → **v1.24**（§9.3 新增 **D-56 ~ D-69**）
+- `docs/PROTOTYPE-ALIGNMENT.md`：订正 P-03~P-06 的对标状态（旧单页已废弃）与 P-19「剩余距离」口径
+- `docs/archive/README.md`：遗留台账第 2 / 3 / 4 / 8 条按本轮进展更新（真机实测、插桩用例、TTS 链路、assets 根因均未冒充已闭环）
+- `CHANGELOG.md`：定版 `v0.6.3`、新增 `v0.7.0`，Release 说明可从 `## [vTAG]` 正确提取
+
+## [v0.6.3] - 2026-11-14
+
 ### Fixed
 - **盲步底图看不到自己的位置，也没有手动定位按钮**（`F-BLIND-07`）：当前位置改用**高德原生蓝点**（与首页同款），图层开关移到**视图挂到窗口之后**开启（原写法在视图 attach 之前就开，整层没起来）；右下角新增**「定位」按钮** —— 一键回到自己身上并恢复自动跟随，尚无定位时给出可读提示
 - **盲步底图没有实时定位、已走轨迹只剩开图后的一个点**（`F-BLIND-07`）：地图现在**持续显示当前位置**（蓝点 + 精度圈，与首页同款），相机**实时跟随**（1 Hz，站着不动也更新；手动拖过地图后暂停跟随 8 秒，再自动恢复）；**已走轨迹**改用页面全程累积的路径 —— **打开底图之前走过的路段也在**，暂停/继续之间不连线

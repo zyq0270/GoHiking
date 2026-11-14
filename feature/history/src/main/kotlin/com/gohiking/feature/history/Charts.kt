@@ -36,8 +36,11 @@ import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
 
 /**
  * 详情页图表（M4-A，F-HIS-23/24/25，DEV §1.3 图表库 = Vico 2.1.4——3.3.1 需 Kotlin 2.4，与 §7.1.1 基线冲突）：
- * - 海拔曲线（line）：x 轴 = 采样序号（等距降采样，近似等时距），y = 海拔 m；
- * - 每公里配速（column）：x = 第 n 公里，y = 配速秒/km（Formatters 格式化轴标）；
+ * - 海拔曲线（line）：x 轴 = track_point.distanceM（累计距离 m），y = 海拔 m。
+ *   v0.7 口径修正：旧实现只用 `series(y)` 让 x 退化为采样序号近似距离，
+ *   等距降采样后横轴并非真实里程；现在把 (distanceM, altitude) 成对交给 Vico。
+ * - 每公里配速（column）：x = 第 n 公里，y = 配速秒/km（Formatters 格式化轴标）。
+ *   保留公里柱状图，连续配速曲线口径见 [PaceChartCard] 内注释，本版不引入新图表库。
  * - 分段表：每公里 / 每爬升两张（纯 Compose 表格，不进图表库）。
  * Vico 要求 modelProducer 事务更新；空数据不渲染图表（F-HIS 口径：海拔不可用显示「暂无数据」）。
  */
@@ -51,24 +54,34 @@ fun AltitudeChartCard(series: List<Pair<Double, Double>>, modifier: Modifier = M
         if (series.size < 2) {
             ChartEmpty()
         } else {
+            // v0.7（P-11 口径修正）：x=真实累计距离、y=海拔，不再用采样序号近似距离。
+            // 数据由 TripDetailViewModel 从 ChartPointRow(distanceM, altitude) 降采样后传入；
+            // Vico 2.1.4 的 BuilderScope.series(Collection<Number>, Collection<Number>) 已核实存在。
+            val xs = series.map { it.first }
+            val ys = series.map { it.second }
             val producer = remember { CartesianChartModelProducer() }
             LaunchedEffect(series) {
                 producer.runTransaction {
-                    lineSeries { series(series.map { it.second }) }
+                    lineSeries { series(xs, ys) }
                 }
             }
             CartesianChartHost(
                 chart = rememberCartesianChart(
                     rememberLineCartesianLayer(),
                     startAxis = VerticalAxis.rememberStart(),
-                    bottomAxis = HorizontalAxis.rememberBottom(),
+                    bottomAxis = HorizontalAxis.rememberBottom(
+                        valueFormatter = CartesianValueFormatter { _, value, _ ->
+                            // value: Double = 累计距离（m），直接按当前单位设置格式化
+                            Formatters.distanceText(value)
+                        },
+                    ),
                 ),
                 modelProducer = producer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp),
             )
-            // x 轴说明：总距离（序号 × 平均点距 ≈ 距离轴）
+            // 横轴终点 = 全程总距离
             Text(
                 text = Formatters.distanceText(series.last().first),
                 style = MaterialTheme.typography.labelSmall,
@@ -87,6 +100,12 @@ fun PaceChartCard(kmSplits: List<KmSplit>, modifier: Modifier = Modifier) {
     ) {
         // M-07：不能直接用 mapNotNull 丢掉 null 公里——丢掉后柱子左移，
         // 与 KmSplitsTable 里「第 n 公里」对不上。改为记住每根柱子真实的公里序号。
+        //
+        // 口径说明（v0.7 P-11）：本图**保留每公里离散配速柱状图**——KmSplit 的粒度就是公里，
+        // 与 KmSplitsTable 的「第 n 公里」严格一一对应。连续配速曲线口径应为：按 track_point
+        // 逐点取 (distanceM, 滑动窗口配速)，用 `lineSeries { series(distances, paces) }`
+        // 与海拔曲线同一 x=距离口径铺开；该口径需新增配速序列计算（当前 KmSplit 只有公里均值），
+        // 本版以 PRD 每公里分段表为准，不引入新图表库、不改数据来源，此处记录口径备查。
         val entries = kmSplits.mapIndexedNotNull { i, s -> s.paceSecPerKm?.let { (i + 1) to it } }
         if (entries.size < 2) {
             ChartEmpty()

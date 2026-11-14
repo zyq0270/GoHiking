@@ -15,19 +15,84 @@ import com.gohiking.core.model.BlindTargetKind
 import com.gohiking.core.model.LatLngValue
 import kotlin.random.Random
 
+/** 按运动方式调整后的采样参数（纯数据，可 JVM 单测）。 */
+internal data class BlindSamplingParams(
+    val distanceRangeM: IntRange,
+    val seed: Long,
+)
+
+/** BIKE 距离档位缩放系数与上限（设计稿 §5.1.1 长途档上限 6000 m）。 */
+internal const val BIKE_DISTANCE_SCALE = 1.5
+internal const val BIKE_MAX_DISTANCE_M = 6000
+
+/** 中性英文 code：core:map 无 core:resources 依赖，UI 层按 CoreR.string.blind_generate_failed 映射。 */
+internal const val ERR_BLIND_NO_DESTINATION = "blind_generate_failed"
+
+/**
+ * 纯函数（不依赖 SDK / Context，可 JVM 单测）：让 `mode` **真正参与生成**。
+ *
+ * - WALK：原档位区间 + 原种子，行为与旧版一致；
+ * - BIKE：同档位距离 ×[BIKE_DISTANCE_SCALE] 且上限 clamp 到 [BIKE_MAX_DISTANCE_M]
+ *   （骑行更远，但不越过设计稿长途档上限），并把 mode 混入种子 —— 因此同一 seed 下
+ *   WALK 与 BIKE 的距离区间与随机序列都不同，生成的目标必然不同。
+ *
+ * 注意：[BlindTarget.seed] 仍写回**调用方传入的原始 seed**（协议 / 崩溃恢复字段，不可变），
+ * 这里调整出的 seed 只用于本次采样。
+ */
+internal fun blindSamplingParams(
+    distanceRangeM: IntRange,
+    mode: BlindMoveMode,
+    seed: Long,
+): BlindSamplingParams = when (mode) {
+    BlindMoveMode.WALK -> BlindSamplingParams(distanceRangeM, seed)
+    BlindMoveMode.BIKE -> BlindSamplingParams(
+        distanceRangeM = scaleRangeForBike(distanceRangeM),
+        seed = seed * 31 + mode.ordinal.toLong() + 1,
+    )
+}
+
+private fun scaleRangeForBike(range: IntRange): IntRange {
+    val first = (range.first * BIKE_DISTANCE_SCALE).toInt().coerceAtMost(BIKE_MAX_DISTANCE_M)
+    val last = (range.last * BIKE_DISTANCE_SCALE).toInt().coerceAtMost(BIKE_MAX_DISTANCE_M)
+    return first..last
+}
+
+/** 纯函数：路径 / 直线比值与最短点数口径（盲步设计文档 §5.1.3），集中便于单测。 */
+internal fun isReachable(
+    pathPointsCount: Int,
+    pathDistanceM: Float,
+    straightDistanceM: Double,
+): Boolean =
+    pathPointsCount >= BlindDestinationGenerator.MIN_PATH_POINTS &&
+        pathDistanceM <= straightDistanceM * BlindDestinationGenerator.PATH_RATIO_MAX
+
+/**
+ * 纯函数：是否落到 POI 兜底（F-BLIND-04）。
+ * 仅当串行 [BlindDestinationGenerator.MAX_ATTEMPTS] 次可达性校验**全部失败**时才兜底；
+ * 把「触发条件」显式化，便于单测覆盖（高德 SDK 回调本身不易测）。
+ */
+internal fun shouldFallbackToPoi(reachabilityResults: List<Boolean>): Boolean =
+    reachabilityResults.size >= BlindDestinationGenerator.MAX_ATTEMPTS &&
+        reachabilityResults.none { it }
+
+/** 纯函数：POI 兜底也不可用时的可读结果（中性 code，绝不硬编码中文文案）。 */
+internal fun blindNoDestinationResult(): GhResult<BlindTarget> =
+    GhResult.Err(GhError.Network(ERR_BLIND_NO_DESTINATION))
+
 /**
  * 盲步目标生成（盲步 F-BLIND-02/03/04）。
  *
  * ## 设计要点
  * 1. 候选点在**圆环**上采样（min ≤ d ≤ max），不是圆盘 —— 盘内采样会让目标过于集中。
  * 2. 每个候选点都要过一次**步行路径规划**做可达性校验。这是盲步区别于「随机撒点」的核心：
- *    随机撒点可能落在水库中央、绝壁另一侧、封闭大院里；而高德步行规划**只返回可行走的路**，
- *    算不出路径的点基本就是不可去的点 —— 用它当可达性判据，比维护静态禁入区清单更准也省事。
+ *    随机撒点可能落在水库中央、绝壁另一侧、封闭大院里；而高德步行规划**只返回可行走的路**。
  * 3. 校验失败重试，最多 [MAX_ATTEMPTS] 次；全部失败 → POI 兜底 → 再失败 → 明确报错。
+ * 4. `mode` 真正参与生成：BIKE 用放大并封顶的距离区间 + 混入 mode 的种子（[blindSamplingParams]）。
  *
  * ## 与既有规划链路的一致性约定
  * - 路径规划请求**串行**（高德个人 Key 有 QPS 限制，DEV §4.8「请求方式：串行」）；
- * - 只请求**一条**路径（[RouteSearchClient.walkRoute]），不用 3 备选，节省配额；
+ * - 只请求**一条**路径（[RouteSearchClient.walkRouteSingle]），不用 3 备选，节省配额（F-BLIND-03）；
+ * - 超时 / 失败以 `GhResult.Err` 返回而非抛取消异常，保证能继续重试并落到 POI 兜底（F-BLIND-04）；
  * - 坐标全程 GCJ-02（高德原生），不做任何转换。
  *
  * ## DI 说明
@@ -49,19 +114,29 @@ class BlindDestinationGenerator(
         mode: BlindMoveMode,
         seed: Long,
     ): GhResult<BlindTarget> {
-        val random = Random(seed)
+        val params = blindSamplingParams(distanceRangeM, mode, seed)
+        val random = Random(params.seed)
+        val reachabilityResults = mutableListOf<Boolean>()
+
         repeat(MAX_ATTEMPTS) {
-            val d = random.nextDouble() * (distanceRangeM.last - distanceRangeM.first) + distanceRangeM.first
+            val d = random.nextDouble() * (params.distanceRangeM.last - params.distanceRangeM.first) +
+                params.distanceRangeM.first
             val theta = random.nextDouble() * 360.0
             val (lat, lng) = GeoMath.destinationPoint(originLat, originLng, theta, d)
 
-            val path: PlannedPath? = routeSearch.walkRoute(
+            // 改走 walkRouteSingle：只取 1 条；超时 / 失败返回 GhResult.Err（不抛取消异常），
+            // 因此不会中断 generate()，重试耗尽后能确实落到 POI 兜底（F-BLIND-04）
+            val routeResult = routeSearch.walkRouteSingle(
                 LatLng(originLat, originLng),
                 LatLng(lat, lng),
             )
-            if (path != null && path.points.size >= MIN_PATH_POINTS &&
-                path.distanceM <= d * PATH_RATIO_MAX
-            ) {
+            val path: PlannedPath? = when (routeResult) {
+                is GhResult.Ok -> routeResult.value
+                is GhResult.Err -> null
+            }
+            val reachable = path != null && isReachable(path.points.size, path.distanceM, d)
+            reachabilityResults += reachable
+            if (reachable && path != null) {
                 return GhResult.Ok(
                     BlindTarget(
                         lat = lat,
@@ -72,28 +147,30 @@ class BlindDestinationGenerator(
                         startLng = originLng,
                         straightDistanceM = d,
                         pathDistanceM = path.distanceM.toDouble(),
-                        seed = seed,
+                        seed = seed, // 原始 seed（协议 / 崩溃恢复字段，不用采样调整后的 seed）
                         mode = mode,
-                        // 规划折线随目标一起冻结：行走页箭头沿它指引、已走距离沿它累计
+                        // 规划折线随目标一起冻结：行走页箭头指引、已走距离累计、崩溃恢复、存为计划线路
                         pathPoints = path.points.map { LatLngValue(it.latitude, it.longitude) },
                     ),
                 )
             }
         }
 
-        // POI 兜底（盲步 F-BLIND-04）
-        val fallback = pickFallbackPoi(originLat, originLng, distanceRangeM, random, seed, mode)
-            ?: return GhResult.Err(
-                GhError.Network("附近没有找到可达的目的地"),
-            )
-        return GhResult.Ok(fallback)
+        // POI 兜底（盲步 F-BLIND-04）：路径规划超时 / 失败 / 不可达全部耗尽 → 类目词兜底。
+        // shouldFallbackToPoi 把「仅全部尝试失败才兜底」的触发条件显式化（可单测）。
+        if (shouldFallbackToPoi(reachabilityResults)) {
+            val fallback = pickFallbackPoi(originLat, originLng, params.distanceRangeM, random, seed, mode)
+            if (fallback != null) return GhResult.Ok(fallback)
+        }
+        // POI 也不可用：可读失败（中性 code，UI 层按 blind_generate_failed 映射），不空转
+        return blindNoDestinationResult()
     }
 
     /**
      * POI 兜底：用固定类目词轮询周边检索，取落在距离区间内的候选。
      *
      * 高德 `poiSearch` **必须给 keyword**（空 keyword 大概率返回空结果），
-     * 所以用一组覆盖率高的通用类目词逐个试。
+     * 所以用一组覆盖率高的通用类目词逐个试。[distanceRangeM] 为按 mode 调整后的区间。
      */
     private suspend fun pickFallbackPoi(
         originLat: Double,

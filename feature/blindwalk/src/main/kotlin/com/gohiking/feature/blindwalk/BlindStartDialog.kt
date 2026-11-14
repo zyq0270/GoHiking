@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.gohiking.core.common.result.GhError
 import com.gohiking.core.common.result.GhResult
 import com.gohiking.core.location.LocationFix
 import com.gohiking.core.map.blind.BlindDestinationGenerator
@@ -101,6 +102,8 @@ fun BlindStartDialog(
     seedIndex: Int,
     onStart: (BlindTarget) -> Unit,
     onDismiss: () -> Unit,
+    /** 把本次对话框的档位/方式回传（F-BLIND-27 接线契约）；默认空实现，向后兼容 */
+    onSelection: (BlindSelection) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var tier by remember { mutableStateOf(BlindDistanceTier.ofDistance(defaultDistanceM)) }
@@ -135,10 +138,13 @@ fun BlindStartDialog(
                     seed = seed,
                 )
             } catch (t: Throwable) {
-                GhResult.Err(com.gohiking.core.common.result.GhError.Network("生成失败"))
+                // 中性 code（与 core:map 的 ERR_BLIND_NO_DESTINATION 同口径）；中文硬编码一律不进 GhError
+                GhResult.Err(GhError.Network("blind_generate_failed"))
             }
             when (result) {
                 is GhResult.Ok -> {
+                    // 先回传本次真实选择，供 app 层「再走一个」沿用（而非回落设置默认值）
+                    onSelection(BlindSelection(tier, mode))
                     phase = BlindStartPhase.IDLE
                     onStart(result.value)
                 }

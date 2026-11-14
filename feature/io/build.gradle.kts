@@ -40,4 +40,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit4) // 导入预览 / 导出结果文案选择纯函数 JVM 单测
 }

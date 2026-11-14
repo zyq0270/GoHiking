@@ -86,6 +86,8 @@ fun PlanDetailScreen(
     routeClient: RouteSearchClient,
     elevationRepository: ElevationRepository,
     onBack: () -> Unit,
+    onStartWithPlan: (String) -> Unit = {}, // F-PLAN-47：按此计划去走（app 层启动记录并关联该计划）
+    currentLatLng: LatLng? = null, // F-PLAN-45：当前定位（app 层传入；null 时不判偏航）
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -104,6 +106,16 @@ fun PlanDetailScreen(
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // F-PLAN-45：当前定位到计划线的横向偏离（纯函数 OffRouteCalc，供单测）；currentLatLng 为 null 时不判定
+    val offRouteDistance = currentLatLng?.let { here ->
+        val planLine = state.outboundPoints + state.returnPoints
+        OffRouteCalc.crossTrackDistanceM(
+            here.longitude to here.latitude,
+            planLine.map { it.longitude to it.latitude },
+        )
+    }
+    val offRoute = offRouteDistance?.let { OffRouteCalc.isOffRoute(it) } ?: false
 
     // 隐私合规必须早于 MapView 创建（红线，重复调用幂等）
     val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() }
@@ -303,6 +315,23 @@ fun PlanDetailScreen(
                     )
                 }
             }
+            // F-PLAN-45：横向偏离 > 200m 显示 plan_off_route（纯函数计算，绝不编造）
+            if (offRoute && offRouteDistance != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = GhColors.TagRedBg,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (waypointMode) 44.dp else 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(CoreR.string.plan_off_route, Formatters.distanceText(offRouteDistance)),
+                        fontSize = 11.sp,
+                        color = GhColors.TagRedFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
             if (state.planFailed) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -351,6 +380,38 @@ fun PlanDetailScreen(
                         color = GhColors.TextSecondary,
                         maxLines = 1,
                     )
+                }
+                // 爬升/海拔/耗时/难度均为 DEM 估算（F-PLAN-46 估算标注语义）；不可用显示「—」/ plan_no_elevation，绝不编造
+                val unknown = stringResource(CoreR.string.plan_est_unknown)
+                DetailSummaryRow(
+                    stringResource(CoreR.string.plan_est_ascent),
+                    state.estimatedAscentM?.let { Formatters.metersText(it) } ?: unknown,
+                )
+                DetailSummaryRow(
+                    stringResource(CoreR.string.plan_est_peak),
+                    state.maxAltitudeM?.let { Formatters.metersText(it) } ?: unknown,
+                )
+                DetailSummaryRow(
+                    stringResource(CoreR.string.plan_est_duration),
+                    state.durationSec?.let { Formatters.durationText(it) } ?: unknown,
+                )
+                DetailSummaryRow(
+                    stringResource(CoreR.string.plan_difficulty_label),
+                    state.difficulty?.let { detailDifficultyText(it) } ?: unknown,
+                )
+                if (state.elevationUnavailable) {
+                    Text(
+                        text = stringResource(CoreR.string.plan_no_elevation),
+                        fontSize = 11.sp,
+                        color = GhColors.TextSecondary,
+                    )
+                }
+                // F-PLAN-47：按此计划去走（底部主行动作，直达记录）
+                Button(
+                    onClick = { onStartWithPlan(routeId) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(CoreR.string.plan_action_start))
                 }
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
@@ -440,6 +501,27 @@ fun PlanDetailScreen(
             }
         }
     }
+}
+
+/** 段概要 kv 行（标签走资源，值为真实估算或「—」）。 */
+@Composable
+private fun DetailSummaryRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 12.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 12.sp, color = GhColors.TextPrimary, maxLines = 1)
+    }
+}
+
+@Composable
+private fun detailDifficultyText(name: String): String = when (name) {
+    "EASY" -> stringResource(CoreR.string.plan_difficulty_easy)
+    "MODERATE" -> stringResource(CoreR.string.plan_difficulty_moderate)
+    "HARD" -> stringResource(CoreR.string.plan_difficulty_hard)
+    "CHALLENGING" -> stringResource(CoreR.string.plan_difficulty_challenging)
+    else -> stringResource(CoreR.string.plan_est_unknown)
 }
 
 private fun numberedWaypointBitmap(number: Int): android.graphics.Bitmap {

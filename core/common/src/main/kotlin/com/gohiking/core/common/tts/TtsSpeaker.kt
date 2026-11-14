@@ -109,6 +109,8 @@ data class TtsEngineInfo(
  * - Android `TextToSpeech`，播报语言跟随 App 当前语言（F-ALERT-40，取 configuration 首个 locale，
  *   每次播报前重设——App 内语言切换后自然跟随）；
  * - 播报时对音乐「压声」：AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK（F-ALERT-42），播完立即放弃焦点；
+ *   来电 / 其他 App 抢占音频（AUDIOFOCUS_LOSS / LOSS_TRANSIENT）时立即停止播报、清空队列并归还焦点，
+ *   AUDIOFOCUS_GAIN 后恢复可用（焦点回调全程 try/catch，不会因它崩溃）；
  * - 引擎不可用 / 初始化失败 → 静默降级不播报不报错（F-ALERT-43）；
  * - 独立系统服务，不触碰 GPS 采集链路（F-ALERT-44）。
  * 非线程安全：仅主线程（记录页组合内）使用；[shutdown] 必须在离开组合时调用。
@@ -187,6 +189,16 @@ class TtsSpeaker(
 
     private var languageSet = false
 
+    /**
+     * 当前是否持有可用音频焦点（音频焦点可用性快照）。
+     *
+     * 来电 / 其他 App 抢占音频时 `AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT`
+     * 会把它置 false 并停止播报；`AUDIOFOCUS_GAIN`（及 TRANSIENT 变体）恢复为 true。
+     * `speak` 每次成功申请到焦点后置 true —— 这样「失焦后用户再次触发播报」能重新拿回焦点并恢复。
+     * 仅作内部状态记录，不改变 `speak` 的准入（保持 F-ALERT-43 静默降级语义）。
+     */
+    private var audioFocusGranted = true
+
     /** 已施加的音调/语速（用于在恢复「正常风格」时把引擎参数复位） */
     private var styleApplied = false
 
@@ -204,7 +216,31 @@ class TtsSpeaker(
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { /* 播报短暂压声，无需处理变更 */ }
+    /**
+     * 音频焦点变更监听（来电 / 导航 / 音乐等抢占音频时触发）。
+     *
+     * 旧实现是空 lambda：其他 App 抢走焦点后我们仍在播、且不归还焦点，
+     * 用户后台音乐会被持续压声。现在真正处理：
+     * - `AUDIOFOCUS_LOSS` / `AUDIOFOCUS_LOSS_TRANSIENT`：停播、清队列、状态复位、归还焦点、标记不可用；
+     * - `AUDIOFOCUS_GAIN` 及 TRANSIENT 变体：恢复可用标记；
+     * - `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`：本就请求了 MAY_DUCK，允许继续压声，不干预。
+     *
+     * 全程 try/catch：焦点回调在系统线程触发，任何异常都不得让它把进程带崩。
+     */
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        try {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onFocusLost()
+                AudioManager.AUDIOFOCUS_GAIN,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> onFocusGained()
+                else -> Unit // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK 等：保持压声，不干预
+            }
+        } catch (t: Throwable) {
+            Timber.w(t, "音频焦点回调处理异常，已忽略 focusChange=%d", focusChange)
+        }
+    }
 
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(
@@ -219,6 +255,27 @@ class TtsSpeaker(
     private fun onInit(status: Int) {
         ready = status == TextToSpeech.SUCCESS
         _engineState.value = if (ready) TtsEngineState.READY else TtsEngineState.UNAVAILABLE
+    }
+
+    /**
+     * 失去音频焦点：停止当前播报并清场。
+     *
+     * `TextToSpeech.stop()` 会中断当前语句并清空引擎队列；播放状态复位为 IDLE，
+     * 避免「正在播放…」提示悬挂；归还焦点让被压声的后台音频恢复。
+     * 每个框架调用单独 runCatching，任一失败都不影响其余清理动作。
+     */
+    private fun onFocusLost() {
+        audioFocusGranted = false
+        runCatching { tts?.stop() }
+        _playbackState.value = TtsPlaybackState.IDLE
+        runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+        Timber.d("音频焦点丢失：已停止播报并归还焦点")
+    }
+
+    /** 重新获得音频焦点：恢复可用标记（下次 `speak` 可正常申请焦点）。 */
+    private fun onFocusGained() {
+        audioFocusGranted = true
+        Timber.d("音频焦点恢复：播报可用")
     }
 
     /**
@@ -256,7 +313,11 @@ class TtsSpeaker(
     ): TtsSpeakOutcome {
         val engine = tts ?: return TtsSpeakOutcome.ENGINE_NOT_READY
         if (!ready) return TtsSpeakOutcome.ENGINE_NOT_READY // F-ALERT-43 静默降级
-        audioManager?.requestAudioFocus(focusRequest)
+        val focusResult = audioManager?.requestAudioFocus(focusRequest)
+        // 成功申请到焦点即视为「可用」（失焦后用户再次触发播报能在此恢复）；
+        // audioManager 为空（理论上不会）时保持可用，不改变既有播报行为。
+        audioFocusGranted = focusResult == null ||
+            focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         // F-ALERT-40：语言跟随 App 当前语言
         val result = engine.setLanguage(currentLocale())
         languageSet = result !in setOf(TextToSpeech.LANG_MISSING_DATA, TextToSpeech.LANG_NOT_SUPPORTED)
@@ -374,6 +435,7 @@ class TtsSpeaker(
         tts?.shutdown()
         tts = null
         ready = false
+        audioFocusGranted = false
         _playbackState.value = TtsPlaybackState.IDLE
         _engineState.value = TtsEngineState.UNAVAILABLE
     }

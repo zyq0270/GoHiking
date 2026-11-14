@@ -1,10 +1,13 @@
 package com.gohiking.feature.history
 
+import timber.log.Timber
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gohiking.core.common.format.DisplayUnitProvider
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.data.repository.TripRepository
+import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.database.entity.TripSummaryRow
 import com.gohiking.core.model.WalkType
@@ -12,24 +15,29 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** epoch millis → 本地时区格式化（DateTimeFormatter 线程安全） */
 private fun formatEpoch(ms: Long, fmt: DateTimeFormatter): String =
     fmt.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
 /**
- * P-10 记录列表（DEV §5.2）。M1 最小切片：
+ * P-10 记录列表（DEV §5.2）。
  * - 列表 / 汇总 / 按月分组 / 名称搜索 / 删除（级联）；
- * - BatchDelete / BatchExport / Filter 依赖 M3 导出与多选 UI，届时补；
- * - 轨迹缩略图几何（thumbPoints）属 M4 渲染优化，字段占位。
+ * - v0.7 补齐：真轨迹缩略图（TrackPointDao 抽稀后 ≤40 点）、多选批量导出（F-IO-02 / F-HIS-09）；
+ * - `Open` 事件由空壳改为真实的一次性导航事件（SharedFlow），不再留 `-> Unit` 占位。
  */
 data class TripRowUi(
     val id: String,
@@ -41,7 +49,8 @@ data class TripRowUi(
     val ascentText: String,
     val paceText: String?, // null → 「—」（F-HIS-34）
     val isBlind: Boolean = false, // 盲步记录（列表角标，盲步 F-BLIND-18）
-    val thumbPoints: List<Double> = emptyList(), // 占位：缩放后轨迹缩略图折线（lat,lng 交替），M4 实现
+    /** 真实轨迹抽稀后的缩略图折线（lat,lng 交替）；空 = 无轨迹，UI 画占位灰线而不伪装 */
+    val thumbPoints: List<Double> = emptyList(),
 )
 
 data class ListSummaryUi(
@@ -57,13 +66,17 @@ data class HistoryUiState(
     val groupByMonth: Boolean = true,
     val query: String = "",
     val empty: Boolean = true,
-    val swipedId: String? = null, // M3 多选/滑动删除时启用
+    val swipedId: String? = null,
     /** 记录类型筛选（盲步 F-BLIND-18）：null = 全部；当前只提供「全部 / 盲步」 */
     val walkTypeFilter: WalkType? = null,
+    /** 多选模式（F-HIS-09 / F-IO-02 批量导出） */
+    val selectionMode: Boolean = false,
+    /** 已选中的 tripId 集合 */
+    val selectedIds: Set<String> = emptySet(),
 )
 
 sealed interface HistoryListEvent {
-    /** 打开详情（P-11 属 M4；M1 阶段无消费方，保留事件占位） */
+    /** 打开详情：VM 发一次性导航事件，Screen 收集后调 onOpenTrip（不再是空壳） */
     data class Open(val id: String) : HistoryListEvent
 
     data class Delete(val id: String) : HistoryListEvent
@@ -72,10 +85,26 @@ sealed interface HistoryListEvent {
 
     /** 切换记录类型筛选（null = 全部） */
     data class SetWalkTypeFilter(val type: WalkType?) : HistoryListEvent
+
+    /** 进入多选模式；长按某行时顺带选中它（id 非空），顶部按钮进入则不带 id */
+    data class EnterSelection(val id: String? = null) : HistoryListEvent
+
+    /** 退出多选模式并清空选择 */
+    data object CancelSelection : HistoryListEvent
+
+    /** 切换单条选中状态 */
+    data class ToggleSelect(val id: String) : HistoryListEvent
+
+    /** 全选当前可见（过滤后）记录 */
+    data object SelectAll : HistoryListEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
+class HistoryListViewModel(
+    private val repo: TripRepository,
+    /** 只读 DAO（可选注入）：不传时 thumbPoints 为空，UI 显示占位灰线 */
+    private val trackPointDao: TrackPointDao? = null,
+) : ViewModel() {
 
     // N-07：缓存**原始 entity** 而不是已格式化的 TripRowUi。此前把 distanceText 等文案
     // 在 init 里一次性算好存进 StateFlow，单位设置变更后没有任何东西触发重算。
@@ -86,6 +115,13 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
     private val walkTypeFilter = MutableStateFlow<WalkType?>(null)
     private val _state = MutableStateFlow(HistoryUiState())
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
+
+    /** 真缩略图缓存：tripId → 抽稀后 lat,lng 交替点（只取一次，重命名/单位变化不重复查库） */
+    private val thumbCache = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
+
+    /** 一次性导航事件（无 replay，复用 VM 不重放历史） */
+    private val _openTripEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val openTripEvent: SharedFlow<String> = _openTripEvent.asSharedFlow()
 
     init {
         // 盲步 F-BLIND-18：列表与汇总**同源**（同一 WHERE 条件），避免「列表筛了但汇总没筛」。
@@ -114,11 +150,37 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
                 recompute()
             }
         }
+        // v0.7：真缩略图 —— 按 tripId 取原始点，抽稀后写入缓存并触发行重算。
+        // 全取几千点只在 IO 线程做一次，UI 侧只拿到 ≤40 个点，避免列表卡顿。
+        if (trackPointDao != null) {
+            viewModelScope.launch {
+                rawTrips.collect { trips ->
+                    val todo = trips.filter { it.id !in thumbCache.value }
+                    if (todo.isEmpty()) return@collect
+                    val built: Map<String, List<Double>> = withContext(Dispatchers.IO) {
+                        val map = LinkedHashMap<String, List<Double>>(todo.size)
+                        for (t in todo) {
+                            // suspend 调用直接位于 withContext 的 suspend block 内（避免嵌套 inline lambda）
+                            val pts = runCatching { trackPointDao.allOf(t.id) }
+                                .onFailure { Timber.w(it, "缩略图轨迹点读取失败 tripId=%s", t.id) }
+                                .getOrDefault(emptyList())
+                            map[t.id] = buildThumbPoints(
+                                pts.map { p -> p.latitude to p.longitude },
+                                THUMB_MAX_POINTS,
+                            )
+                        }
+                        map
+                    }
+                    thumbCache.update { it + built }
+                    recompute()
+                }
+            }
+        }
     }
 
     fun onEvent(event: HistoryListEvent) {
         when (event) {
-            is HistoryListEvent.Open -> Unit // P-11 详情页 M4 接入
+            is HistoryListEvent.Open -> _openTripEvent.tryEmit(event.id) // 真实导航事件
             is HistoryListEvent.Delete -> viewModelScope.launch { repo.delete(event.id) }
             is HistoryListEvent.Search -> query.value = event.q
             HistoryListEvent.ToggleGroupByMonth ->
@@ -127,20 +189,37 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
                 walkTypeFilter.value = event.type
                 _state.update { it.copy(walkTypeFilter = event.type) }
             }
+            is HistoryListEvent.EnterSelection -> _state.update {
+                it.copy(
+                    selectionMode = true,
+                    selectedIds = event.id?.let { id -> setOf(id) } ?: emptySet(),
+                )
+            }
+            HistoryListEvent.CancelSelection -> _state.update {
+                it.copy(selectionMode = false, selectedIds = emptySet())
+            }
+            is HistoryListEvent.ToggleSelect -> _state.update {
+                it.copy(selectedIds = toggleSelection(it.selectedIds, event.id))
+            }
+            HistoryListEvent.SelectAll -> _state.update {
+                it.copy(selectedIds = selectAllIds(visibleTrips().map { t -> t.id }))
+            }
+        }
+    }
+
+    /** 当前可见（名称搜索后）的原始行程，供列表与「全选」共用同一口径 */
+    private fun visibleTrips(): List<TripEntity> {
+        val q = query.value.trim()
+        return if (q.isEmpty()) {
+            rawTrips.value
+        } else {
+            rawTrips.value.filter { it.name.contains(q, ignoreCase = true) }
         }
     }
 
     /** 名称包含（不区分大小写）；分组与否不影响 trips 顺序（startTime DESC，UI 渲染时分组） */
     private fun recompute() {
-        val q = query.value.trim()
-        val src = rawTrips.value
-        val filtered = if (q.isEmpty()) {
-            src
-        } else {
-            src.filter { it.name.contains(q, ignoreCase = true) }
-        }
-        // N-07：格式化在这里做（而不是缓存结果），单位/配速设置变更才能随 recompute 生效
-        val rows = filtered.map { it.toRowUi() }
+        val rows = visibleTrips().map { it.toRowUi() }
         val summary = rawSummary.value?.toUi()
         _state.update {
             it.copy(
@@ -161,6 +240,7 @@ class HistoryListViewModel(private val repo: TripRepository) : ViewModel() {
         ascentText = Formatters.metersText(totalAscentM),
         paceText = Formatters.paceText(avgPaceSecPerKm),
         isBlind = WalkType.fromWire(walkType) == WalkType.BLIND,
+        thumbPoints = thumbCache.value[id].orEmpty(),
     )
 
     private fun TripSummaryRow.toUi(): ListSummaryUi = ListSummaryUi(

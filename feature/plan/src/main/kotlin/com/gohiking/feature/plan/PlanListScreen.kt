@@ -47,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -62,6 +61,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gohiking.core.common.format.Formatters
+import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.database.entity.UNNAMED_ROUTE_PLACEHOLDER
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
@@ -82,11 +82,13 @@ fun PlanListScreen(
     onNewRoute: (() -> Unit)? = null, // P-07：appbar「+」/ 新建线路 → 选点页 P-03
     onOpenPlan: ((String) -> Unit)? = null, // 需求③：点击条目 → 计划详情编辑页
     onExportRoute: ((routeId: String, routeName: String) -> Unit)? = null, // F-PLAN-43（M3-E 接线；文件名由壳层生成）
+    onStartWithPlan: (String) -> Unit = {}, // F-PLAN-47：按此计划去走（app 层启动记录并关联该计划）
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
 ) {
     // L-06：导入的线路缺 name 时库里存的是中性哨兵值，这里替换成本地化文案
     val unnamedRoute = stringResource(CoreR.string.plan_unnamed_route)
+    val copySuffix = stringResource(CoreR.string.plan_copy_suffix)
     fun displayName(raw: String): String =
         if (raw == UNNAMED_ROUTE_PLACEHOLDER) unnamedRoute else raw
     val viewModel: PlanListViewModel = viewModel(
@@ -269,7 +271,11 @@ fun PlanListScreen(
                                     .background(GhColors.Surface2),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                RouteThumb(modifier = Modifier.size(48.dp))
+                                RouteThumb(
+                                    outbound = item.outboundPoints,
+                                    ret = item.returnPoints,
+                                    modifier = Modifier.size(48.dp),
+                                )
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -324,8 +330,10 @@ fun PlanListScreen(
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Spacer(Modifier.width(2.dp))
+                                    // 真实预计耗时（legs 求和）；算不出显示「—」，不再用 createdAt 的 HH:mm 冒充
                                     Text(
-                                        text = formatEpoch(item.createdAt, TIME_FMT),
+                                        text = item.totalDurationSec?.let { Formatters.durationText(it) }
+                                            ?: stringResource(CoreR.string.plan_est_unknown),
                                         fontSize = 11.sp,
                                         color = GhColors.TextSecondary,
                                     )
@@ -350,6 +358,26 @@ fun PlanListScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // F-PLAN-47：按此计划去走（直达记录，app 层接线）
+                            Text(
+                                text = stringResource(CoreR.string.plan_action_start),
+                                fontSize = 12.sp,
+                                color = GhColors.Primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onStartWithPlan(item.id) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            // 复制计划（ViewModel 深拷贝 route + legs + waypoints）
+                            Text(
+                                text = stringResource(CoreR.string.plan_action_duplicate),
+                                fontSize = 12.sp,
+                                color = GhColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.duplicate(item.id, copySuffix) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -455,44 +483,44 @@ fun PlanListScreen(
     }
 }
 
-/** P-07 列表缩略图：去程蓝实线 + 返程深蓝虚线（原型 list-item .thumb SVG 同款走势）。 */
+/** P-07 列表缩略图：去程蓝实线 + 返程深蓝虚线，均用真实 leg.polylineJson 解码后按包围盒归一化绘制（不画固定示意曲线）。 */
 @Composable
-private fun RouteThumb(modifier: Modifier = Modifier) {
+private fun RouteThumb(
+    outbound: List<LatLngValue>,
+    ret: List<LatLngValue>,
+    modifier: Modifier = Modifier,
+) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val out = listOf(
-            Offset(0.08f * w, 0.92f * h),
-            Offset(0.30f * w, 0.74f * h),
-            Offset(0.48f * w, 0.62f * h),
-            Offset(0.62f * w, 0.50f * h),
-            Offset(0.74f * w, 0.42f * h),
-        )
-        val ret = listOf(
-            Offset(0.74f * w, 0.42f * h),
-            Offset(0.86f * w, 0.56f * h),
-            Offset(0.92f * w, 0.70f * h),
+        val pad = 0.10f * minOf(w, h)
+        val norm = normalizePolylines(
+            lines = listOf(
+                outbound.map { it.longitude to it.latitude },
+                ret.map { it.longitude to it.latitude },
+            ),
+            width = w,
+            height = h,
+            pad = pad,
         )
         val stroke = 2.5.dp.toPx()
-        drawPath(
-            path = Path().apply {
-                moveTo(out[0].x, out[0].y)
-                out.drop(1).forEach { lineTo(it.x, it.y) }
-            },
-            color = GhColors.PlanOutbound,
-            style = Stroke(width = stroke),
-        )
-        drawPath(
-            path = Path().apply {
-                moveTo(ret[0].x, ret[0].y)
-                ret.drop(1).forEach { lineTo(it.x, it.y) }
-            },
-            color = GhColors.PlanReturn,
-            style = Stroke(
-                width = stroke,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
-            ),
-        )
+        fun drawLine(pts: List<NormPoint>, color: Color, dashed: Boolean) {
+            if (pts.size < 2) return
+            val path = Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                pts.drop(1).forEach { lineTo(it.x, it.y) }
+            }
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(
+                    width = stroke,
+                    pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) else null,
+                ),
+            )
+        }
+        drawLine(norm.getOrElse(0) { emptyList() }, GhColors.PlanOutbound, dashed = false)
+        drawLine(norm.getOrElse(1) { emptyList() }, GhColors.PlanReturn, dashed = true)
     }
 }
 
@@ -524,7 +552,6 @@ private fun difficultyText(diff: String): String = when (diff) {
 
 // DateTimeFormatter 线程安全且不可变，无需 ThreadLocal（K2 起 SimpleDateFormat?.get() 可空告警）
 private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
-private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
 /** epoch millis → 本地时区格式化（DateTimeFormatter 线程安全） */
 private fun formatEpoch(ms: Long, fmt: DateTimeFormatter): String =

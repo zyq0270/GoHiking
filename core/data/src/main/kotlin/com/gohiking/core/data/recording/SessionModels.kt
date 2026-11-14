@@ -1,8 +1,12 @@
 package com.gohiking.core.data.recording
 
+import com.gohiking.core.data.blind.BlindSpokenMarks
+import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.TripEntity
+import com.gohiking.core.location.geo.RouteFollower
 import com.gohiking.core.model.BlindTarget
+import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
 
 /**
@@ -47,6 +51,13 @@ sealed interface SessionState {
         val offRouteM: Double = 0.0, // 横向偏离距离
         val routeTurn: RouteTurn = RouteTurn.STRAIGHT, // 前方第一个转弯
         val distanceToTurnM: Double = 0.0, // 到该转弯点的距离
+        // —— PRD v1.28 F-BLIND-05：主指标仍是 remainingDistanceM（沿路线剩余，导航口径），
+        //    直线剩余降为副行；以下字段一律带默认值追加在末尾，不破坏任何 copy 调用点 ——
+        val straightRemainingDistanceM: Double? = null, // 直线剩余（副行展示）；无目标点 → null
+        val currentSpeedMps: Double? = null, // 当前速度；算不出 → null
+        val avgPaceSecPerKm: Double? = null, // 平均配速；<50m 或运动时长 <=0 → null
+        val deviceNoFix: Boolean = false, // 无有效定位（设备状态诊断）
+        val serviceRecovering: Boolean = false, // 本次会话由 Service 自恢复启动（恢复竞态仲裁）
     ) : SessionState {
         val isRecording: Boolean get() = status == "RECORDING"
         val movingDurationSec: Long
@@ -59,6 +70,84 @@ sealed interface SessionState {
     }
 
     data class Finished(val draft: TripDraft) : SessionState
+}
+
+/**
+ * 记录 / 恢复相关的可纯测判定逻辑（**零 Android 依赖**，供 JVM 单测直接调用）。
+ *
+ * 指标口径与落库保持一致：配速走 [TripStatsCalculator] 的唯一定义；速度取相邻有效点
+ * 位移 / 时间；任何一项算不出都返回 null（绝不编造数值，UI 显示「—」）。
+ */
+object RecordingRules {
+    /** 高精度采样间隔（ms；PRD 6.3.7） */
+    const val SAMPLE_INTERVAL_NORMAL_MS = 1_000L
+
+    /** 低电量 / 省电采样间隔（ms；PRD 6.3.7） */
+    const val SAMPLE_INTERVAL_POWER_SAVE_MS = 3_000L
+
+    /**
+     * 提醒总开关判定（F-ALERT-04/05）：合并「设置 masterEnabled」与「会话级开关」。
+     * 两者都开才激活：设置里关掉总开关时会话级也无法强行打开（F-ALERT-05），
+     * 记录页 setAlertsEnabled 可临时静默但不改写设置。抽成纯函数便于 JVM 单测。
+     */
+    fun alertsActive(settingMasterEnabled: Boolean, sessionSwitch: Boolean): Boolean =
+        settingMasterEnabled && sessionSwitch
+
+    /**
+     * 省电采样判定（PRD 6.3.7）：设置省电 OR 低电量，任一为真即切 3s 档。
+     * 把「设置省电」与「低电量（会话自读 / UI 传入）」两处状态合并为单一判定，
+     * 避免多处各算一套互相打架；[sampleIntervalMs] 由此派生。
+     */
+    fun powerSavingActive(settingPowerSaving: Boolean, lowBattery: Boolean): Boolean =
+        settingPowerSaving || lowBattery
+
+    /** 低电量或省电设置开启 → 3000ms，否则 1000ms（判定统一走 [powerSavingActive]） */
+    fun sampleIntervalMs(lowBattery: Boolean, powerSaveEnabled: Boolean): Long =
+        if (powerSavingActive(settingPowerSaving = powerSaveEnabled, lowBattery = lowBattery)) {
+            SAMPLE_INTERVAL_POWER_SAVE_MS
+        } else {
+            SAMPLE_INTERVAL_NORMAL_MS
+        }
+
+    /** 相邻有效点差分速度（m/s）；时间差 <=0 或位移非法时算不出 → null */
+    fun currentSpeedMps(deltaMeters: Double, deltaMs: Long): Double? =
+        // NaN（比较恒 false）/ +Inf（不 < POSITIVE_INFINITY）/ 负位移都算不出 → null
+        if (deltaMs > 0 && deltaMeters >= 0.0 && deltaMeters < Double.POSITIVE_INFINITY) {
+            deltaMeters / (deltaMs / 1000.0)
+        } else {
+            null
+        }
+
+    /** 平均配速（秒/公里，Double?）；<50m 或运动时长 <=0 → null（口径唯一处 TripStatsCalculator） */
+    fun avgPaceSecPerKm(distanceM: Double, movingSec: Long): Double? =
+        TripStatsCalculator.avgPaceSecPerKm(distanceM, movingSec)?.toDouble()
+
+    /**
+     * 崩溃恢复的揭晓态：优先读 marks.revealed（新快照），
+     * 兼容旧快照用 spokenArrived（到达播报基准）兜底。
+     */
+    fun revealedFromMarks(marks: BlindSpokenMarks): Boolean = marks.revealed || marks.spokenArrived
+
+    /**
+     * 按规划折线 + 已存轨迹点重算「沿路线已走」；重算不出（折线不足 / 无有效轨迹点）→ null。
+     * 与 [RouteFollower] 实时口径一致（逐个 feed 同一个跟随器）。
+     */
+    fun recomputeWalkedAlongRouteM(path: List<LatLngValue>, points: List<LatLngValue>): Double? {
+        if (path.size < 2 || points.isEmpty()) return null
+        val follower = RouteFollower(path)
+        var last: Double? = null
+        for (p in points) {
+            last = follower.update(p)?.alongRouteM ?: last
+        }
+        return last
+    }
+
+    /**
+     * 丢弃护栏：服务已自恢复且正在采集时，默认拒绝丢弃（需显式 force = true）。
+     * @return true = 允许丢弃
+     */
+    fun discardGuardAllows(recoveredByService: Boolean, isCollecting: Boolean, force: Boolean): Boolean =
+        force || !(recoveredByService && isCollecting)
 }
 
 /**

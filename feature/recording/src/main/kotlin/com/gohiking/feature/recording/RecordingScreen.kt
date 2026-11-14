@@ -1,6 +1,9 @@
 package com.gohiking.feature.recording
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
@@ -49,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +82,8 @@ import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.Marker
+import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
@@ -91,6 +97,7 @@ import com.gohiking.core.data.recording.SessionState
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.dao.PlannedRouteDao
+import com.gohiking.core.location.device.DeviceStatus
 import com.gohiking.core.resources.R as CoreR
 import kotlinx.coroutines.launch
 
@@ -100,11 +107,15 @@ import kotlinx.coroutines.launch
  * - F-REC-16 数据每秒刷新（tickJob 驱动 state）；F-REC-17 暂停面板变灰 + 浮层；
  * - F-REC-06/07 停止长按 1.5 秒 → 保存确认弹窗（显示距离/时长/爬升/步数，保存 / 丢弃）；
  * - F-REC-18 屏幕常亮（开关属 F-SET，M3 设置页接入）；
+ * - F-REC-15 主指标区点击轮换主位（距离/时长/爬升）；
+ * - F-REC-76 8 项实时指标 + 标记上图 + 设备异常状态行 + 电池优化白名单引导；
  * - 状态唯一来源是 [RecordingSession]（DEV 冻结决策 12）。
  */
 private const val STOP_HOLD_MS = 1500L
 private val TRACK_RED = 0xFFE24B4A.toInt() // PRD F-REC-03 权威色值
 private val PLANNED_BLUE = 0xFF2F80ED.toInt() // F-PLAN-44 计划线路蓝（同 PlanScreen 选中色）
+private const val BATTERY_PREFS = "gh_rec_prefs"
+private const val KEY_BATTERY_PROMPT_DONE = "battery_prompt_done"
 
 @Composable
 fun RecordingScreen(
@@ -112,6 +123,12 @@ fun RecordingScreen(
     tripRepository: TripRepository,
     plannedRouteDao: PlannedRouteDao,
     modifier: Modifier = Modifier,
+    /**
+     * F-REC-76 提醒开关可操作：接线层传入回调，内部调 core:data 的开关入口翻转
+     * masterEnabled。为 null（默认）时标签退化为只读展示，绝不伪造可切换状态。
+     * 新参数带默认值，不破坏既有调用点。
+     */
+    onToggleAlerts: ((Boolean) -> Unit)? = null,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -127,10 +144,61 @@ fun RecordingScreen(
     val savedPlans by plannedRouteDao.observeAllWithLegs().collectAsStateWithLifecycle(initialValue = emptyList())
     val ttsSpeaker = remember { TtsSpeaker(context) }
 
+    // F-REC-76 设备诊断：cold Flow 只订阅一次（remember 稳定引用），避免每次重组重新 collect。
+    // DeviceStatus.observe 每 5s tick 且与 lastFixAtMs 合并；状态行纯展示，绝不参与采集。
+    val initialDeviceSnapshot = remember { DeviceStatus.snapshot(context, null) }
+    val deviceStatusFlow = remember { DeviceStatus.observe(context, session.locationProvider.lastFixAtMs) }
+    val deviceSnapshot by deviceStatusFlow.collectAsStateWithLifecycle(initialValue = initialDeviceSnapshot)
+    val recoveredByService by session.recoveredByService.collectAsStateWithLifecycle()
+
+    // F-REC-15 主指标轮换（rememberSaveable：旋转后仍记住主位与「提示已读」）。
+    var primaryOrdinal by rememberSaveable { mutableStateOf(0) }
+    val primaryMetric = PrimaryMetric.values().getOrElse(primaryOrdinal) { PrimaryMetric.DISTANCE }
+    val metricsLayout = RecordingDiagnostics.layout(primaryMetric)
+    var showSwapHint by rememberSaveable { mutableStateOf(true) }
+
+    // F-REC-54 电池优化白名单引导：用本模块 SharedPreferences 记「已提示过」，不改 core:datastore。
+    val batteryPrefs = remember { context.getSharedPreferences(BATTERY_PREFS, Context.MODE_PRIVATE) }
+    val batteryPromptDone = rememberSaveable {
+        mutableStateOf(batteryPrefs.getBoolean(KEY_BATTERY_PROMPT_DONE, false))
+    }
+    val showBatteryDialog = rememberSaveable { mutableStateOf(false) }
+    fun markBatteryPromptDone() {
+        batteryPrefs.edit().putBoolean(KEY_BATTERY_PROMPT_DONE, true).apply()
+        batteryPromptDone.value = true
+        showBatteryDialog.value = false
+    }
+
     val active = state as? SessionState.Active
     // C-01：draft 优先用显式 pendingDraft，缺失时回落到会话的 Finished 状态，
     // 这样旋转/Activity 重建后确认弹窗仍在，不会出现「state=Finished 但界面空白」的死界面。
     val draftToConfirm = pendingDraft ?: (state as? SessionState.Finished)?.draft
+
+    // F-REC-76 异常状态行：多条按严重度取第一条 + 计数角标。
+    val warning = RecordingDiagnostics.select(
+        serviceRecovering = recoveredByService || (active?.serviceRecovering == true),
+        deviceNoFix = active?.deviceNoFix == true,
+        snapshotNoFix = deviceSnapshot.noFix,
+        networkAvailable = deviceSnapshot.networkAvailable,
+        isLowBattery = deviceSnapshot.isLowBattery,
+    )
+    val warningText = warning.primary?.let { stringResource(warningLabelRes(it)) }
+
+    // F-REC-54 触发时机：首次开始记录（新 tripId）或 低电量且未忽略电池优化；都只弹一次。
+    LaunchedEffect(active?.tripId) {
+        if (active != null && !batteryPromptDone.value &&
+            !batteryPrefs.getBoolean(KEY_BATTERY_PROMPT_DONE, false)
+        ) {
+            showBatteryDialog.value = true
+        }
+    }
+    LaunchedEffect(deviceSnapshot.isLowBattery, deviceSnapshot.ignoringBatteryOptimizations) {
+        if (active != null && !batteryPromptDone.value &&
+            deviceSnapshot.isLowBattery && !deviceSnapshot.ignoringBatteryOptimizations
+        ) {
+            showBatteryDialog.value = true
+        }
+    }
 
     // F-REC-18：记录过程屏幕常亮。
     // N-26：此前无条件 addFlags，设置页的「屏幕常亮」开关（P0）完全不生效。
@@ -224,7 +292,6 @@ fun RecordingScreen(
         }
     }
 
-
     // F-PLAN-44：关联计划线路 → 蓝线（6dp）与红线同屏；取消/更换关联即重绘。
     // 不能 aMap.clear()（会清掉红色轨迹），只管理自己的 polyline 引用。
     val planWidthPx = with(LocalDensity.current) { 6.dp.toPx() }
@@ -249,6 +316,27 @@ fun RecordingScreen(
         }
     }
 
+    // F-REC-76 标记真的上图（F-REC-42）：
+    // 登顶红旗 / 用户标记橙水滴 / 提醒绿上箭头·橙下箭头 / 其余蓝点。
+    // 切 tripId 或 markers 变化时先 remove 旧 marker 再 add，绝不用 aMap.clear()（会清掉蓝线/红线）。
+    val markerRefs = remember { mutableListOf<Marker>() }
+    val summitCd = stringResource(CoreR.string.rec_marker_summit_cd)
+    LaunchedEffect(active?.tripId, active?.markers) {
+        val aMap = mapView.map
+        markerRefs.forEach { it.remove() }
+        markerRefs.clear()
+        val markers = active?.markers ?: return@LaunchedEffect
+        markers.forEach { m ->
+            val options = MarkerOptions()
+                .position(LatLng(m.latitude, m.longitude))
+                .icon(RecordingMarkerIcons.descriptor(m.type))
+                .anchor(0.5f, 0.5f)
+            // AMap Marker 是原生 View，无 Compose contentDescription；用 title 承载无障碍描述。
+            if (m.type == "SUMMIT") options.title(summitCd)
+            aMap.addMarker(options)?.let { markerRefs += it }
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize().background(GhColors.Bg)) {
         Box(
             modifier = Modifier
@@ -257,70 +345,92 @@ fun RecordingScreen(
         ) {
             AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
-            // ---- P-08 appbar（浮层）：记录名 + 提醒开关标签 ----
-            Row(
+            // ---- P-08 appbar（浮层）+ F-REC-76 异常状态行（appbar 下方，纯展示不影响采集）----
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = GhColors.Surface,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.weight(1f, fill = false),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = active?.name?.trim()?.ifEmpty { null }
-                            ?: stringResource(CoreR.string.rec_start_dialog_title),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                if (active != null) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (active.alertsEnabled) GhColors.TagBlueBg else GhColors.Surface2,
+                        color = GhColors.Surface,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
                         Text(
-                            text = stringResource(CoreR.string.rec_alert_tag) + ": " +
-                                stringResource(
-                                    if (active.alertsEnabled) CoreR.string.rec_alert_on else CoreR.string.rec_alert_off,
-                                ),
-                            fontSize = 12.sp,
-                            color = if (active.alertsEnabled) GhColors.TagBlueFg else GhColors.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            text = active?.name?.trim()?.ifEmpty { null }
+                                ?: stringResource(CoreR.string.rec_start_dialog_title),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    if (active != null) {
+                        // F-REC-76 提醒开关可操作：接线层传入 onToggleAlerts 后即可点击切换；
+                        // 未接入时保持只读标签（绝不伪造可切换状态）。
+                        val toggle = onToggleAlerts
+                        val alertsModifier = if (toggle != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(
+                                    onClickLabel = stringResource(CoreR.string.rec_alert_toggle),
+                                    role = Role.Button,
+                                ) { toggle(!active.alertsEnabled) }
+                        } else {
+                            Modifier
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active.alertsEnabled) GhColors.TagBlueBg else GhColors.Surface2,
+                            modifier = alertsModifier,
+                        ) {
+                            Text(
+                                text = stringResource(CoreR.string.rec_alert_tag) + ": " +
+                                    stringResource(
+                                        if (active.alertsEnabled) CoreR.string.rec_alert_on else CoreR.string.rec_alert_off,
+                                    ),
+                                fontSize = 12.sp,
+                                color = if (active.alertsEnabled) GhColors.TagBlueFg else GhColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
-            }
 
-            // F-REC-17：暂停浮层（原型：顶部居中深色胶囊）
-            if (active != null && !active.isRecording) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xCC1B1F24),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 64.dp),
-                ) {
-                    Text(
-                        text = stringResource(CoreR.string.rec_status_paused),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                if (warningText != null) {
+                    StatusBanner(text = warningText, count = warning.count)
+                }
+
+                // F-REC-17：暂停浮层（原型：顶部居中深色胶囊）
+                if (active != null && !active.isRecording) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC1B1F24),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(CoreR.string.rec_status_paused),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
 
         if (active != null) {
-            // ---- P-08 recstats：大数字两列 + 分隔 + 三列 ----
+            // ---- P-08 recstats：F-REC-76 补成 PRD 6.3.3 的 8 项（主区 2 + 次区 6 宫格）----
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = GhColors.Surface,
@@ -329,10 +439,24 @@ fun RecordingScreen(
                     .padding(horizontal = 12.dp),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row {
+                    // F-REC-15：点主指标区轮换主位（距离/时长/爬升），主位强调显示。
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(
+                                onClickLabel = stringResource(CoreR.string.rec_swap_hint),
+                                role = Role.Button,
+                            ) {
+                                primaryOrdinal = (primaryOrdinal + 1) % PrimaryMetric.values().size
+                                showSwapHint = false
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         BigStat(
-                            label = stringResource(CoreR.string.rec_stat_distance),
-                            value = Formatters.distanceText(active.distanceM),
+                            label = stringResource(metricLabelRes(metricsLayout.primary)),
+                            value = metricValue(metricsLayout.primary, active),
+                            emphasized = true,
                             modifier = Modifier.weight(1f),
                         )
                         Box(
@@ -342,29 +466,34 @@ fun RecordingScreen(
                                 .background(GhColors.Line2),
                         )
                         BigStat(
-                            label = stringResource(CoreR.string.rec_stat_duration),
-                            value = Formatters.durationText(active.movingDurationSec),
+                            label = stringResource(metricLabelRes(metricsLayout.companion)),
+                            value = metricValue(metricsLayout.companion, active),
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    // rec_swap_hint 一次提示：用户首次点击主指标区后消失，rememberSaveable 跨旋转保持。
+                    if (showSwapHint) {
+                        Text(
+                            text = stringResource(CoreR.string.rec_swap_hint),
+                            fontSize = 10.sp,
+                            color = GhColors.TextTertiary,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                     HorizontalDivider(color = GhColors.Line2, thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
-                    Row {
-                        SmallStat(
-                            label = stringResource(CoreR.string.rec_stat_altitude),
-                            value = active.currentAltitudeM?.let { Formatters.metersText(it) }
-                                ?: stringResource(CoreR.string.common_stat_unknown), // fuser 不可用显示「—」，绝不编造（PRD 6.1）
-                            modifier = Modifier.weight(1f),
-                        )
-                        SmallStat(
-                            label = stringResource(CoreR.string.rec_stat_climb),
-                            value = "+" + Formatters.metersText(active.ascentM),
-                            modifier = Modifier.weight(1f),
-                        )
-                        SmallStat(
-                            label = stringResource(CoreR.string.rec_stat_steps),
-                            value = if (active.stepCount >= 0) active.stepCount.toString() else stringResource(CoreR.string.common_stat_unknown),
-                            modifier = Modifier.weight(1f),
-                        )
+                    // 次指标：两行三列 6 宫格（可换行，不挤爆）。
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        metricsLayout.secondary.chunked(3).forEach { rowItems ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                rowItems.forEach { m ->
+                                    SmallStat(
+                                        label = stringResource(metricLabelRes(m)),
+                                        value = metricValue(m, active),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -657,16 +786,123 @@ fun RecordingScreen(
             },
         )
     }
+
+    // F-REC-54：电池优化白名单引导（只弹一次，用 ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS；
+    // 绝不申请 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS 权限）。
+    if (showBatteryDialog.value) {
+        AlertDialog(
+            onDismissRequest = { markBatteryPromptDone() },
+            title = { Text(stringResource(CoreR.string.rec_battery_title)) },
+            text = { Text(stringResource(CoreR.string.rec_battery_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    markBatteryPromptDone()
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                }) { Text(stringResource(CoreR.string.rec_battery_go)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { markBatteryPromptDone() }) {
+                    Text(stringResource(CoreR.string.rec_battery_later))
+                }
+            },
+        )
+    }
+}
+
+/** 指标标签资源（文案走 stringResource，禁止中文硬编码）。 */
+private fun metricLabelRes(metric: RecMetric): Int = when (metric) {
+    RecMetric.DISTANCE -> CoreR.string.rec_stat_distance
+    RecMetric.DURATION -> CoreR.string.rec_stat_duration
+    RecMetric.ASCENT -> CoreR.string.rec_stat_climb
+    RecMetric.DESCENT -> CoreR.string.rec_stat_descent
+    RecMetric.SPEED -> CoreR.string.rec_stat_speed
+    RecMetric.PACE -> CoreR.string.rec_stat_pace
+    RecMetric.ALTITUDE -> CoreR.string.rec_stat_altitude
+    RecMetric.STEPS -> CoreR.string.rec_stat_steps
+}
+
+/** 异常状态行文案资源。 */
+private fun warningLabelRes(w: RecordingWarning): Int = when (w) {
+    RecordingWarning.SERVICE -> CoreR.string.rec_warn_service
+    RecordingWarning.NO_FIX -> CoreR.string.rec_warn_no_fix
+    RecordingWarning.LOW_BATTERY -> CoreR.string.rec_warn_low_battery
+    RecordingWarning.OFFLINE -> CoreR.string.rec_warn_offline
+}
+
+/** 8 项指标取值；速度走 Formatters.speedText（m/s→km/h），配速走 Formatters.paceText，算不出显示「—」。 */
+@Composable
+private fun metricValue(metric: RecMetric, active: SessionState.Active): String {
+    val unknown = stringResource(CoreR.string.common_stat_unknown)
+    return when (metric) {
+        RecMetric.DISTANCE -> Formatters.distanceText(active.distanceM)
+        RecMetric.DURATION -> Formatters.durationText(active.movingDurationSec)
+        RecMetric.ASCENT -> "+" + Formatters.metersText(active.ascentM)
+        RecMetric.DESCENT -> "-" + Formatters.metersText(active.descentM)
+        RecMetric.SPEED -> Formatters.speedText(active.currentSpeedMps) ?: unknown
+        RecMetric.PACE -> Formatters.paceText(active.avgPaceSecPerKm?.toLong()) ?: unknown
+        RecMetric.ALTITUDE -> active.currentAltitudeM?.let { Formatters.metersText(it) } ?: unknown
+        RecMetric.STEPS -> if (active.stepCount >= 0) active.stepCount.toString() else unknown
+    }
+}
+
+/** F-REC-76 异常状态行：严重度最高一条 + 计数角标（纯展示，不得影响采集）。 */
+@Composable
+private fun StatusBanner(text: String, count: Int) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = GhColors.TagOrangeBg,
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(GhColors.Danger),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                color = GhColors.TagOrangeFg,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            if (count > 1) {
+                Surface(shape = RoundedCornerShape(999.dp), color = GhColors.Danger) {
+                    Text(
+                        text = count.toString(),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun BigStat(label: String, value: String, modifier: Modifier = Modifier) {
+private fun BigStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    emphasized: Boolean = false, // F-REC-15 主位强调
+) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = GhColors.TextPrimary,
+            fontSize = if (emphasized) 32.sp else 24.sp,
+            fontWeight = if (emphasized) FontWeight.ExtraBold else FontWeight.Bold,
+            color = if (emphasized) GhColors.Primary else GhColors.TextPrimary,
             textAlign = TextAlign.Center,
             maxLines = 1,
         )

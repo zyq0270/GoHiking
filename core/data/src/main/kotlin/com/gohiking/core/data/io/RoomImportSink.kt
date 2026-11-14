@@ -2,6 +2,8 @@ package com.gohiking.core.data.io
 
 import androidx.room.withTransaction
 import com.gohiking.core.database.GhDatabase
+import java.io.File
+import java.io.InputStream
 import javax.inject.Inject
 
 /**
@@ -9,6 +11,18 @@ import javax.inject.Inject
  * 中途异常回滚当前条目不留半条；OVERWRITE = 同事务先删后插。
  */
 class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSink {
+
+    /**
+     * F-IO-10：把备份包 `media/` 条目流式解到 [destDir]（App 私有目录，接线层传
+     * context.filesDir 子目录），返回 mediaId → 可重建引用的 file URI。
+     * 纯委托 [BackupBuilder.extractMedia]（流式、路径穿越拒绝、单文件上限、不进内存），
+     * 不改动 [putTrip] 的单条事务行为——默认导入路径（不含媒体）零变化。
+     */
+    fun extractMediaTo(
+        destDir: File,
+        zipInput: InputStream,
+        maxBytesPerFile: Long = BackupBuilder.MAX_MEDIA_FILE_BYTES,
+    ): Map<String, String> = BackupBuilder.extractMedia(zipInput, destDir, maxBytesPerFile)
 
     override suspend fun existingTripIds(ids: Collection<String>): Set<String> =
         if (ids.isEmpty()) emptySet() else db.tripDao().existingIds(ids.toList()).toSet()

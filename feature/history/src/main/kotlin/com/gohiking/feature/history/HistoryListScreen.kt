@@ -1,8 +1,11 @@
 package com.gohiking.feature.history
 
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,17 +18,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 // L-16：LazyListScope 的 items(count) 是成员方法，而带 key 的 items(List) 是扩展 —— 必须导入
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +54,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,26 +68,31 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gohiking.core.data.repository.TripRepository
+import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.model.WalkType
 import com.gohiking.core.resources.R as CoreR
 
 /**
- * P-10 记录列表（M1 最小切片）。导航宿主落地（DEV §5.4）后由 HistoryList Tab 承载；
- * 当前由 M1 壳临时挂载。滑动删除 / 多选批量操作 / 缩略图在 M3/M4 补齐。
+ * P-10 记录列表。v0.7 补齐：
+ * - 真轨迹缩略图（TrackPointDao 抽稀后 ≤40 点；空轨迹画占位灰线）；
+ * - 多选模式（长按行 / 顶部按钮进入）+ 批量导出所选（回调交给 app 层）；
+ * - 从其他 App 分享导入的引导文案（纯提示，不接线）。
  */
 @Composable
 fun HistoryListScreen(
     tripRepository: TripRepository,
     onBack: (() -> Unit)? = null, // Tab 模式无返回（P-10 appbar）
-    onOpenTrip: (String) -> Unit = {}, // M1 详情页接入；默认空实现保持兼容
+    onOpenTrip: (String) -> Unit = {},
     onStartRecording: (() -> Unit)? = null,
+    onBatchExport: (Set<String>) -> Unit = {}, // 选中的 tripId 集合（F-IO-02 / F-HIS-09）
+    trackPointDao: TrackPointDao? = null, // 只读 DAO（可选注入：真缩略图）
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度（空态「开始记录」回地图 Tab）
     modifier: Modifier = Modifier,
 ) {
     val viewModel: HistoryListViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { HistoryListViewModel(tripRepository) }
+            initializer { HistoryListViewModel(tripRepository, trackPointDao) }
         },
     )
     HistoryListContent(
@@ -84,22 +100,32 @@ fun HistoryListScreen(
         onBack = onBack,
         onOpenTrip = onOpenTrip,
         onStartRecording = onStartRecording,
+        onBatchExport = onBatchExport,
         extraBottomPadding = extraBottomPadding,
         modifier = modifier,
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HistoryListContent(
     viewModel: HistoryListViewModel,
     onBack: (() -> Unit)? = null, // Tab 模式无返回（P-10 appbar）
     onOpenTrip: (String) -> Unit,
     onStartRecording: (() -> Unit)? = null,
+    onBatchExport: (Set<String>) -> Unit,
     extraBottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val emptySelectionHint = stringResource(CoreR.string.hist_empty_selection)
     var deleteTarget by remember { mutableStateOf<TripRowUi?>(null) }
+
+    // v0.7：Open 是真实的一次性导航事件，Screen 收集后交给接线层的 onOpenTrip
+    LaunchedEffect(viewModel) {
+        viewModel.openTripEvent.collect { onOpenTrip(it) }
+    }
 
     Column(
         modifier = modifier
@@ -115,25 +141,45 @@ private fun HistoryListContent(
                 .padding(horizontal = 4.dp, vertical = 8.dp),
         ) {
             if (onBack != null) {
-            IconButton(onClick = onBack) {
-                // L-15：contentDescription = null 会让 TalkBack 只念「按钮」，无法操作
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(CoreR.string.common_action_back),
+                IconButton(onClick = onBack) {
+                    // L-15：contentDescription = null 会让 TalkBack 只念「按钮」，无法操作
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(CoreR.string.common_action_back),
+                    )
+                }
+            }
+            if (state.selectionMode) {
+                Text(
+                    text = stringResource(CoreR.string.hist_select_count, state.selectedIds.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { viewModel.onEvent(HistoryListEvent.SelectAll) }) {
+                    Text(stringResource(CoreR.string.common_select_all), maxLines = 1)
+                }
+                TextButton(onClick = { viewModel.onEvent(HistoryListEvent.CancelSelection) }) {
+                    Text(stringResource(CoreR.string.common_cancel_selection), maxLines = 1)
+                }
+            } else {
+                Text(
+                    text = stringResource(CoreR.string.common_tab_history),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                // 进入多选的「选择」入口。契约未备独立键，暂复用 common_select_all 作入口文案；
+                // 建议集成层补 common_select（Select / 选择）——见报告。
+                TextButton(onClick = { viewModel.onEvent(HistoryListEvent.EnterSelection()) }) {
+                    Text(stringResource(CoreR.string.common_select_all), maxLines = 1)
+                }
+                FilterChip(
+                    selected = state.groupByMonth,
+                    onClick = { viewModel.onEvent(HistoryListEvent.ToggleGroupByMonth) },
+                    label = { Text(stringResource(CoreR.string.history_group_by_month)) },
+                    modifier = Modifier.padding(end = 8.dp),
                 )
             }
-            }
-            Text(
-                text = stringResource(CoreR.string.common_tab_history),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            FilterChip(
-                selected = state.groupByMonth,
-                onClick = { viewModel.onEvent(HistoryListEvent.ToggleGroupByMonth) },
-                label = { Text(stringResource(CoreR.string.history_group_by_month)) },
-                modifier = Modifier.padding(end = 8.dp),
-            )
         }
 
         // P-10 汇总卡：次数 / 总距离 / 总时长 / 总爬升 四列指标
@@ -181,6 +227,14 @@ private fun HistoryListContent(
                 label = { Text(stringResource(CoreR.string.blind_history_filter)) },
             )
         }
+
+        // F-IO-23 从其他 App 分享导入的引导（纯文案，空态与列表底部都可见）
+        Text(
+            text = stringResource(CoreR.string.hist_import_hint),
+            fontSize = 11.sp,
+            color = GhColors.TextTertiary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+        )
 
         if (state.empty) {
             // P-10 空态：居中图标 + 标题 + 说明 + 开始记录入口
@@ -272,7 +326,8 @@ private fun HistoryListContent(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            // weight(1f) 而非 fillMaxSize()：底部批量导出栏需要共享剩余高度
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 horizontal = 12.dp, vertical = 4.dp + extraBottomPadding,
             ),
@@ -297,76 +352,143 @@ private fun HistoryListContent(
                         modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                     )
 
-                    is ListItem.Trip -> Surface(
-                        onClick = { onOpenTrip(item.trip.id) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TripThumb(modifier = Modifier.padding(start = 12.dp).size(52.dp))
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    is ListItem.Trip -> {
+                        val isSelected = item.trip.id in state.selectedIds
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) GhColors.Surface2 else GhColors.Surface,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.combinedClickable(
+                                    onClick = {
+                                        if (state.selectionMode) {
+                                            viewModel.onEvent(HistoryListEvent.ToggleSelect(item.trip.id))
+                                        } else {
+                                            viewModel.onEvent(HistoryListEvent.Open(item.trip.id))
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!state.selectionMode) {
+                                            viewModel.onEvent(HistoryListEvent.EnterSelection(item.trip.id))
+                                        }
+                                    },
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = item.trip.name,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
+                                if (state.selectionMode) {
+                                    // 多选：勾选指示占据缩略图位置（点击整行切换）
+                                    Box(
+                                        modifier = Modifier.padding(start = 12.dp).size(52.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSelected) {
+                                                Icons.Filled.Check
+                                            } else {
+                                                Icons.Filled.RadioButtonUnchecked
+                                            },
+                                            contentDescription = null,
+                                            tint = if (isSelected) GhColors.TagBlueFg else GhColors.TextTertiary,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                } else {
+                                    TripThumb(
+                                        item.trip.thumbPoints,
+                                        modifier = Modifier.padding(start = 12.dp).size(52.dp),
                                     )
-                                    // 盲步角标（盲步 F-BLIND-18）
-                                    if (item.trip.isBlind) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = GhColors.TagBlueBg,
-                                        ) {
-                                            Text(
-                                                text = stringResource(CoreR.string.blind_history_badge),
-                                                fontSize = 9.sp,
-                                                color = GhColors.TagBlueFg,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                            )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = item.trip.name,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                        // 盲步角标（盲步 F-BLIND-18）
+                                        if (item.trip.isBlind) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = GhColors.TagBlueBg,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(CoreR.string.blind_history_badge),
+                                                    fontSize = 9.sp,
+                                                    color = GhColors.TagBlueFg,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
                                         }
                                     }
+                                    Text(
+                                        text = item.trip.dateText,
+                                        fontSize = 11.sp,
+                                        color = GhColors.TextTertiary,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = listOf(
+                                            item.trip.durationText,
+                                            item.trip.distanceText,
+                                            "+" + item.trip.ascentText,
+                                            item.trip.paceText ?: stringResource(CoreR.string.common_stat_unknown),
+                                        ).joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = GhColors.TextSecondary,
+                                        maxLines = 1,
+                                    )
                                 }
-                                Text(
-                                    text = item.trip.dateText,
-                                    fontSize = 11.sp,
-                                    color = GhColors.TextTertiary,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = listOf(
-                                        item.trip.durationText,
-                                        item.trip.distanceText,
-                                        "+" + item.trip.ascentText,
-                                        item.trip.paceText ?: stringResource(CoreR.string.common_stat_unknown),
-                                    ).joinToString(" · "),
-                                    fontSize = 11.sp,
-                                    color = GhColors.TextSecondary,
-                                    maxLines = 1,
-                                )
+                                if (!state.selectionMode) {
+                                    IconButton(onClick = { deleteTarget = item.trip }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = stringResource(CoreR.string.common_action_delete),
+                                            tint = GhColors.TextTertiary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = GhColors.TextTertiary,
+                                        modifier = Modifier.padding(end = 8.dp).size(20.dp),
+                                    )
+                                } else {
+                                    Spacer(Modifier.width(12.dp))
+                                }
                             }
-                            IconButton(onClick = { deleteTarget = item.trip }) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = stringResource(CoreR.string.common_action_delete),
-                                    tint = GhColors.TextTertiary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Icon(
-                                Icons.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = GhColors.TextTertiary,
-                                modifier = Modifier.padding(end = 8.dp).size(20.dp),
-                            )
                         }
                     }
+                }
+            }
+        }
+
+        // 底部批量导出所选（F-IO-02 / F-HIS-09）：空选择给出提示，非空交给 onBatchExport
+        if (state.selectionMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .navigationBarsPadding(),
+            ) {
+                Button(
+                    onClick = {
+                        if (state.selectedIds.isEmpty()) {
+                            Toast.makeText(context, emptySelectionHint, Toast.LENGTH_SHORT).show()
+                        } else {
+                            onBatchExport(state.selectedIds)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(CoreR.string.hist_batch_export))
                 }
             }
         }
@@ -416,27 +538,60 @@ private fun SummaryCell(label: String, value: String, modifier: Modifier = Modif
     }
 }
 
-/** P-10 行程缩略图：简化轨迹（红实线，原型 miniTrack 同款走势）。 */
+/**
+ * P-10 行程真缩略图（v0.7）：用抽稀后的真实轨迹点归一化绘制，
+ * 空轨迹画一条明确的占位灰线（不伪装成真实轨迹）。hist_thumb_cd 供 TalkBack。
+ */
 @Composable
-private fun TripThumb(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
+private fun TripThumb(thumbPoints: List<Double>, modifier: Modifier = Modifier) {
+    val trackColor = GhColors.Track
+    val placeholderColor = GhColors.TextTertiary
+    val cd = stringResource(CoreR.string.hist_thumb_cd)
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(GhColors.Surface2)
+            .clearAndSetSemantics { contentDescription = cd },
+    ) {
         val w = size.width
         val h = size.height
-        val pts = listOf(
-            Offset(0.10f * w, 0.88f * h),
-            Offset(0.26f * w, 0.72f * h),
-            Offset(0.44f * w, 0.60f * h),
-            Offset(0.58f * w, 0.46f * h),
-            Offset(0.72f * w, 0.34f * h),
-            Offset(0.88f * w, 0.20f * h),
-        )
-        drawPath(
-            path = Path().apply {
-                moveTo(pts[0].x, pts[0].y)
-                pts.drop(1).forEach { lineTo(it.x, it.y) }
-            },
-            color = GhColors.Track,
-            style = Stroke(width = 2.5.dp.toPx()),
-        )
+        // thumbPoints = lat,lng,lat,lng…（HistoryLogic.buildThumbPoints 的输出）
+        val pts = (0 until thumbPoints.size / 2).map { i ->
+            thumbPoints[2 * i] to thumbPoints[2 * i + 1]
+        }
+        if (pts.size < 2) {
+            // 空轨迹：占位灰线，明确不是真实轨迹（不画假折线）
+            drawLine(
+                color = placeholderColor,
+                start = Offset(w * 0.18f, h * 0.72f),
+                end = Offset(w * 0.82f, h * 0.28f),
+                strokeWidth = 2.dp.toPx(),
+            )
+        } else {
+            val minLat = pts.minOf { it.first }
+            val maxLat = pts.maxOf { it.first }
+            val minLng = pts.minOf { it.second }
+            val maxLng = pts.maxOf { it.second }
+            val span = maxOf(maxLat - minLat, maxLng - minLng, 1e-9)
+            val scale = (minOf(w, h) * 0.82f) / span.toFloat()
+            val offsetX = (w - (maxLng - minLng).toFloat() * scale) / 2f
+            val offsetY = (h - (maxLat - minLat).toFloat() * scale) / 2f
+            fun map(lat: Double, lng: Double) = Offset(
+                offsetX + ((lng - minLng) * scale).toFloat(),
+                h - (offsetY + ((lat - minLat) * scale).toFloat()), // 纬度增大 = 画布向上
+            )
+            val first = map(pts[0].first, pts[0].second)
+            drawPath(
+                path = Path().apply {
+                    moveTo(first.x, first.y)
+                    pts.drop(1).forEach { (lat, lng) ->
+                        val o = map(lat, lng)
+                        lineTo(o.x, o.y)
+                    }
+                },
+                color = trackColor,
+                style = Stroke(width = 2.5.dp.toPx()),
+            )
+        }
     }
 }

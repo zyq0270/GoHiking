@@ -10,7 +10,47 @@ import android.view.WindowManager
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+
+/**
+ * 罗盘**三级可用性**（DEV §5.3.3 降级链）。
+ *
+ * - [RELATIVE_HEADING]：`TYPE_ROTATION_VECTOR` 可用 → 相对箭头（主路径，[CompassProvider.headingDeg] 有值）；
+ * - [ABSOLUTE_BEARING]：无旋转矢量，但加速度计 + 磁力计齐备 → 绝对方位角 + 文字方向降级；
+ * - [UNAVAILABLE]：连绝对方位角都拿不到 → 只显示剩余距离。
+ *
+ * 本枚举只描述「该走哪级」，具体 ②③ 的数据（文字方位 / 纯距离）由调用方按此分支处理。
+ */
+enum class CompassAvailability {
+    /** 相对朝向：可画「目标在设备哪个方向」的相对箭头 */
+    RELATIVE_HEADING,
+
+    /** 绝对方位角：加速度计 + 磁力计（或 GPS 航迹）给绝对方位角 + 文字方向 */
+    ABSOLUTE_BEARING,
+
+    /** 完全不可用：只显示剩余距离 */
+    UNAVAILABLE,
+    ;
+
+    companion object {
+        /**
+         * 纯判定：旋转矢量优先，其次「加速度 + 磁力」，都没有才完全不可用。
+         * 抽成纯函数便于 JVM 单测覆盖三级降级，无需 Android 传感器。
+         */
+        fun of(
+            hasRotationVector: Boolean,
+            hasAccelerometer: Boolean,
+            hasMagnetometer: Boolean,
+        ): CompassAvailability = when {
+            hasRotationVector -> RELATIVE_HEADING
+            hasAccelerometer && hasMagnetometer -> ABSOLUTE_BEARING
+            else -> UNAVAILABLE
+        }
+    }
+}
 
 /**
  * 罗盘源（盲步 F-BLIND-06 的方向箭头，PRE-6）。
@@ -24,7 +64,8 @@ import kotlinx.coroutines.flow.callbackFlow
  * ① `TYPE_ROTATION_VECTOR` 可用 → 相对箭头（主路径）
  * ② 不可用 → 调用方退化为「绝对方位角 + 文字方向」
  * ③ 两者都不可用 → 只显示剩余距离
- * 本类只负责①，②③由调用方（BlindTargetResolver / UI）处理。
+ * [CompassProvider.availability] 把当前设备落在哪一级明确告知调用方；本类只负责产出 ① 的
+ * 朝向数据，②③ 的展示仍由 UI/Resolver 处理。
  *
  * ## 生命周期
  * 与既有传感器一致（DEV §6.3）：**仅在盲步行走页存活时注册**，离开页面立即注销，
@@ -36,6 +77,9 @@ interface CompassProvider {
 
     /** 设备是否具备方向感知能力（决定 UI 走相对箭头还是绝对方位角降级） */
     val available: Boolean
+
+    /** 三级可用性（相对朝向 / 绝对方位角 / 完全不可用），供 UI 选择降级分支 */
+    val availability: StateFlow<CompassAvailability>
 
     /** 注销传感器监听（离开页面必须调用） */
     fun close()
@@ -59,6 +103,10 @@ class RotationVectorCompassProvider(
 
     /** 上一帧方位角，用于角度环绕插值（0°↔360° 边界不跳变） */
     private var lastAzimuth: Double? = null
+
+    /** 构造时按传感器能力解析三级可用性；仍保持工厂重建，横屏重映射不改成单例 */
+    override val availability: StateFlow<CompassAvailability> =
+        MutableStateFlow(resolveAvailability(sensorManager)).asStateFlow()
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -132,6 +180,15 @@ class RotationVectorCompassProvider(
             return RotationVectorCompassProvider(sm, rotation)
         }
 
+        /** 按三种传感器是否存在解析三级可用性；任一查询失败兜底为 UNAVAILABLE */
+        private fun resolveAvailability(sm: SensorManager): CompassAvailability = runCatching {
+            CompassAvailability.of(
+                hasRotationVector = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null,
+                hasAccelerometer = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null,
+                hasMagnetometer = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null,
+            )
+        }.getOrDefault(CompassAvailability.UNAVAILABLE)
+
         /**
          * 当前屏幕旋转（Surface.ROTATION_*）。
          * API 30+ 用 `Context.getDisplay()`；更早版本回退 `WindowManager.defaultDisplay`
@@ -166,11 +223,13 @@ fun interface CompassProviderFactory {
     fun create(): CompassProvider
 }
 
-/** 设备无方向传感器时的占位实现：始终不可用，调用方走绝对方位角降级 */
+/** 设备无方向传感器时的占位实现：三级可用性恒为 UNAVAILABLE，调用方走「仅显示剩余距离」降级 */
 object UnavailableCompassProvider : CompassProvider {
     private val flow = kotlinx.coroutines.flow.flowOf<Double?>(null)
     override val headingDeg: Flow<Double?> = flow
     override val available: Boolean = false
+    override val availability: StateFlow<CompassAvailability> =
+        MutableStateFlow(CompassAvailability.UNAVAILABLE).asStateFlow()
     override fun close() = Unit
 }
 

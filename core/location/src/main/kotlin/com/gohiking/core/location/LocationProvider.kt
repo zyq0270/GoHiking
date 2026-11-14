@@ -20,6 +20,22 @@ data class LocationFix(
 interface LocationProvider {
     val fixes: kotlinx.coroutines.flow.Flow<LocationFix>
     val droppedCount: Int // 回调 Channel 丢点计数（DROP_OLDEST），会话结束 diagnostics 可见
+
+    /**
+     * 最近一次**有效定位**的墙钟时间（毫秒）；无有效定位时为 null。
+     *
+     * 带默认实现（恒 null），因此**不破坏任何既有实现**；主备切换源
+     * SwitchingLocationProvider 会覆盖为主/备源任一出点的真实时间。
+     * 供 UI `collectAsState` 及设备诊断 `DeviceStatus.observe` 订阅，判断「是否已出点 / 定位是否过期」。
+     */
+    val lastFixAtMs: kotlinx.coroutines.flow.StateFlow<Long?> get() = NO_FIX_FLOW
+
     fun start(intervalMs: Long)
     fun stop()
+
+    companion object {
+        /** 恒 null 的默认流：不单独采集定位时间的实现共享此单一实例兜底 */
+        val NO_FIX_FLOW: kotlinx.coroutines.flow.StateFlow<Long?> =
+            kotlinx.coroutines.flow.MutableStateFlow(null)
+    }
 }

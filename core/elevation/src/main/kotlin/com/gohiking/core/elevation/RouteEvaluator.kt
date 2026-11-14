@@ -17,6 +17,7 @@ data class RouteMetrics(
     /** DEM 估算累计爬升；高程不可用为 null（绝不编造，DEV §4.7） */
     val ascentM: Double?,
     val descentM: Double?,
+    /** 采样点已知高程的**最大值**；高程不可用为 null（PRD 6.2.3 / F-PLAN-46「估算」标注） */
     val maxAltitudeM: Double?,
     val minAltitudeM: Double?,
     val elevationAvailable: Boolean,
@@ -26,7 +27,16 @@ data class RouteMetrics(
      * 绝不把缺口的爬升编造成 0 之后再当成完整值展示。
      */
     val elevationPartial: Boolean = false,
-)
+) {
+    /** UI 别名：DEM 估算累计爬升（与 [ascentM] 同源，绝不额外编造）。 */
+    val estimatedAscentM: Double? get() = ascentM
+
+    /** UI 别名：距离 ÷ 3.5 km/h 耗时秒（与 [estimatedDurationSec] 同源，复用既有口径）。 */
+    val durationSec: Long get() = estimatedDurationSec
+
+    /** UI 便捷：由「距离 + 爬升」综合评级（PRD 6.2.3 严格不等号）；爬升不可用时为 null（不编造）。 */
+    val difficulty: Difficulty? get() = ascentM?.let { RouteEvaluator.difficultyOf(distanceM, it) }
+}
 
 /**
  * 推荐线路评估（DEV §4.7）：

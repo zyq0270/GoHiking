@@ -1,7 +1,9 @@
 package com.gohiking.feature.settings
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -42,6 +45,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import com.gohiking.core.common.diag.GhDiagnostics
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 
@@ -56,13 +60,19 @@ data class IoActions(
  * 设置页（P-14，DEV §5.2）：6 分组 + 分组内 Switch/Select/Number 三种行。
  * 选择项用对话框单选（避免下拉菜单在 TV/手机上的焦点问题）；数字项用 ± 步进（v1 简化，DEV §5.2）。
  * 导出/导入入口由 M3-D feature:io 接入后追加到「数据」分组。
+ *
+ * v0.7.0：新增诊断日志分组与换机备份引导；[onExportDiagnostics] / [onBackupNow] 由 app 壳层接线
+ * （诊断日志 SAF 导出 / 立即触发全量 ZIP 备份），均带默认值，老调用点无需改动。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     settingsRepository: com.gohiking.core.datastore.SettingsRepository,
     hasBarometer: Boolean,
     onLanguageChanged: (String) -> Unit,
     ioActions: IoActions? = null,
+    onExportDiagnostics: () -> Unit = {},
+    onBackupNow: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
 ) {
@@ -80,6 +90,9 @@ fun SettingsScreen(
     var showResetConfirm by remember { mutableStateOf(false) }
     // F-SET-07：语音播报试听面板（动作行触发；面板自行持有 TTS 引擎）
     var showVoiceTest by remember { mutableStateOf(false) }
+    // v0.7.0：诊断日志体积。进入页面读一次，长按清除后重读刷新（GhDiagnostics 只访问应用私有目录）。
+    val context = LocalContext.current
+    var diagBytes by remember { mutableStateOf(GhDiagnostics.totalBytes(context)) }
 
     // N-11：targetSdk 35 强制 edge-to-edge；Tab 模式下无返回按钮（P-14 原型 appbar）
     Column(modifier = modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
@@ -121,7 +134,19 @@ fun SettingsScreen(
                         Column {
                             group.items.forEachIndexed { i, item ->
                                 when (item) {
-                                    is SettingItemUi.Switch -> SwitchRow(item) { viewModel.toggle(item.key, it) }
+                                    is SettingItemUi.Switch -> {
+                                        SwitchRow(item) { viewModel.toggle(item.key, it) }
+                                        // v0.7.0 F-IO-04：GPX 开关旁补说明，让用户知道 GPX 会丢哪些数据。
+                                        // 只加展示行，**不改开关的读写逻辑**（toggle/DataStore 原样保留）。
+                                        if (item.key == "io_gpx") {
+                                            Text(
+                                                text = stringResource(CoreR.string.hist_gpx_note),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = GhColors.TextSecondary,
+                                                modifier = Modifier.padding(bottom = 8.dp),
+                                            )
+                                        }
+                                    }
                                     is SettingItemUi.Select -> SelectRow(item) { selectTarget = item }
                                     is SettingItemUi.Number -> NumberRow(item) { delta ->
                                         viewModel.numberChanged(
@@ -157,6 +182,83 @@ fun SettingsScreen(
                             SettingsActionRow(stringResource(CoreR.string.io_backup), actions.onBackup)
                             HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
                             SettingsActionRow(stringResource(CoreR.string.io_import), actions.onImport)
+                        }
+                    }
+                }
+            }
+
+            // v0.7.0 诊断日志分组：显示当前日志体积（0 显示 set_diag_empty）；点击导出、长按清除并刷新。
+            // 导出成功提示 set_diag_exported 由 app 层在 onExportDiagnostics 回调里显示（本回调无返回值）。
+            item(key = "diag_group") {
+                Text(
+                    text = stringResource(CoreR.string.set_diag_group),
+                    fontSize = 13.sp,
+                    color = GhColors.TextSecondary,
+                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                )
+                Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = onExportDiagnostics,
+                                onLongClick = {
+                                    GhDiagnostics.clear(context)
+                                    diagBytes = GhDiagnostics.totalBytes(context)
+                                },
+                            )
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(CoreR.string.set_diag_title),
+                                fontSize = 15.sp,
+                                color = GhColors.TextPrimary,
+                            )
+                            Text(
+                                text = stringResource(CoreR.string.set_diag_export),
+                                fontSize = 12.sp,
+                                color = GhColors.TextSecondary,
+                            )
+                        }
+                        Text(
+                            text = if (diagBytes <= 0L) {
+                                stringResource(CoreR.string.set_diag_empty)
+                            } else {
+                                SettingsFormat.diagSizeText(diagBytes)
+                            },
+                            fontSize = 13.sp,
+                            color = GhColors.TextTertiary,
+                        )
+                    }
+                }
+            }
+
+            // v0.7.0 换机备份引导（数据保全）：纯提示 + 立即备份按钮，不改 allowBackup=false 的产品定位。
+            item(key = "data_backup_guide") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = GhColors.Surface,
+                    modifier = Modifier.padding(top = 12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(CoreR.string.set_data_backup_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhColors.TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onBackupNow) {
+                            Text(
+                                text = stringResource(CoreR.string.set_data_backup_now),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 package com.gohiking.feature.plan
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +80,7 @@ import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.elevation.ElevationRepository
 import com.gohiking.core.location.LocationProvider
 import com.gohiking.core.map.route.RouteSearchClient
+import com.gohiking.core.model.Difficulty
 import com.gohiking.core.resources.R as CoreR
 
 /**
@@ -108,6 +111,7 @@ fun PlanWizardScreen(
                     locationProvider = locationProvider,
                     queryElevation = elevationRepository::query,
                     appContext = context.applicationContext,
+                    elevationUnavailableReason = elevationRepository.lastUnavailableReason,
                 )
             }
         },
@@ -167,16 +171,18 @@ fun PlanWizardScreen(
         markerRefs.clear()
         markerTarget.value = mutableMapOf()
         markerWpIndex.value = mutableMapOf()
-        // 智能候选（浅蓝细线；选中深蓝粗线）——仅去程未定稿时显示，定稿后只画选中线
+        // 智能候选三色同屏（浅蓝 / 中蓝 / 青绿），选中统一深蓝粗线高亮（F-PLAN-10~16）
         if (!state.outboundReady) {
             state.candidates.forEachIndexed { i, c ->
                 if (c.path.points.size >= 2) {
                     val selected = i == state.chosenIndex
+                    val lineColor = if (selected) 0xFF1B4F9C.toInt()
+                    else WIZARD_CANDIDATE_COLORS[i % WIZARD_CANDIDATE_COLORS.size]
                     polylineRefs += aMap.addPolyline(
                         PolylineOptions()
                             .addAll(c.path.points)
                             .width(if (selected) trackWidthPx else candWidthPx)
-                            .color(if (selected) 0xFF1B4F9C.toInt() else 0x995FB6F5.toInt())
+                            .color(lineColor)
                             .zIndex(if (selected) 6f else 3f),
                     )
                 }
@@ -691,31 +697,33 @@ private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) 
                     fontSize = 12.sp,
                     color = GhColors.TextSecondary,
                 )
+                if (state.candidates.size < 3) {
+                    Text(
+                        text = stringResource(CoreR.string.plan_candidate_count, state.candidates.size),
+                        fontSize = 11.sp,
+                        color = GhColors.TextSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                // 方案名按候选数 + 距离/爬升排序打标（纯函数，杜绝硬编码「方案 A」中文常量）
+                val tags = assignCandidateTags(
+                    state.candidates.map {
+                        CandidateRankInfo(it.path.distanceM.toDouble(), it.metrics?.estimatedAscentM)
+                    },
+                )
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 6.dp),
                 ) {
                     items(state.candidates.size) { i ->
                         val chosen = i == state.chosenIndex
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (chosen) GhColors.TagBlueBg else GhColors.Surface2)
-                                .clickable { viewModel.chooseCandidate(i) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = candidateLabelOf(i),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (chosen) GhColors.TagBlueFg else GhColors.TextPrimary,
-                            )
-                            Text(
-                                text = Formatters.distanceText(state.candidates[i].path.distanceM.toDouble()),
-                                fontSize = 10.sp,
-                                color = GhColors.TextSecondary,
-                            )
-                        }
+                        CandidateCompareCard(
+                            candidate = state.candidates[i],
+                            label = candidateTagText(tags[i]),
+                            highlighted = chosen,
+                            dimmed = state.candidates.size > 1 && !chosen,
+                            onClick = { viewModel.chooseCandidate(i) },
+                        )
                     }
                 }
             }
@@ -955,6 +963,31 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
                 fontSize = 12.sp,
             )
         }
+        // 爬升/海拔/耗时/难度均为 DEM 估算（F-PLAN-46 估算标注语义）；不可用显示「—」/ plan_no_elevation，绝不编造
+        val unknown = stringResource(CoreR.string.plan_est_unknown)
+        SummaryRow(
+            stringResource(CoreR.string.plan_est_ascent),
+            state.estimatedAscentM?.let { Formatters.metersText(it) } ?: unknown,
+        )
+        SummaryRow(
+            stringResource(CoreR.string.plan_est_peak),
+            state.maxAltitudeM?.let { Formatters.metersText(it) } ?: unknown,
+        )
+        SummaryRow(
+            stringResource(CoreR.string.plan_est_duration),
+            state.durationSec?.let { Formatters.durationText(it) } ?: unknown,
+        )
+        SummaryRow(
+            stringResource(CoreR.string.plan_difficulty_label),
+            state.difficulty?.let { difficultyNameText(it) } ?: unknown,
+        )
+        if (state.elevationUnavailable) {
+            Text(
+                text = stringResource(CoreR.string.plan_no_elevation),
+                fontSize = 11.sp,
+                color = GhColors.TextSecondary,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = state.name,
@@ -990,8 +1023,119 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
     }
 }
 
-/** 候选方案名（方案 A/B/C…，DEV §4.8 特征命名随候选卡批次统一接入） */
-private fun candidateLabelOf(index: Int): String = "方案 " + ('A' + index)
+/** 向导候选三色（浅蓝 / 中蓝 / 青绿），选中统一深蓝粗线（F-PLAN-10~16）。 */
+private val WIZARD_CANDIDATE_COLORS = intArrayOf(
+    0x995FB6F5.toInt(), 0xCC2F80ED.toInt(), 0xCC27AE60.toInt(),
+)
+
+/** 返程候选方案名（去程用 assignCandidateTags 打标；此处按序给语义标签，杜绝硬编码中文）。 */
+@Composable
+private fun candidateLabelOf(index: Int): String = when (index) {
+    0 -> stringResource(CoreR.string.plan_candidate_best)
+    1 -> stringResource(CoreR.string.plan_candidate_shortest)
+    else -> stringResource(CoreR.string.plan_candidate_alt)
+}
+
+@Composable
+private fun candidateTagText(tag: CandidateTag): String = when (tag) {
+    CandidateTag.BEST -> stringResource(CoreR.string.plan_candidate_best)
+    CandidateTag.SHORTEST -> stringResource(CoreR.string.plan_candidate_shortest)
+    CandidateTag.GENTLE -> stringResource(CoreR.string.plan_candidate_gentle)
+    CandidateTag.ALT -> stringResource(CoreR.string.plan_candidate_alt)
+}
+
+/** 完整候选对比卡：方案名 + 距离 + 预计耗时 + 累计爬升（估算）+ 难度（F-PLAN-10~16）。 */
+@Composable
+private fun CandidateCompareCard(
+    candidate: RouteCandidate,
+    label: String,
+    highlighted: Boolean,
+    dimmed: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) GhColors.TagBlueBg else GhColors.Surface2,
+        border = if (highlighted) BorderStroke(2.dp, GhColors.Primary) else null,
+        modifier = Modifier
+            .width(168.dp)
+            .alpha(if (dimmed) 0.45f else 1f) // 点击高亮、其余淡出
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (highlighted) GhColors.TagBlueFg else GhColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
+                Text(
+                    text = Formatters.distanceText(candidate.path.distanceM.toDouble()),
+                    fontSize = 11.sp,
+                    color = GhColors.TextSecondary,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            CandidateStatRow(
+                stringResource(CoreR.string.plan_est_duration),
+                Formatters.durationText(candidate.path.durationS),
+            )
+            CandidateStatRow(
+                stringResource(CoreR.string.plan_est_ascent),
+                candidate.metrics?.estimatedAscentM?.let { Formatters.metersText(it) }
+                    ?: stringResource(CoreR.string.plan_est_unknown),
+            )
+            CandidateStatRow(
+                stringResource(CoreR.string.plan_difficulty_label),
+                candidateDifficultyText(candidate.difficulty),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CandidateStatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 10.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 10.sp, color = GhColors.TextPrimary, maxLines = 1)
+    }
+}
+
+@Composable
+private fun candidateDifficultyText(d: Difficulty?): String = when (d) {
+    Difficulty.EASY -> stringResource(CoreR.string.plan_difficulty_easy)
+    Difficulty.MODERATE -> stringResource(CoreR.string.plan_difficulty_moderate)
+    Difficulty.HARD -> stringResource(CoreR.string.plan_difficulty_hard)
+    Difficulty.CHALLENGING -> stringResource(CoreR.string.plan_difficulty_challenging)
+    null -> stringResource(CoreR.string.plan_est_unknown)
+}
+
+/** 第⑤步汇总 kv 行（标签走资源，值为真实估算或「—」）。 */
+@Composable
+private fun SummaryRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 12.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 12.sp, color = GhColors.TextPrimary, maxLines = 1)
+    }
+}
+
+@Composable
+private fun difficultyNameText(name: String): String = when (name) {
+    "EASY" -> stringResource(CoreR.string.plan_difficulty_easy)
+    "MODERATE" -> stringResource(CoreR.string.plan_difficulty_moderate)
+    "HARD" -> stringResource(CoreR.string.plan_difficulty_hard)
+    "CHALLENGING" -> stringResource(CoreR.string.plan_difficulty_challenging)
+    else -> stringResource(CoreR.string.plan_est_unknown)
+}
 
 /** 途经点序号 marker（紫色，与 PlanScreen 同款） */
 private fun numberedWizardBitmap(number: Int): android.graphics.Bitmap {

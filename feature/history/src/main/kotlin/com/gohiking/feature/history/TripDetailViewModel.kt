@@ -4,6 +4,7 @@ import timber.log.Timber
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.common.geo.PolylineSimplifier
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.data.media.MediaTripMatcher
@@ -11,9 +12,12 @@ import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.data.stats.GainSplit
 import com.gohiking.core.data.stats.KmSplit
 import com.gohiking.core.data.stats.Legs
+import com.gohiking.core.database.dao.BlindWalkDao
+import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
+import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.model.LatLngValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,15 +36,18 @@ import kotlinx.coroutines.launch
  * - trip 订阅 Flow：重命名 / 编辑备注后自动刷新（F-HIS-20 名称可编辑）；
  * - 点 / 标记 / 上下山切分一次拉取：渲染层抽稀（DEV 决策 11，数据库永远原始点）；
  * - legs 无登顶点为 null（F-REC-37），界面显示「没有登顶标记」。
+ *
+ * v0.7 补齐：关联计划（名称 + 蓝线）、盲步目标信息、盲步低精度点补绘、GPX 开关。
+ * DAO / Settings 全部由可选参数注入（默认 null → 对应能力优雅降级，绝不崩溃）。
  */
 data class TripDetailUiState(
     val trip: TripEntity? = null,
     val loading: Boolean = true,
-    /** 渲染用轨迹：每 segment 一条折线（quality==0，抽稀后），跨段绝不连线 */
+    /** 渲染用轨迹：每 segment 一条折线（普通记录 quality==0；盲步含 quality==1，抽稀后），跨段绝不连线 */
     val segments: List<List<LatLngValue>> = emptyList(),
     val markers: List<MarkerEntity> = emptyList(),
     val legs: Legs? = null,
-    /** F-HIS-23 海拔曲线（距离 m, 海拔 m），抽稀降采样后 ≤600 点 */
+    /** F-HIS-23 海拔曲线（累计距离 m, 海拔 m），抽稀降采样后 ≤600 点 */
     val altitudeSeries: List<Pair<Double, Double>> = emptyList(),
     /** F-HIS-25 分段表 */
     val kmSplits: List<KmSplit> = emptyList(),
@@ -53,6 +60,19 @@ data class TripDetailUiState(
     /** N-33：行程不存在（tripId 无效 / 已被导入 OVERWRITE 替换）。此前缺这个终态，
      *  页面会永远停在「加载中…」或标题栏下方一片空白。 */
     val notFound: Boolean = false,
+    /** 关联计划名（hist_plan_linked）；null = 未关联计划或计划已删除 */
+    val plannedRouteName: String? = null,
+    /** 关联计划蓝线：每个 leg 一条折线（解码 polylineJson），与红色轨迹同屏 */
+    val plannedSegments: List<List<LatLngValue>> = emptyList(),
+    /** 是否存在盲步记录（blind_walk 行） */
+    val hasBlindWalk: Boolean = false,
+    /** 盲步目标地点名；null / 空白 → 界面用 hist_blind_unknown */
+    val blindTargetLabel: String? = null,
+    /** 盲步目标坐标（GCJ-02） */
+    val blindTargetLat: Double? = null,
+    val blindTargetLng: Double? = null,
+    /** GPX 导出入口开关：设置 ioExtraFormats 含 GPX；读不到设置时保持默认 true（默认显示） */
+    val gpxEnabled: Boolean = true,
 )
 
 class TripDetailViewModel(
@@ -61,6 +81,10 @@ class TripDetailViewModel(
     private val tripId: String,
     /** 应用级 context 由壳层传入（media 权限与 MediaStore 访问用）；history 模块不引 Hilt */
     private val appContext: android.content.Context,
+    /** 只读 DAO / 设置，由接线层注入；不传则对应能力降级（计划/盲步信息省略、缩略图占位） */
+    private val blindWalkDao: BlindWalkDao? = null,
+    private val plannedRouteDao: PlannedRouteDao? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(TripDetailUiState())
@@ -114,6 +138,20 @@ class TripDetailViewModel(
                 _state.update { it.copy(loading = false) }
             }
         }
+        // GPX 入口开关随设置变化（F-IO-04）；未注入 SettingsRepository 时保持默认 true（默认显示）。
+        if (settingsRepository != null) {
+            viewModelScope.launch {
+                try {
+                    settingsRepository.settings.collect { s ->
+                        _state.update { it.copy(gpxEnabled = isGpxExportEnabled(s.ioExtraFormats)) }
+                    }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Timber.w(t, "设置订阅失败（GPX 入口保持默认显示）")
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             // N-25：整段 DB 读取此前无任何兜底，Room 一次抛错就是崩溃
             try {
@@ -127,41 +165,90 @@ class TripDetailViewModel(
     }
 
     private suspend fun loadDetailBody() {
-        val pts = repo.pointsOf(tripId).filter { it.quality == 0 }
-            val segs = ArrayList<List<LatLngValue>>()
-            var i = 0
-            while (i < pts.size) {
-                var j = i
-                while (j < pts.size && pts[j].segmentIndex == pts[i].segmentIndex) j++
-                val simplified = PolylineSimplifier.simplify(
-                    pts.subList(i, j).map { LatLngValue(it.latitude, it.longitude) },
-                    RENDER_EPSILON_M, // 详情页静态渲染固定容差；按缩放联动抽稀属 M4（DEV §4.5）
-                )
-                if (simplified.size >= 2) segs.add(simplified)
-                i = j
+        val trip = repo.byId(tripId)
+        val walkType = trip?.walkType ?: "NORMAL"
+        val allPts = repo.pointsOf(tripId)
+        // 统计 / 照片匹配口径不变：只取 quality==0（chartSeries、kmSplits 走仓库同一口径）
+        val basePts = allPts.filter { it.quality == 0 }
+        // 绘制口径：盲步纳入 quality==1 低精度点（只影响地图，不改任何数字）
+        val drawPts = allPts.filter { includeTrackPointForDraw(it.quality, walkType) }
+        val segs = ArrayList<List<LatLngValue>>()
+        var i = 0
+        while (i < drawPts.size) {
+            var j = i
+            while (j < drawPts.size && drawPts[j].segmentIndex == drawPts[i].segmentIndex) j++
+            val simplified = PolylineSimplifier.simplify(
+                drawPts.subList(i, j).map { LatLngValue(it.latitude, it.longitude) },
+                RENDER_EPSILON_M, // 详情页静态渲染固定容差；按缩放联动抽稀属 M4（DEV §4.5）
+            )
+            if (simplified.size >= 2) segs.add(simplified)
+            i = j
+        }
+        val markers = repo.markersOf(tripId)
+        val legs = repo.legs(tripId)
+        val altitudeSeries = repo.chartSeries(tripId)
+            .mapNotNull { row ->
+                val alt = row.altitude
+                val dist = row.distanceM
+                if (alt != null && dist != null) dist to alt else null
             }
-            val markers = repo.markersOf(tripId)
-            val legs = repo.legs(tripId)
-            val altitudeSeries = repo.chartSeries(tripId)
-                .mapNotNull { row ->
-                    val alt = row.altitude
-                    val dist = row.distanceM
-                    if (alt != null && dist != null) dist to alt else null
+            .downsample(MAX_CHART_POINTS)
+        val km = repo.kmSplits(tripId)
+        val gain = repo.gainSplits(tripId)
+
+        // 关联计划名 + 计划蓝线（plannedRouteDao 只读；未注入或读取失败时优雅降级为不显示）
+        var planName: String? = null
+        var planSegs: List<List<LatLngValue>> = emptyList()
+        val routeId = trip?.plannedRouteId
+        if (routeId != null && plannedRouteDao != null) {
+            val withLegs = runCatching { plannedRouteDao?.withLegs(routeId) }
+                .onFailure { Timber.w(it, "计划线路读取失败 routeId=%s", routeId) }
+                .getOrNull()
+            if (withLegs != null) {
+                planName = withLegs.route.name
+                planSegs = withLegs.legs.mapNotNull { leg ->
+                    runCatching { PolylineJson.decode(leg.polylineJson) }
+                        .onFailure { Timber.w(it, "计划 leg 折线解码失败") }
+                        .getOrNull()
+                        ?.takeIf { it.size >= 2 }
                 }
-                .downsample(MAX_CHART_POINTS)
-            val km = repo.kmSplits(tripId)
-            val gain = repo.gainSplits(tripId)
-            _state.update {
-                it.copy(
-                    segments = segs,
-                    markers = markers,
-                    legs = legs,
-                    altitudeSeries = altitudeSeries,
-                    kmSplits = km,
-                    gainSplits = gain,
-                )
             }
-            loadPhotos(pts)
+        }
+
+        // 盲步目标（blindWalkDao 只读；未注入或读取失败时优雅降级为不显示）
+        var hasBlind = false
+        var blindLabel: String? = null
+        var blindLat: Double? = null
+        var blindLng: Double? = null
+        if (blindWalkDao != null) {
+            val blind = runCatching { blindWalkDao?.byTripId(tripId) }
+                .onFailure { Timber.w(it, "盲步信息读取失败 tripId=%s", tripId) }
+                .getOrNull()
+            if (blind != null) {
+                hasBlind = true
+                blindLabel = blind.targetLabel
+                blindLat = blind.targetLat
+                blindLng = blind.targetLng
+            }
+        }
+
+        _state.update {
+            it.copy(
+                segments = segs,
+                markers = markers,
+                legs = legs,
+                altitudeSeries = altitudeSeries,
+                kmSplits = km,
+                gainSplits = gain,
+                plannedRouteName = planName,
+                plannedSegments = planSegs,
+                hasBlindWalk = hasBlind,
+                blindTargetLabel = blindLabel,
+                blindTargetLat = blindLat,
+                blindTargetLng = blindLng,
+            )
+        }
+        loadPhotos(basePts)
     }
 
     /**

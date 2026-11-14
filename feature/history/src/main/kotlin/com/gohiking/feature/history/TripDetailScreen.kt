@@ -1,5 +1,6 @@
 package com.gohiking.feature.history
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,10 +73,13 @@ import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.data.repository.TripRepository
+import com.gohiking.core.database.dao.BlindWalkDao
+import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.data.stats.LegSummary
+import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 import java.time.Instant
@@ -86,10 +90,13 @@ import java.util.Locale
 /**
  * 行程详情页（P-11 的 M1 最小切片）：
  * - F-HIS-20 顶部名称（可编辑）+ 日期；天气项可选，暂不做；
- * - F-HIS-21 地图区：红色轨迹（quality==0、按 segment 分段）+ 全部标记（登顶红 / 手动橙 F-REC-42）；
- * - F-HIS-22 概览区 12 项（口径已由保存时落库，DEV 决策 14）；
- * - F-HIS-26 上山/下山分段（无登顶点显示提示）；F-HIS-27 标记列表（点击地图定位）；
- * - F-HIS-30 操作栏：重命名 / 编辑备注 / 删除；导出 / 分享依赖 F-IO，M3 接入（按钮禁用占位）。
+ * - F-HIS-21 地图区：红色轨迹（按 segment 分段）+ 关联计划蓝线 + 全部标记；
+ * - F-HIS-22 概览区 12 项 + 关联计划名 / 盲步目标信息；
+ * - F-HIS-26 上山/下山分段；F-HIS-27 标记列表（点击地图定位）；
+ * - F-HIS-30 操作栏：重命名 / 编辑备注 / 删除 / 单条导出 / 分享 / 导出 GPX。
+ *
+ * v0.7：分享 / GPX / 批量导出由回调交给 app 层接线（SAF / ACTION_SEND），本模块
+ * 只负责触发与文案；DAO / Settings 由可选参数注入，不传时对应能力优雅降级。
  */
 @Composable
 fun TripDetailScreen(
@@ -99,13 +106,28 @@ fun TripDetailScreen(
     onBack: () -> Unit,
     onDeleted: () -> Unit,
     onExportTrip: ((tripId: String, tripName: String) -> Unit)? = null, // F-IO-01/F-HIS-30（M4 接线）
+    onShareTrip: (String, String) -> Unit = { _, _ -> }, // (tripId, name)：app 层 ACTION_SEND
+    onExportGpx: (String, String) -> Unit = { _, _ -> }, // (tripId, name)：app 层 SAF 写 GPX
+    blindWalkDao: BlindWalkDao? = null, // 只读 DAO（可选注入）
+    plannedRouteDao: PlannedRouteDao? = null, // 只读 DAO（可选注入）
+    settingsRepository: SettingsRepository? = null, // GPX 开关（可选注入，缺省默认显示）
     modifier: Modifier = Modifier,
 ) {
     val appContext = LocalContext.current.applicationContext
     val viewModel: TripDetailViewModel = viewModel(
         key = tripId,
         factory = viewModelFactory {
-            initializer { TripDetailViewModel(tripRepository, mediaRepository, tripId, appContext) }
+            initializer {
+                TripDetailViewModel(
+                    tripRepository,
+                    mediaRepository,
+                    tripId,
+                    appContext,
+                    blindWalkDao,
+                    plannedRouteDao,
+                    settingsRepository,
+                )
+            }
         },
     )
     TripDetailContent(
@@ -113,6 +135,8 @@ fun TripDetailScreen(
         onBack = onBack,
         onDeleted = onDeleted,
         onExportTrip = onExportTrip,
+        onShareTrip = onShareTrip,
+        onExportGpx = onExportGpx,
         modifier = modifier,
     )
 }
@@ -123,9 +147,13 @@ private fun TripDetailContent(
     onBack: () -> Unit,
     onDeleted: () -> Unit,
     onExportTrip: ((tripId: String, tripName: String) -> Unit)?,
+    onShareTrip: (String, String) -> Unit,
+    onExportGpx: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val gpxNote = stringResource(CoreR.string.hist_gpx_note)
     var focusMarker by remember { mutableStateOf<MarkerEntity?>(null) }
     var showRename by remember { mutableStateOf(false) }
     var showNote by remember { mutableStateOf(false) }
@@ -214,6 +242,7 @@ private fun TripDetailContent(
         // F-HIS-21 地图区（P-11 原型：固定高度，切 Tab 时保持可见，标记点击定位 F-HIS-27）
         TripMap(
             segments = state.segments,
+            plannedSegments = state.plannedSegments,
             markers = state.markers,
             focus = focusMarker,
             modifier = Modifier
@@ -252,6 +281,10 @@ private fun TripDetailContent(
                 DetailTab.OVERVIEW -> {
                     // F-HIS-22 概览 12 项 + F-HIS-26 上山/下山（原型 ov 含去程/返程）
                     item { OverviewGrid(trip) }
+                    // 关联计划 / 盲步目标（v0.7）：两者都没有时不占空 item
+                    if (state.plannedRouteName != null || state.hasBlindWalk) {
+                        item { LinkedInfoBlock(state) }
+                    }
                     item { SectionTitle(stringResource(CoreR.string.hist_detail_section_legs)) }
                     item {
                         val legs = state.legs
@@ -371,7 +404,7 @@ private fun TripDetailContent(
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .navigationBarsPadding(),
         ) {
-            // F-IO-01 单条导出（M4 接线）；分享属后续版本
+            // F-IO-01 单条导出（M4 接线）
             OutlinedButton(
                 enabled = onExportTrip != null,
                 onClick = { onExportTrip?.invoke(trip.id, trip.name) },
@@ -379,8 +412,25 @@ private fun TripDetailContent(
             ) {
                 Text(stringResource(CoreR.string.hist_detail_action_export), maxLines = 1)
             }
-            OutlinedButton(enabled = false, onClick = {}, modifier = Modifier.weight(1f)) {
+            // 分享按钮复活（v0.7）：app 层负责 ACTION_SEND
+            OutlinedButton(
+                onClick = { onShareTrip(trip.id, trip.name) },
+                modifier = Modifier.weight(1f),
+            ) {
                 Text(stringResource(CoreR.string.hist_detail_action_share), maxLines = 1)
+            }
+            // 导出 GPX（F-IO-04 / F-IO-16）：开关仅由设置 ioExtraFormats 决定；
+            // 触发后用 Toast 提示 GPX 丢弃项说明，写入由 app 层 SAF 接线。
+            if (state.gpxEnabled) {
+                OutlinedButton(
+                    onClick = {
+                        onExportGpx(trip.id, trip.name)
+                        Toast.makeText(context, gpxNote, Toast.LENGTH_LONG).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(CoreR.string.common_export_gpx), maxLines = 1)
+                }
             }
         }
     }
@@ -459,6 +509,40 @@ private fun TripDetailContent(
     }
 }
 
+/** 关联计划名 + 盲步目标/坐标（v0.7）；两者皆无时由调用方不渲染本块。 */
+@Composable
+private fun LinkedInfoBlock(state: TripDetailUiState) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        state.plannedRouteName?.let { name ->
+            Text(
+                text = stringResource(CoreR.string.hist_plan_linked, name),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        if (state.hasBlindWalk) {
+            val target = state.blindTargetLabel?.takeIf { it.isNotBlank() }
+                ?: stringResource(CoreR.string.hist_blind_unknown)
+            Text(
+                text = stringResource(CoreR.string.hist_blind_target, target),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            val lat = state.blindTargetLat
+            val lng = state.blindTargetLng
+            if (lat != null && lng != null) {
+                // 坐标是数值而非文案，直接按 GCJ-02 小数度格式化显示
+                Text(
+                    text = String.format(Locale.ROOT, "%.5f, %.5f", lat, lng),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 /** F-HIS-28 / F-MEDIA-40 照片缩略图条（横向滑动）；视频首帧 + 播放角标 + 时长（F-MEDIA-22）。 */
 @Composable
 private fun MediaStrip(photos: List<MediaIndexEntity>, modifier: Modifier = Modifier) {
@@ -513,10 +597,11 @@ private fun MediaStrip(photos: List<MediaIndexEntity>, modifier: Modifier = Modi
     }
 }
 
-/** 地图（F-HIS-21）：红色轨迹按 segment 分段绘制（跨段不连线），标记按类型着色。 */
+/** 地图（F-HIS-21）：红色轨迹按 segment 分段绘制（跨段不连线），关联计划画蓝色 Polyline，标记按类型着色。 */
 @Composable
 private fun TripMap(
     segments: List<List<com.gohiking.core.model.LatLngValue>>,
+    plannedSegments: List<List<com.gohiking.core.model.LatLngValue>>,
     markers: List<MarkerEntity>,
     focus: MarkerEntity?,
     modifier: Modifier = Modifier,
@@ -555,7 +640,7 @@ private fun TripMap(
     }
 
     // 数据就绪后重建 overlay（每次都全量重建，量级 = 抽稀后点数 + 标记数，无性能问题）
-    LaunchedEffect(segments, markers) {
+    LaunchedEffect(segments, plannedSegments, markers) {
         val aMap = mapView.map
         aMap.clear()
         val all = ArrayList<LatLng>()
@@ -568,6 +653,19 @@ private fun TripMap(
                         .addAll(latLngs)
                         .width(trackWidthPx)
                         .color(TRACK_RED), // 红色轨迹 #E24B4A（F-REC-03 / F-HIS-21）
+                )
+            }
+        }
+        // v0.7：关联计划蓝线（解码 planned_leg.polylineJson），与红轨迹同屏、同 bounds
+        for (seg in plannedSegments) {
+            val latLngs = seg.map { LatLng(it.latitude, it.longitude) }
+            all.addAll(latLngs)
+            if (latLngs.size >= 2) {
+                aMap.addPolyline(
+                    PolylineOptions()
+                        .addAll(latLngs)
+                        .width(trackWidthPx)
+                        .color(PLAN_BLUE),
                 )
             }
         }
@@ -747,6 +845,7 @@ private fun markerTypeColor(type: String) = when (type) {
 }
 
 private val TRACK_RED = 0xFFE24B4A.toInt() // PRD F-REC-03 权威色值
+private val PLAN_BLUE = 0xFF1E88E5.toInt() // 关联计划线（v0.7，与红轨迹同屏）
 
 // DateTimeFormatter 线程安全且不可变，无需 ThreadLocal（K2 起 SimpleDateFormat?.get() 可空告警）
 private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)

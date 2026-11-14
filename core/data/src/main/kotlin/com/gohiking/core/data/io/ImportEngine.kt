@@ -104,6 +104,7 @@ class ImportEngine(private val sink: ImportSink) {
         files: List<ParsedFile>,
         policy: ConflictPolicy = ConflictPolicy.SKIP,
         decisions: Map<String, ConflictPolicy> = emptyMap(),
+        restoredMedia: Map<String, String> = emptyMap(),
         onProgress: suspend (Int, Int) -> Unit = { _, _ -> },
     ): ImportReport {
         val items = mutableListOf<ItemResult>()
@@ -177,7 +178,7 @@ class ImportEngine(private val sink: ImportSink) {
                     )
                     continue
                 }
-                val bundle = toTripBundle(f.envelope)
+                val bundle = toTripBundle(f.envelope, restoredMedia)
                 val finalBundle = if (existing.isNotEmpty() && effective == ConflictPolicy.DUPLICATE) {
                     // F-IO「保留两者」：新 id 重建 bundle
                     bundle.reid(UUID.randomUUID().toString())
@@ -225,7 +226,10 @@ class ImportEngine(private val sink: ImportSink) {
         return "FINISHED"
     }
 
-    internal fun toTripBundle(envelope: TripEnvelope): TripBundle {
+    internal fun toTripBundle(
+        envelope: TripEnvelope,
+        restoredMedia: Map<String, String> = emptyMap(),
+    ): TripBundle {
         val t = envelope.trip
         val fileCrs = t.crs ?: WGS84 // 缺失按 WGS-84（PRD 7.5）
         val toGcj: (Double, Double) -> Pair<Double, Double> = when (fileCrs) {
@@ -398,7 +402,9 @@ class ImportEngine(private val sink: ImportSink) {
             com.gohiking.core.database.entity.MediaRefEntity(
                 id = m.id ?: UUID.randomUUID().toString(),
                 tripId = t.id,
-                uri = m.uri ?: "",
+                // F-IO-10：命中落地媒体则重建引用为 file URI；未命中（原 URI 找不到 /
+                // 备份不含媒体）保留原引用，绝不写空串、绝不崩溃。
+                uri = restoredMedia[m.id ?: ""] ?: m.uri ?: "",
                 fileName = m.fileName,
                 note = m.note,
                 mediaType = m.type,

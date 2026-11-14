@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.gohiking.core.common.coroutine.ApplicationScope
+import com.gohiking.core.common.diag.GhDiagnostics
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.resources.R as CoreR
 import dagger.hilt.android.AndroidEntryPoint
@@ -168,7 +169,9 @@ class RecordingService : Service() {
         } else {
             builder.addAction(0, getString(CoreR.string.rec_action_pause), servicePendingIntent(ACTION_PAUSE))
         }
-        builder.addAction(0, getString(CoreR.string.rec_action_stop), servicePendingIntent(ACTION_STOP))
+        // 通知栏「停止」实际是「停止并自动保存」（onStartCommand 里 stop()+save()），
+        // 与 UI「保存 / 丢弃」对话框语义易混淆 → 改用现有「停止并保存」文案，不新增资源键。
+        builder.addAction(0, getString(CoreR.string.rec_stop_confirm), servicePendingIntent(ACTION_STOP))
         return builder.build()
     }
 
@@ -200,6 +203,32 @@ class RecordingService : Service() {
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, RecordingService::class.java))
+        }
+
+        /**
+         * 带异常兜底的启动（F-REC-50）：Android 12+ 后台启动前台服务会抛
+         * ForegroundServiceStartNotAllowedException（API 31+，IllegalStateException 子类）；
+         * 权限缺失 / ROM 限制会抛 SecurityException。捕获后记诊断日志并返回 false，
+         * 绝不把「开始记录」流程带崩。原 [start] 保持不变。
+         */
+        fun startChecked(context: Context): Boolean = try {
+            start(context)
+            true
+        } catch (t: SecurityException) {
+            reportStartFailure("SecurityException", t)
+            false
+        } catch (t: Throwable) {
+            // ForegroundServiceStartNotAllowedException 等统一兜底（不直接引用该类，兼容 minSdk 26）
+            reportStartFailure(t.javaClass.simpleName, t)
+            false
+        }
+
+        private fun reportStartFailure(kind: String, t: Throwable) {
+            // 优先记 GhDiagnostics（若可用），否则至少 Timber 落日志；两者都包兜底，绝不二次抛异常
+            runCatching {
+                GhDiagnostics.record("RecordingService", "startChecked failed: $kind ${t.message}")
+            }
+            Timber.e(t, "前台服务启动失败 kind=%s", kind)
         }
 
         fun stop(context: Context) {

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -39,6 +41,16 @@ class SwitchingLocationProvider(
     private val _dropped = MutableStateFlow(0)
     override val droppedCount: Int get() = _dropped.value
 
+    private val _lastFixAtMs = MutableStateFlow<Long?>(null)
+
+    /**
+     * 最近一次**有效定位**时间（主源或备源任一出点即更新），供 UI 与
+     * `DeviceStatus.observe` 判断「是否已出点 / 定位是否过期」。
+     * 用墙钟 `System.currentTimeMillis()` 而非 `fix.timestampMs`：与 stale 判定的
+     * nowMs、以及 watchdog 的 lastValidFixAtMs 保持同一时钟，避免 GPS 时钟偏差导致误判。
+     */
+    override val lastFixAtMs: StateFlow<Long?> = _lastFixAtMs.asStateFlow()
+
     @Volatile
     private var usingBackup = false
 
@@ -62,6 +74,8 @@ class SwitchingLocationProvider(
         primaryCollectJob?.cancel()
         primaryCollectJob = scope.launch {
             primary.fixes.collect { fix ->
+                // 主源只在 errorCode==0 时 emit，故每个 fix 都是有效定位。
+                _lastFixAtMs.value = System.currentTimeMillis()
                 if (!usingBackup) {
                     if (!_fixes.tryEmit(fix)) _dropped.update { it + 1 }
                 } else {
@@ -123,6 +137,8 @@ class SwitchingLocationProvider(
         val b = backup ?: return
         backupCollectJob = scope.launch {
             b.fixes.collect { fix ->
+                // Fused 每个回调都带有效坐标，同样记为一次有效定位。
+                _lastFixAtMs.value = System.currentTimeMillis()
                 if (usingBackup && !_fixes.tryEmit(fix)) _dropped.update { it + 1 }
             }
         }

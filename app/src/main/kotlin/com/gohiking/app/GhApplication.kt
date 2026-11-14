@@ -1,6 +1,7 @@
 package com.gohiking.app
 
 import android.app.Application
+import com.gohiking.core.common.diag.GhDiagnostics
 import dagger.hilt.android.HiltAndroidApp
 import timber.log.Timber
 
@@ -19,5 +20,8 @@ class GhApplication : Application() {
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
+        // v0.7.0：全局崩溃/诊断记录。只在 Timber 之后注册一个 UncaughtExceptionHandler，
+        // 不初始化任何 SDK、不联网、不加权限 —— 隐私同意时序保持原样（仍由 Gate 收口）。
+        GhDiagnostics.install(this)
     }
 }

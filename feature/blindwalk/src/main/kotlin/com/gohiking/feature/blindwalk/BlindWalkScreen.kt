@@ -1,6 +1,8 @@
 package com.gohiking.feature.blindwalk
 
 import android.app.Activity
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.view.MotionEvent
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import android.widget.Toast
@@ -92,10 +94,12 @@ import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.location.LocationFix
+import com.gohiking.core.location.compass.CompassAvailability
 import com.gohiking.core.location.compass.CompassCardinal
 import com.gohiking.core.map.location.ProviderLocationSource
 import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.resources.R as CoreR
+import java.time.LocalTime
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -183,6 +187,8 @@ fun BlindWalkScreen(
     /** 「再走一个」：由调用方生成新目标并启动新一场盲步；返回 false 表示生成失败 */
     onStartAnother: suspend () -> Boolean,
     modifier: Modifier = Modifier,
+    /** 「走不到 / 换个目标」（F-BLIND-27）：由 app 层重新生成目标并保持在行走页；默认空实现，向后兼容 */
+    onChangeTarget: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -191,6 +197,27 @@ fun BlindWalkScreen(
     val walkedPathSegments by viewModel.walkedPathSegments.collectAsStateWithLifecycle()
     val revealPlaceName by viewModel.revealPlaceName.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // 罗盘三级可用性（F-BLIND-06）：等价于 `CompassProvider.availability` 的静态解析
+    // （RotationVectorCompassProvider 构造时用的就是 `CompassAvailability.of(三种传感器是否存在)`）。
+    // 设备传感器能力在页面存活期间不变，故 remember 一次；不另起罗盘监听、不耗电。
+    val compassAvailability = remember {
+        val sm = context.getSystemService(SensorManager::class.java)
+        if (sm == null) {
+            CompassAvailability.UNAVAILABLE
+        } else {
+            CompassAvailability.of(
+                hasRotationVector = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null,
+                hasAccelerometer = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null,
+                hasMagnetometer = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null,
+            )
+        }
+    }
+    // 夜间安全提示（F-BLIND-23）：22:00–06:00，判定抽成纯函数 isNight(hour, minute)
+    val nightHint = remember {
+        val now = LocalTime.now()
+        isNight(now.hour, now.minute)
+    }
 
     var pendingDraft by remember { mutableStateOf<TripDraft?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -443,27 +470,42 @@ fun BlindWalkScreen(
                 .padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 箭头 96dp：相对设备朝向（罗盘不可用时降级为「绝对方位角 + 文字方向」）
-            val relative = state.relativeBearingDeg
-            if (relative != null) {
-                Icon(
-                    Icons.Filled.Navigation,
-                    contentDescription = null,
-                    tint = GhColors.Primary,
-                    modifier = Modifier
-                        .size(96.dp)
-                        .rotate(relative.toFloat()),
-                )
-                Spacer(Modifier.height(8.dp))
-            } else {
-                // 降级：不显示旋转箭头，显示绝对方位角 + 文字方向
-                Text(
-                    text = absoluteBearingText(state.absoluteBearingDeg),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = GhColors.TextPrimary,
-                )
-                Spacer(Modifier.height(16.dp))
+            // 方向区：按罗盘三级可用性（F-BLIND-06）渲染，分支判定抽成纯函数 compassRenderMode
+            when (compassRenderMode(compassAvailability, state.relativeBearingDeg)) {
+                CompassRenderMode.RELATIVE_ARROW -> {
+                    // ① 相对箭头：旋转到「目标相对设备朝向」的角度（纯函数保证此分支角度非 null）
+                    Icon(
+                        Icons.Filled.Navigation,
+                        contentDescription = null,
+                        tint = GhColors.Primary,
+                        modifier = Modifier
+                            .size(96.dp)
+                            .rotate(requireNotNull(state.relativeBearingDeg).toFloat()),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                CompassRenderMode.ABSOLUTE_BEARING -> {
+                    // ② 绝对方位角 + 文字方向（无相对朝向传感器时的降级）
+                    Text(
+                        text = absoluteBearingText(state.absoluteBearingDeg),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
+                CompassRenderMode.DISTANCE_ONLY -> {
+                    // ③ 完全不可用：只显示距离，隐藏箭头与方位角文字（不静默失败）
+                    if (state.active) {
+                        Text(
+                            text = stringResource(CoreR.string.blind_compass_none),
+                            fontSize = 11.sp,
+                            color = GhColors.TextTertiary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                    }
+                }
             }
 
             // 沿规划路线的转向提示（F-BLIND-05）：上面的大箭头指向「路线前方引导点」，
@@ -490,6 +532,14 @@ fun BlindWalkScreen(
                 text = stringResource(CoreR.string.blind_remaining),
                 fontSize = 13.sp,
                 color = GhColors.TextSecondary,
+            )
+            // 副行：直线剩余距离（PRD v1.28 F-BLIND-05 新增副指标；null → 「—」，单位跟随设置）
+            Text(
+                text = stringResource(CoreR.string.blind_straight_label) + " " +
+                    state.straightRemainingDistanceText,
+                fontSize = 12.sp,
+                color = GhColors.TextTertiary,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(12.dp))
             Text(
@@ -518,11 +568,33 @@ fun BlindWalkScreen(
                 )
             }
 
-            // 罗盘不可用提示（降级链③：只显示剩余距离 + 说明，不静默失败）
-            if (!state.compassAvailable && state.active) {
+            // 定位丢失（行走期）：显示可读提示，不空转（生成期 8s 超时仍走 BlindStartDialog 的可读失败原因）
+            if (state.gpsSearching && state.active) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = stringResource(CoreR.string.blind_compass_unavailable),
+                    text = stringResource(CoreR.string.blind_gps_searching),
+                    fontSize = 11.sp,
+                    color = GhColors.TextTertiary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // 夜间安全提示（F-BLIND-23）：22:00–06:00
+            if (nightHint && state.active) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(CoreR.string.blind_night_hint),
+                    fontSize = 11.sp,
+                    color = GhColors.TextTertiary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // 运动方式差异可见：BIKE 模式下距离档位已按骑行调整（core:map 让 mode 真实参与生成）
+            if (state.bikeMode && state.active) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(CoreR.string.blind_bike_hint),
                     fontSize = 11.sp,
                     color = GhColors.TextTertiary,
                     textAlign = TextAlign.Center,
@@ -657,6 +729,9 @@ fun BlindWalkScreen(
             ascentText = state.ascentText,
             avgPaceText = state.avgPaceText,
             plannedRouteDao = plannedRouteDao,
+            planPathPoints = state.planPathPoints,
+            startLat = state.startLat,
+            startLng = state.startLng,
             onAgain = {
                 scope.launch {
                     busy = true
@@ -740,6 +815,32 @@ fun BlindWalkScreen(
                         onFinished()
                     }
                 }) { Text(stringResource(CoreR.string.rec_action_discard)) }
+            },
+        )
+    }
+
+    // ---- 走不到 / 换目标（F-BLIND-27）：只弹建议，绝不自动结束 / 自动换目标 ----
+    if (state.unreachable && state.active && !state.revealed) {
+        AlertDialog(
+            onDismissRequest = { /* 必须做出选择，不随手划掉 */ },
+            title = { Text(stringResource(CoreR.string.blind_unreachable_title)) },
+            text = { Text(stringResource(CoreR.string.blind_unreachable_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.dismissUnreachable()
+                    onChangeTarget()
+                }) { Text(stringResource(CoreR.string.blind_change_target)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    viewModel.dismissUnreachable()
+                    // 结束 → 走现有「保存 / 丢弃」确认流程（与底部「结束本次」点击同款）
+                    scope.launch {
+                        busy = true
+                        pendingDraft = viewModel.stop()
+                        busy = false
+                    }
+                }) { Text(stringResource(CoreR.string.blind_off_route_action)) }
             },
         )
     }

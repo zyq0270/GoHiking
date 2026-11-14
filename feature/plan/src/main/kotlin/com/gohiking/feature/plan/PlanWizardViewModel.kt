@@ -80,6 +80,12 @@ data class WizardUiState(
     val savedRouteId: String? = null,
     val name: String = "",
     val note: String = "",
+    // 第⑤步汇总：save 时 RouteEvaluator 评估结果暴露（H-06 不可用为 null，绝不编造）
+    val estimatedAscentM: Double? = null,      // 累计爬升（估算），去程+返程合计
+    val maxAltitudeM: Double? = null,           // 最高海拔（估算）
+    val difficulty: String? = null,             // Difficulty.name；爬升不可用为 null
+    val durationSec: Long? = null,              // 预计耗时（估算），秒；算不出为 null
+    val elevationUnavailable: Boolean = false,  // 高程不可用 → plan_no_elevation / —
 ) {
     val hasReturn: Boolean get() = returnReady && returnPoints.isNotEmpty()
 }
@@ -91,6 +97,8 @@ class PlanWizardViewModel(
     private val locationProvider: LocationProvider,
     private val queryElevation: suspend (List<LatLngValue>) -> GhResult<List<Double?>>,
     private val appContext: android.content.Context,
+    /** core:elevation 本轮新增：高程不可用原因（StateFlow<String?>），供汇总判断「—」/ plan_no_elevation。带默认值，不影响既有调用点。 */
+    private val elevationUnavailableReason: StateFlow<String?>? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(WizardUiState())
@@ -99,9 +107,51 @@ class PlanWizardViewModel(
     private var planJob: Job? = null
     private var searchJob: Job? = null
     private var snapJob: Job? = null
+    private var summaryJob: Job? = null
 
     fun setStep(step: WizardStep) {
         _state.update { it.copy(step = step) }
+        // 进入第⑤步：提前评估爬升/海拔/耗时/难度，让汇总页立刻可见
+        if (step == WizardStep.SAVE) prepareSummary()
+    }
+
+    /**
+     * 第⑤步汇总评估：对去程/返程折线跑 RouteEvaluator，把结果暴露到 UiState。
+     * 与 save() 落库用同一 queryElevation；高程不可用时字段为 null / elevationUnavailable=true，
+     * UI 显示「—」或 plan_no_elevation，绝不编造（H-06 / F-PLAN-46）。
+     */
+    private fun prepareSummary() {
+        val st = _state.value
+        val outPts = st.outboundPoints.map { LatLngValue(it.latitude, it.longitude) }
+        val retPts = st.returnPoints.map { LatLngValue(it.latitude, it.longitude) }
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
+            val out = if (outPts.size >= 2) {
+                runCatching { RouteEvaluator.evaluate(outPts, queryElevation) }.getOrNull()
+            } else null
+            val ret = if (retPts.size >= 2) {
+                runCatching { RouteEvaluator.evaluate(retPts, queryElevation) }.getOrNull()
+            } else null
+            applyMetrics(out, ret)
+        }
+    }
+
+    /** 合并两段 RouteMetrics → UiState（prepareSummary 与 save 共用，口径唯一）。 */
+    private fun applyMetrics(out: RouteMetrics?, ret: RouteMetrics?) {
+        val ascent = sumOf2(out?.estimatedAscentM, ret?.estimatedAscentM)
+        val maxAlt = listOfNotNull(out?.maxAltitudeM, ret?.maxAltitudeM).maxOrNull()
+        val difficulty = (out?.difficulty ?: ret?.difficulty)?.name
+        val duration = sumDurationSec(listOfNotNull(out?.durationSec, ret?.durationSec))
+        val unavailable = ascent == null || elevationUnavailableReason?.value != null
+        _state.update {
+            it.copy(
+                estimatedAscentM = ascent,
+                maxAltitudeM = maxAlt,
+                difficulty = difficulty,
+                durationSec = duration,
+                elevationUnavailable = unavailable,
+            )
+        }
     }
 
     /** 重置草稿：进入向导/放弃/保存后调用——下次新建总是全新开始（用户反馈 ⑤） */
@@ -109,6 +159,7 @@ class PlanWizardViewModel(
         planJob?.cancel()
         snapJob?.cancel()
         searchJob?.cancel()
+        summaryJob?.cancel() // 放弃草稿时取消在飞的汇总评估，避免陈旧结果写回新草稿
         _state.value = WizardUiState()
     }
 
@@ -580,7 +631,13 @@ class PlanWizardViewModel(
                         }
                     },
                     note = s.note.trim().ifEmpty { null },
-                    source = "MANUAL",
+                    // 来源口径（实体注释 AUTO/MANUAL/MIXED）：智能推荐成功=AUTO、手动打点=MANUAL、混合=MIXED
+                    source = sourceOf(
+                        usedAuto = (s.candidates.isNotEmpty() && s.chosenIndex >= 0) ||
+                            (s.returnCandidates.isNotEmpty() && s.returnChosenIndex >= 0),
+                        usedManual = s.manualWaypoints.isNotEmpty() || s.returnWaypoints.isNotEmpty() ||
+                            s.manualSegments.isNotEmpty(),
+                    ),
                     createdAt = System.currentTimeMillis(),
                     totalDistanceM = legs.sumOf { it.distanceM },
                     totalAscentM = sumOf2(legs.getOrNull(0)?.ascentM, legs.getOrNull(1)?.ascentM),
@@ -600,6 +657,8 @@ class PlanWizardViewModel(
                     )
                 }
                 if (wps.isNotEmpty()) routeDao.insertWaypoints(wps)
+                // 保存时的评估结果同步暴露到 UiState（与第⑤步汇总同一口径）
+                applyMetrics(outMetrics, retMetrics)
                 _state.update { it.copy(saving = false, savedRouteId = routeId) }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t

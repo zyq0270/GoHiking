@@ -12,6 +12,7 @@ import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.map.search.AmapSearchClient
+import com.gohiking.core.model.BlindMoveMode
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +78,20 @@ data class BlindWalkUiState(
     val targetLng: Double? = null,
     /** 目标名（生成时拿到的 POI 名，可能为 null → 揭晓时走逆地理） */
     val targetLabel: String? = null,
+    // —— 本轮新增字段（一律带默认值追加在末尾，不破坏任何 copy / 构造调用点）——
+    /** 副行「直线剩余」文本（PRD v1.28 F-BLIND-05：主数字仍是沿路线剩余）；无数据 → 「—」 */
+    val straightRemainingDistanceText: String = "—",
+    /** 长时间未接近目标（F-BLIND-27）：true 时行走页弹「走不到 / 换目标」对话框，绝不自动结束 */
+    val unreachable: Boolean = false,
+    /** 定位丢失（由 `active.deviceNoFix` 驱动）→ 显示 `blind_gps_searching` */
+    val gpsSearching: Boolean = false,
+    /** BIKE 模式（由 `blindContext.mode` 驱动）→ 显示 `blind_bike_hint` */
+    val bikeMode: Boolean = false,
+    /** 规划折线（GCJ-02，行进方向）；揭晓面板「存为计划线路」用，行走页不展示 */
+    val planPathPoints: List<LatLngValue> = emptyList(),
+    /** 起点坐标（GCJ-02）；揭晓存线路时与规划折线拼成完整折线 */
+    val startLat: Double? = null,
+    val startLng: Double? = null,
 )
 
 /**
@@ -116,6 +131,23 @@ class BlindWalkViewModel(
     /** 揭晓地点名（逆地理解析结果 / 目标自带 POI 名）；null → UI 显示「未知地点」 */
     private val _revealPlaceName = MutableStateFlow<String?>(null)
     val revealPlaceName: StateFlow<String?> = _revealPlaceName.asStateFlow()
+
+    /**
+     * 本次盲步的入口选择（档位 + 方式），供 app 层「再走一个」读取（F-BLIND-27 接线契约）。
+     * 对话框可通过 `setSelection` 精确写入；未接线时由 `blindContext` 兜底推导。
+     */
+    private val _currentSelection = MutableStateFlow<BlindSelection?>(null)
+    val currentSelection: StateFlow<BlindSelection?> = _currentSelection.asStateFlow()
+
+    // ---- 「走不到 / 换目标」判定的逐场历史（不落库，仅内存；换场即重置）----
+    /** 本场直线剩余的最小历史值（判断「相对最小值是否有改善」） */
+    private var bestStraightM: Double? = null
+    /** 持续偏离路线 > 35 m 的累计毫秒（回到路线即清零） */
+    private var offRouteStreakMs = 0L
+    /** 上次 recompute 的时间戳（把相邻两次状态刷新间隔累加进偏离时长） */
+    private var lastRecomputeMs = 0L
+    /** 用户已处理过本次告警（点过换目标 / 结束）→ 不再重复弹，直到换场重置 */
+    private var unreachableHandled = false
 
     /** 当前累积轨迹所属的行程（换场时清空） */
     private var pathTripId: String? = null
@@ -204,7 +236,39 @@ class BlindWalkViewModel(
         if (active != null && active.tripId != currentTripId) {
             currentTripId = active.tripId
             _revealPlaceName.value = null
+            // 换场同时清空「走不到」判定的逐场历史，让新目标重新计时
+            resetUnreachableTracking()
         }
+
+        // —— 走不到 / 换目标判定（F-BLIND-27）：逐场历史 + 纯函数，只给建议不自动动作 ——
+        val nowMs = System.currentTimeMillis()
+        var unreachable = false
+        if (active != null) {
+            val currentStraightM = active.straightRemainingDistanceM
+            // 记录直线剩余的最小历史值（判断「相对最小值是否有改善」）
+            if (currentStraightM != null) {
+                bestStraightM = bestStraightM?.let { minOf(it, currentStraightM) } ?: currentStraightM
+            }
+            // 持续偏离路线 > 35 m 的累计时长：仅在偏离时累加，回到路线立即清零
+            if (lastRecomputeMs > 0L) {
+                val deltaMs = (nowMs - lastRecomputeMs).coerceAtLeast(0L)
+                if (active.offRoute && active.offRouteM > UNREACHABLE_OFF_ROUTE_M) {
+                    offRouteStreakMs += deltaMs
+                } else {
+                    offRouteStreakMs = 0L
+                }
+            }
+            lastRecomputeMs = nowMs
+            unreachable = !unreachableHandled && shouldSuggestChangeTarget(
+                elapsedSec = active.movingDurationSec,
+                bestStraightM = bestStraightM,
+                currentStraightM = currentStraightM,
+                offRouteSec = offRouteStreakMs / 1000L,
+            )
+        } else {
+            lastRecomputeMs = 0L
+        }
+
         _state.value = BlindWalkUiState(
             active = active != null,
             paused = active != null && !active.isRecording,
@@ -245,7 +309,24 @@ class BlindWalkViewModel(
             targetLat = blind?.targetLat,
             targetLng = blind?.targetLng,
             targetLabel = blind?.targetLabel,
+            // —— 本轮新增字段 ——
+            straightRemainingDistanceText = straightDistanceText(active?.straightRemainingDistanceM),
+            unreachable = unreachable,
+            gpsSearching = active?.deviceNoFix ?: false,
+            bikeMode = isBikeMode(blind?.mode),
+            planPathPoints = blind?.pathPoints ?: emptyList(),
+            startLat = blind?.startLat,
+            startLng = blind?.startLng,
         )
+
+        // app 层未接线 setSelection 时，从当前 blindContext 兜底推导「本次选择」，保证「再走一个」有值可读
+        if (_currentSelection.value == null && blind != null) {
+            _currentSelection.value = BlindSelection(
+                tier = BlindDistanceTier.ofDistance(blind.straightDistanceM.toInt()),
+                mode = if (isBikeMode(blind.mode)) BlindMoveMode.BIKE else BlindMoveMode.WALK,
+            )
+        }
+
         // 到达揭晓：地点名解析一次（优先用生成时拿到的 POI 名，否则逆地理）
         if (active?.revealed == true && revealTripId != active.tripId) {
             revealTripId = active.tripId
@@ -295,4 +376,28 @@ class BlindWalkViewModel(
 
     /** 保存本次盲步 */
     suspend fun save(draft: TripDraft): Boolean = session.save(draft)
+
+    /** 换场：清空逐场历史，让「走不到」判定与揭晓地点名都从头开始 */
+    private fun resetUnreachableTracking() {
+        bestStraightM = null
+        offRouteStreakMs = 0L
+        lastRecomputeMs = 0L
+        unreachableHandled = false
+    }
+
+    /** 入口对话框把本次选择写进来（app 层接线用；未接线时 recompute 会从 blindContext 兜底推导） */
+    fun setSelection(selection: BlindSelection) {
+        _currentSelection.value = selection
+    }
+
+    /**
+     * 用户已处理「走不到」对话框（点「换目标」或「结束」）：收起告警并重置判定历史。
+     * **不自动结束、不自动换目标** —— 具体动作由 UI 回调执行，本方法只负责不再重复弹。
+     */
+    fun dismissUnreachable() {
+        unreachableHandled = true
+        bestStraightM = null
+        offRouteStreakMs = 0L
+        lastRecomputeMs = 0L
+    }
 }

@@ -22,4 +22,11 @@ interface ElevationRemoteSource {
 interface DemTileSource {
     /** @return 与输入等长；本源不覆盖的点为 null；**完全未覆盖返回 null** → 降级到远程 */
     suspend fun lookupWgs84(points: List<LatLngValue>): List<Double?>?
+
+    /**
+     * 最近一次 [lookupWgs84] 的不可用原因（可读文本）；`null` = 本层可用或未提供诊断。
+     * 带默认实现，不破坏既有实现（如 `EmptyDemTileSource`）。供 `ElevationRepository` 汇总
+     * `lastUnavailableReason`，UI 据此显示 `plan_no_elevation`。
+     */
+    fun lastLookupReason(): String? = null
 }

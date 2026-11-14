@@ -50,4 +50,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation(libs.junit4) // JVM 单测（PlanCalcTest：标签/归一化/耗时/source/偏航）
 }

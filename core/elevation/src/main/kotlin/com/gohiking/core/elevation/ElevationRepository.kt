@@ -12,17 +12,24 @@ import com.gohiking.core.model.LatLngValue
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
  * 高程查询（DEV §4.10 三级降级）：
  * ① 内存 LruCache / DB 缓存（key = WGS-84 5 位小数，约 1m 格网，DEM 不变缓存长期有效）
- * ② 本地 DEM 瓦片（M2 为始终未覆盖的占位实现，D-18）
+ * ② 本地插值（CachedDemTileSource：从 elevation_cache 周边已缓存点做 IDW，样本不足即 null）
  * ③ 远程公开高程服务（Open-Meteo，批量 ≤100 点/批，6s 超时）
  *
- * 坐标协议：**输入是 GCJ-02**（项目内部统一坐标系，DEV 决策 2），查询前统一转 WGS-84。
+ * 坐标协议：**输入是 GCJ-02**（项目内部统一坐标系，DEV 决策 2），查询前统一转 WGS-84；
+ * 缓存键与 ②③ 层入参均为 WGS-84，不混算。
  * 降级硬规则（PRD 6.1）：不可用的点为 null，**绝不编造数值、绝不沿用上一点**；
  * 全部不可用 → GhError.ElevationUnavailable。
+ *
+ * [lastUnavailableReason] 汇总本次查询的不可用原因（「本地无缓存」/「样本不足」/「离线」），
+ * 供 UI 判断并显示 `plan_no_elevation`；本类不新增任何网络请求。
  */
 @Singleton
 class ElevationRepository @Inject constructor(
@@ -33,101 +40,121 @@ class ElevationRepository @Inject constructor(
 
     private val mem = LruCache<String, Double>(MEMORY_CACHE_SIZE)
 
+    private val _lastUnavailableReason = MutableStateFlow<String?>(null)
+
+    /** 最近一次 [query] 的不可用原因（可读）；全部点可用时为 null。UI 观察非 null 显示 `plan_no_elevation`。 */
+    val lastUnavailableReason: StateFlow<String?> = _lastUnavailableReason.asStateFlow()
+
     suspend fun query(points: List<LatLngValue>): GhResult<List<Double?>> =
         withContext(Dispatchers.IO) {
-            if (points.isEmpty()) return@withContext GhResult.Ok(emptyList())
-
-            // ── WGS-84 化 + 5 位小数格网 key ──
-            val wgs = points.map { p ->
-                val (la, ln) = CoordinateConverter.gcj02ToWgs84(p.latitude, p.longitude)
-                LatLngValue(key5(la), key5(ln))
-            }
-            val keys = wgs.map { cacheKey(it) }
-
-            // ── ① 内存 + DB 缓存 ──
-            val result = arrayOfNulls<Double>(points.size)
-            val missIdx = ArrayList<Int>(points.size)
-            for (i in keys.indices) {
-                val memHit = mem.get(keys[i])
-                if (memHit != null) {
-                    result[i] = memHit
-                } else {
-                    missIdx.add(i)
-                }
-            }
-            if (missIdx.isNotEmpty()) {
-                val dbHits = lookupDb(wgs, missIdx)
-                for (i in missIdx) {
-                    val v = dbHits[cacheKey(wgs[i])]
-                    if (v != null) {
-                        result[i] = v
-                        mem.put(keys[i], v)
-                    }
-                }
-            }
-            val stillMiss = (0 until points.size).filter { result[it] == null }
-            if (stillMiss.isEmpty()) return@withContext GhResult.Ok(result.toList())
-
-            // ── ② 本地 DEM 瓦片（M2 占位实现恒未覆盖） ──
-            val tileResult = localTiles.lookupWgs84(stillMiss.map { wgs[it] })
-            if (tileResult != null) {
-                val stillMiss2 = ArrayList<Int>(stillMiss.size)
-                for ((j, i) in stillMiss.withIndex()) {
-                    val v = tileResult[j]
-                    if (v != null) {
-                        result[i] = v
-                        mem.put(keys[i], v)
-                        persist(keys[i], wgs[i], v, SOURCE_DEM_TILE)
-                    } else {
-                        stillMiss2.add(i)
-                    }
-                }
-                stillMiss2
-            } else {
-                stillMiss
-            }.let { missAfterTile ->
-                if (missAfterTile.isEmpty()) return@withContext GhResult.Ok(result.toList())
-
-                // ── ③ 远程批量（≤100/批，串行；T-07：必须自带超时与缓存） ──
-                val fetched = HashMap<Int, Double>()
-                var anyBatchSucceeded = false
-                missAfterTile.chunked(REMOTE_BATCH_SIZE).forEach { batch ->
-                    val batchResult = remote.queryBatchWgs84(batch.map { wgs[it] })
-                    if (batchResult != null) {
-                        anyBatchSucceeded = true
-                        for ((j, i) in batch.withIndex()) {
-                            val v = batchResult[j]
-                            if (v != null) {
-                                fetched[i] = v
-                                mem.put(keys[i], v)
-                                persist(keys[i], wgs[i], v, SOURCE_REMOTE)
-                            }
-                        }
-                    }
-                }
-                if (fetched.isNotEmpty()) {
-                    // 批量落库（ElevationCacheEntity.upsert）
-                    cacheDao.upsert(
-                        fetched.map { (i, v) ->
-                            ElevationCacheEntity(
-                                latKey = wgs[i].latitude,
-                                lngKey = wgs[i].longitude,
-                                altitudeM = v,
-                                source = SOURCE_REMOTE,
-                                fetchedAt = System.currentTimeMillis(),
-                            )
-                        },
-                    )
-                }
-                for ((i, v) in fetched) result[i] = v
-                if (!anyBatchSucceeded && fetched.isEmpty()) {
-                    return@withContext GhResult.Err(GhError.ElevationUnavailable("all remote batches failed"))
-                }
-            }
-
-            // 部分点可用：Ok + null（界面按「—」显示，绝不编造）
-            GhResult.Ok(result.toList())
+            val result = queryInternal(points)
+            _lastUnavailableReason.value = deriveUnavailableReason(result)
+            result
         }
+
+    /** 由结果 + 第②层诊断派生可读原因；纯函数，不触网。 */
+    private fun deriveUnavailableReason(result: GhResult<List<Double?>>): String? {
+        val tileReason = localTiles.lastLookupReason()
+        return when (result) {
+            is GhResult.Err ->
+                tileReason?.let { "$it / $REASON_OFFLINE" } ?: REASON_OFFLINE
+            is GhResult.Ok ->
+                if (result.value.all { it != null }) null else (tileReason ?: REASON_OFFLINE)
+        }
+    }
+
+    private suspend fun queryInternal(points: List<LatLngValue>): GhResult<List<Double?>> {
+        if (points.isEmpty()) return GhResult.Ok(emptyList())
+
+        // ── WGS-84 化 + 5 位小数格网 key ──
+        val wgs = points.map { p ->
+            val (la, ln) = CoordinateConverter.gcj02ToWgs84(p.latitude, p.longitude)
+            LatLngValue(key5(la), key5(ln))
+        }
+        val keys = wgs.map { cacheKey(it) }
+
+        // ── ① 内存 + DB 缓存 ──
+        val result = arrayOfNulls<Double>(points.size)
+        val missIdx = ArrayList<Int>(points.size)
+        for (i in keys.indices) {
+            val memHit = mem.get(keys[i])
+            if (memHit != null) {
+                result[i] = memHit
+            } else {
+                missIdx.add(i)
+            }
+        }
+        if (missIdx.isNotEmpty()) {
+            val dbHits = lookupDb(wgs, missIdx)
+            for (i in missIdx) {
+                val v = dbHits[cacheKey(wgs[i])]
+                if (v != null) {
+                    result[i] = v
+                    mem.put(keys[i], v)
+                }
+            }
+        }
+        val stillMiss = (0 until points.size).filter { result[it] == null }
+        if (stillMiss.isEmpty()) return GhResult.Ok(result.toList())
+
+        // ── ② 本地缓存 IDW 插值：周边样本足够才给值，否则 null → 继续降级远程 ──
+        // 插值结果只进内存缓存、不写回精确缓存（避免把估算值伪装成 DEM 实测、污染第①层）。
+        val tileResult = localTiles.lookupWgs84(stillMiss.map { wgs[it] })
+        val missAfterTile: List<Int> = if (tileResult != null) {
+            val stillMiss2 = ArrayList<Int>(stillMiss.size)
+            for ((j, i) in stillMiss.withIndex()) {
+                val v = tileResult[j]
+                if (v != null) {
+                    result[i] = v
+                    mem.put(keys[i], v)
+                } else {
+                    stillMiss2.add(i)
+                }
+            }
+            stillMiss2
+        } else {
+            stillMiss
+        }
+        if (missAfterTile.isEmpty()) return GhResult.Ok(result.toList())
+
+        // ── ③ 远程批量（≤100/批，串行；T-07：必须自带超时与缓存） ──
+        val fetched = HashMap<Int, Double>()
+        var anyBatchSucceeded = false
+        missAfterTile.chunked(REMOTE_BATCH_SIZE).forEach { batch ->
+            val batchResult = remote.queryBatchWgs84(batch.map { wgs[it] })
+            if (batchResult != null) {
+                anyBatchSucceeded = true
+                for ((j, i) in batch.withIndex()) {
+                    val v = batchResult[j]
+                    if (v != null) {
+                        fetched[i] = v
+                        mem.put(keys[i], v)
+                    }
+                }
+            }
+        }
+        if (fetched.isNotEmpty()) {
+            // 批量落库（ElevationCacheEntity.upsert）
+            cacheDao.upsert(
+                fetched.map { (i, v) ->
+                    ElevationCacheEntity(
+                        latKey = wgs[i].latitude,
+                        lngKey = wgs[i].longitude,
+                        altitudeM = v,
+                        source = SOURCE_REMOTE,
+                        fetchedAt = System.currentTimeMillis(),
+                    )
+                },
+            )
+        }
+        for ((i, v) in fetched) result[i] = v
+        if (!anyBatchSucceeded && fetched.isEmpty()) {
+            return GhResult.Err(GhError.ElevationUnavailable("all remote batches failed"))
+        }
+
+        // 部分点可用：Ok + null（界面按「—」显示，绝不编造）
+        return GhResult.Ok(result.toList())
+    }
 
     /**
      * DB 精确回配（SupportDaos 硬规则）：IN(latKeys) AND IN(lngKeys) 会返回跨点错配行，
@@ -154,23 +181,6 @@ class ElevationRepository @Inject constructor(
         return out
     }
 
-    private suspend fun persist(key: String, wgs: LatLngValue, v: Double, source: String) {
-        // 单点路径（DEM 瓦片命中）即时落库；远程批在批处理处统一落库
-        if (source == SOURCE_DEM_TILE) {
-            cacheDao.upsert(
-                listOf(
-                    ElevationCacheEntity(
-                        latKey = wgs.latitude,
-                        lngKey = wgs.longitude,
-                        altitudeM = v,
-                        source = source,
-                        fetchedAt = System.currentTimeMillis(),
-                    ),
-                ),
-            )
-        }
-    }
-
     private fun key5(v: Double): Double = Math.round(v * 1e5) / 1e5
 
     // 组合键统一走 ElevationCacheMatcher（D3：配对实现的唯一来源，避免两处口径漂移）
@@ -181,6 +191,9 @@ class ElevationRepository @Inject constructor(
     companion object {
         const val SOURCE_REMOTE = "REMOTE"
         const val SOURCE_DEM_TILE = "DEM_TILE"
+
+        /** 远程整批失败推断为离线/网络不可用（本 Repository 不新增网络探测请求）。 */
+        const val REASON_OFFLINE = "离线"
 
         /** DEV §4.7：同一批最多 100 点 */
         const val REMOTE_BATCH_SIZE = 100

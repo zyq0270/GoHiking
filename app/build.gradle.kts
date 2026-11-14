@@ -292,7 +292,10 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.navigation.compose)
+    // viewModel() 原来经 navigation-compose 传递依赖引入；移除 navigation 后须显式声明。
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    // 本轮起用显式 AppNavState 子页返回栈，未启用 Navigation Compose（全量重写风险高），
+    // 故移除未使用的 Navigation Compose 依赖。
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
@@ -300,7 +303,15 @@ dependencies {
     implementation(libs.timber)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // v0.7.0：UI 冒烟基线（app/src/androidTest/SmokeUiTest.kt）。
+    // CI 的 instrumentation job 默认关闭，但这些依赖保证 assembleDebugAndroidTest 能编译。
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

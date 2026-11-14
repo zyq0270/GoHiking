@@ -85,6 +85,11 @@ fun BlindRevealSheet(
     plannedRouteDao: PlannedRouteDao,
     onAgain: () -> Unit,
     onFinish: () -> Unit,
+    /** 规划折线（GCJ-02，行进方向）；存线路时与起点/目标点拼成完整折线 */
+    planPathPoints: List<LatLngValue> = emptyList(),
+    /** 起点坐标（GCJ-02） */
+    startLat: Double? = null,
+    startLng: Double? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -205,12 +210,17 @@ fun BlindRevealSheet(
                             plannedRouteDao = plannedRouteDao,
                             routeName = planRouteName,
                             walkedPath = walkedPath,
+                            planPathPoints = planPathPoints,
+                            startLat = startLat,
+                            startLng = startLng,
+                            targetLat = targetLat,
+                            targetLng = targetLng,
                         )
                         planSaved = ok
                         planFailed = !ok
                     }
                 },
-                enabled = !planSaved && targetLat != null,
+                enabled = !planSaved,
             ) {
                 Text(
                     stringResource(
@@ -219,9 +229,15 @@ fun BlindRevealSheet(
                     fontSize = 13.sp,
                 )
             }
-            if (planFailed) {
+            if (planSaved) {
                 Text(
-                    text = stringResource(CoreR.string.rec_save_failed),
+                    text = stringResource(CoreR.string.blind_route_saved),
+                    color = GhColors.Primary,
+                    fontSize = 12.sp,
+                )
+            } else if (planFailed) {
+                Text(
+                    text = stringResource(CoreR.string.blind_route_save_failed),
                     color = MaterialTheme.colorScheme.error,
                     fontSize = 12.sp,
                 )
@@ -325,13 +341,28 @@ private suspend fun saveAsPlannedRoute(
     plannedRouteDao: PlannedRouteDao,
     routeName: String,
     walkedPath: List<LatLngValue>,
+    planPathPoints: List<LatLngValue>,
+    startLat: Double?,
+    startLng: Double?,
+    targetLat: Double?,
+    targetLng: Double?,
 ): Boolean = try {
-    if (walkedPath.size < 2) {
+    // F-BLIND-14：优先「起点 + 规划折线 + 目标点」构成的完整折线；无规划折线时退回已走轨迹。
+    // 最终折线点数 < 2 才判失败（由 UI 显示 blind_route_save_failed，绝不静默返回）。
+    val routePoints = buildSavedRoutePolyline(
+        startLat = startLat,
+        startLng = startLng,
+        targetLat = targetLat,
+        targetLng = targetLng,
+        planPath = planPathPoints,
+        walkedPath = walkedPath,
+    )
+    if (routePoints.size < 2) {
         false
     } else {
         val routeId = UUID.randomUUID().toString()
         val legId = UUID.randomUUID().toString()
-        val distance = pathLengthM(walkedPath)
+        val distance = pathLengthM(routePoints)
         plannedRouteDao.saveWithLegs(
             route = PlannedRouteEntity(
                 id = routeId,
@@ -353,7 +384,7 @@ private suspend fun saveAsPlannedRoute(
                     descentM = null,
                     estimatedMin = null,
                     difficulty = null,
-                    polylineJson = PolylineJson.encode(walkedPath),
+                    polylineJson = PolylineJson.encode(routePoints),
                 ),
             ),
         )

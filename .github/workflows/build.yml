@@ -176,8 +176,13 @@ jobs:
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1 || true
+      # v0.7.0：DEV §8.7 覆盖率目标改用「用例数基线」代理门禁（Kover 未接入，
+      # 原因见 tools/check_test_baseline.py 头注释）；:core:resources:checkStringKeys 与
+      # 本地提交前门禁同口径。lintDebug 已有独立 lint job（本文件下方），此处不重复。
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testDebugUnitTest :core:resources:checkStringKeys --stacktrace
+      - name: Check JVM test baseline
+        run: python3 tools/check_test_baseline.py
 
   # Room 迁移校验（N-35）：
   # DEV §3.1 要求每个迁移配 MigrationTestHelper 测试，但那需要 Android 插桩环境，
@@ -222,3 +227,76 @@ jobs:
           name: lint-report
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: warn
+
+  # 16 KB 页对齐复核（v0.7.0）：只报告、不阻断。
+  # 高德三合一 SDK 自带的 .so 仍是 4 KB 对齐（上游缺陷，App 侧无法重打包第三方 .so），
+  # 打 tag 发布时若让它 fail，CI 会永远红。故：
+  #   ① --allow-list 把已知不合规 .so 列为「只报告」；
+  #   ② 步骤再用 `|| true` 兜底，确保 16KB 上游问题绝不让 CI 变红；
+  #   ③ 完整输出写入 Job Summary，保持可观测（未列入 allow-list 的新 .so 仍会显示）。
+  # 上游修复后，去掉 allow-list 与 `|| true` 即可把它升级为真正的阻断门禁。
+  16kb-check:
+    name: 16 KB alignment (report only)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Download release APK from build job
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+      - name: Run 16 KB alignment check
+        run: |
+          APK=$(find downloaded -name '*.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            echo "::warning::未下载到 release APK，跳过 16 KB 复核"
+            exit 0
+          fi
+          {
+            echo "## 16 KB 页对齐复核（只报告，不阻断）"
+            echo ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/verify_16kb_alignment.py --apk "$APK" --allow-list libamap3dmap.so > 16kb-report.txt 2>&1 || true
+          cat 16kb-report.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat 16kb-report.txt
+
+  # 插桩测试（connectedAndroidTest / Compose UI 冒烟）：可选，默认不跑。
+  # GitHub-hosted ubuntu-latest 没有可用的 Android emulator（KVM / 硬件加速），
+  # 直接跑 connectedDebugAndroidTest 会永远失败、把 CI 拖红，故 if: false。
+  # 启用方式（需 self-hosted runner + emulator）：
+  #   1. runs-on 改为自备标签（如 [self-hosted, linux, x64, android-emulator]）；
+  #   2. 去掉下面的 `if: false`；
+  #   3. 用 reactivecircus/android-emulator-runner@v2 起一个 API 35 / x86_64 模拟器，
+  #      把 script 换成下面的 connectedDebugAndroidTest（注释里已给出示例）；
+  #   4. 集成层需在 app/build.gradle.kts 补 UI 测试依赖（见发布报告），
+  #      否则 :app:assembleDebugAndroidTest 编译不过。
+  instrumentation:
+    name: Instrumentation tests (optional)
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Use network Gradle distribution
+        run: sed -i 's|distributionUrl=.*|distributionUrl=https\://services.gradle.org/distributions/gradle-8.9-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Set up Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;default;x86_64" 2>&1 || true
+      # - name: Start emulator
+      #   uses: reactivecircus/android-emulator-runner@v2
+      #   with:
+      #     api-level: 35
+      #     target: default
+      #     arch: x86_64
+      #     script: ./gradlew :core:database:connectedDebugAndroidTest :app:connectedDebugAndroidTest --stacktrace
+      - name: Run instrumentation tests
+        run: ./gradlew :core:database:connectedDebugAndroidTest :app:connectedDebugAndroidTest --stacktrace

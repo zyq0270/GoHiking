@@ -34,6 +34,7 @@ dependencies {
     implementation(project(":core:common")) // Formatters（记录页统计展示）
     implementation(project(":core:database")) // TrackPointEntity / TripEntity（地图轨迹与保存弹窗）
     implementation(project(":core:map")) // PolylineArrowTexture（F-PLAN-37 方向箭头纹理）
+    implementation(project(":core:location")) // DeviceStatus / LocationProvider.lastFixAtMs（F-REC-76 设备诊断）
 
     implementation(libs.amap.combined) // 记录页实时轨迹地图（F-REC-03）；高德统一三合一（D-17）
 
@@ -45,4 +46,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation(libs.junit4) // RecordingDiagnostics 纯逻辑 JVM 单测
 }

@@ -9,7 +9,11 @@ import com.amap.api.services.route.RouteSearchV2
 import com.amap.api.services.route.WalkPath
 import com.amap.api.services.route.WalkRouteResult
 import com.amap.api.services.route.WalkRouteResultV2
+import com.gohiking.core.common.result.GhError
+import com.gohiking.core.common.result.GhResult
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 
@@ -24,58 +28,140 @@ data class PlannedPath(
 )
 
 /**
- * 高德步行路径规划封装（F-PLAN-10，DEV §4.8/§4.8.1）。
- * - 策略链：V2 `ALTERNATIVE_ROUTE_THREE`（要三条备选）→ V1 `WALK_MULTI_PATH` 回退；
- * - rCode==1000 才算成功；8s 超时；整体失败返回空列表——上层必须兜底手动打点（F-PLAN-20）；
- * - 山区可能只返回 1 条甚至重复 3 条：差异是否足够由任务 #19 的实测评定，client 只如实返回。
+ * 步行路径「请求参数规格」——纯数据，不依赖高德 SDK。
+ * 把「是否只要 1 条」的决策抽出来，便于 JVM 单测断言参数（SDK 回调本身不易测）。
+ *
+ * @param requestAlternativeRoutes V2 是否设置 `ALTERNATIVE_ROUTE_THREE`（要 3 备选）
+ * @param useV1MultiPath           V1 是否用 `WALK_MULTI_PATH`（多路径）
+ */
+internal data class WalkRouteRequestSpec(
+    val requestAlternativeRoutes: Boolean,
+    val useV1MultiPath: Boolean,
+)
+
+/** 纯函数：singleOnly=true → 只请求 1 条（两个开关都不设置）；false → 3 备选 / 多路径。 */
+internal fun walkRouteRequestSpec(singleOnly: Boolean): WalkRouteRequestSpec =
+    WalkRouteRequestSpec(
+        requestAlternativeRoutes = !singleOnly,
+        useV1MultiPath = !singleOnly,
+    )
+
+/** 中性英文 code：core:map 无 core:resources 依赖，面向用户文案由 UI 层按现有映射显示。 */
+internal const val ERR_ROUTE_TIMEOUT = "route_timeout"
+internal const val ERR_ROUTE_FAILED = "route_failed"
+internal const val ERR_ROUTE_NO_PATH = "route_no_path"
+
+/**
+ * 纯函数：把路径请求抛出的异常归类（不依赖 SDK / Context / 协程运行时，可 JVM 单测）。
+ *
+ * 入参用两个布尔而非 Throwable 实例，是因为 core:map 的 test 只挂了 JUnit4、
+ * 不引 coroutines-test / mock 框架；判定逻辑本身仍需完整可测。
+ *
+ * @param isTimeout       是否为 `TimeoutCancellationException`
+ * @param isCancellation  是否为 `CancellationException`（超时是其子类）
+ * @return 非 null → 降级为可读 `GhError.Network`（超时**绝不**当取消上抛，F-BLIND-04）；
+ *         null     → 这是真正的协程取消，调用方必须原样 throw（N-08）。
+ */
+internal fun routeThrowableToNetworkError(
+    isTimeout: Boolean,
+    isCancellation: Boolean,
+): GhError.Network? = when {
+    // 超时优先：即便它是 CancellationException 子类，也必须降级为失败，不能中断 generate()
+    isTimeout -> GhError.Network(ERR_ROUTE_TIMEOUT)
+    isCancellation -> null
+    else -> GhError.Network(ERR_ROUTE_FAILED)
+}
+
+private fun <T> GhResult<T>.valueOrNull(): T? = when (this) {
+    is GhResult.Ok -> value
+    is GhResult.Err -> null
+}
+
+private fun GhResult<*>.errorOrNull(): GhError? = when (this) {
+    is GhResult.Ok -> null
+    is GhResult.Err -> error
+}
+
+/**
+ * 高德步行路径规划封装（F-PLAN-10 / F-BLIND-03，DEV §4.8/§4.8.1）。
+ * - [walkRoutes]：V2 三条备选 → V1 多路径回退（计划向导）；
+ * - [walkRoute]：同上取首条（签名 / 行为不变）；
+ * - [walkRouteSingle]：盲步可达性校验专用，**只请求 1 条**、返回 `GhResult`，省配额、串行（F-BLIND-03）；
+ * - 8s 超时一律降级为可读 `GhError.Network`，不再把 `TimeoutCancellationException`
+ *   当「取消」原样上抛（否则会中断盲步 `generate()` 并绕过 POI 兜底，F-BLIND-04）；
+ * - 真正的 `CancellationException`（父协程取消）仍原样上抛（N-08）；
+ * - rCode==1000 才算成功；坐标全程 GCJ-02，不做任何转换。
  */
 class RouteSearchClient(context: Context) {
 
-    // N-27：原样保存传入的 Context 会把 Activity 泄漏进常驻 ViewModel（本类的实例由
-    // MainActivity 以 remember 持有并注入 PlanViewModel，后者跨 recreate 存活）。
+    // N-27：原样保存传入的 Context 会把 Activity 泄漏进常驻 ViewModel。
     private val appContext = context.applicationContext
 
+    /** 计划向导：3 备选 → V1 回退；整体失败 / 超时返回空列表（上层兜底手动打点 F-PLAN-20）。 */
     suspend fun walkRoutes(from: LatLng, to: LatLng): List<PlannedPath> {
-        // V2 优先：与 Web API alternative_route 语义一致，官方原生备选能力
-        // N-08：不能用 runCatching 包挂起调用——它会把 CancellationException 降级成
-        // emptyList()，使取消不再中止本函数：被取消的协程会继续执行上层非挂起的
-        // `_state.update { planning = false, planFailed = true }`，与新任务写同一份 state；
-        // 且每次取消都会真实发出一次多余的 V1 请求（body 在 getResult 之前执行，结果无人消费）。
-        val byV2 = attempt("V2") { requestByV2(from, to) }
-        if (byV2.isNotEmpty()) return byV2
-        // 同 SDK 的退化路径（DEV §4.8.1 路径②）
-        return attempt("V1") { requestByV1(from, to) }
+        val spec = walkRouteRequestSpec(singleOnly = false)
+        val byV2 = guard("V2") { requestByV2(from, to, spec) }
+        val v2Paths = byV2.valueOrNull().orEmpty()
+        if (v2Paths.isNotEmpty()) return v2Paths
+        val byV1 = guard("V1") { requestByV1(from, to, spec) }
+        return byV1.valueOrNull().orEmpty()
+    }
+
+    /** 单条（签名 / 行为不变）：仍走 3 备选请求链取首条。 */
+    suspend fun walkRoute(from: LatLng, to: LatLng): PlannedPath? {
+        val spec = walkRouteRequestSpec(singleOnly = false)
+        val byV2 = guard("V2-single") { requestByV2(from, to, spec) }
+        val first = byV2.valueOrNull()?.firstOrNull()
+        if (first != null) return first
+        val byV1 = guard("V1-single") { requestByV1(from, to, spec) }
+        return byV1.valueOrNull()?.firstOrNull()
     }
 
     /**
-     * 只取**一条**步行路径（盲步 F-BLIND-03 的可达性校验用，PRE-3）。
-     *
-     * 与 [walkRoutes] 的区别：不请求 3 条备选。高德个人 Key 有 QPS 配额，
-     * 盲步是高频调用（每次生成目标都要校验），多备选既浪费配额又拉长响应时间。
-     * 实现上复用 V2 的 request 逻辑（V2 同样只返回首条即可），V2 失败时回退 V1。
-     *
-     * @return 单条路径；无路径（不可达 / 请求失败）返回 null
+     * 盲步可达性校验（F-BLIND-03/04）：只请求 **1 条** 步行路径，返回 `GhResult<PlannedPath>`。
+     * - 不设置 `ALTERNATIVE_ROUTE_THREE` / `WALK_MULTI_PATH`（[walkRouteRequestSpec(true)]）；
+     * - V2 无有效路径 → 回退 V1，两条口径一致；
+     * - 超时 / 请求失败 / 确实算不出路径 → `GhResult.Err(GhError.Network(...))`（可读、绝不抛取消异常），
+     *   调用方据此继续串行重试 / 落到 POI 兜底。
      */
-    suspend fun walkRoute(from: LatLng, to: LatLng): PlannedPath? {
-        val byV2 = attempt("V2-single") { requestByV2(from, to) }
-        if (byV2.isNotEmpty()) return byV2.first()
-        val byV1 = attempt("V1-single") { requestByV1(from, to) }
-        return byV1.firstOrNull()
+    suspend fun walkRouteSingle(from: LatLng, to: LatLng): GhResult<PlannedPath> {
+        val spec = walkRouteRequestSpec(singleOnly = true)
+        val byV2 = guard("V2-one") { requestByV2(from, to, spec) }
+        val p2 = byV2.valueOrNull()?.firstOrNull()
+        if (p2 != null) return GhResult.Ok(p2)
+        val byV1 = guard("V1-one") { requestByV1(from, to, spec) }
+        val p1 = byV1.valueOrNull()?.firstOrNull()
+        if (p1 != null) return GhResult.Ok(p1)
+        // 都无路径：透传可读错误（超时 / 异常优先），否则给「算不出路径」中性错误
+        val err: GhError = byV1.errorOrNull()
+            ?: byV2.errorOrNull()
+            ?: GhError.Network(ERR_ROUTE_NO_PATH)
+        return GhResult.Err(err)
     }
 
-    /** 失败降级为空列表，但**取消必须原样上抛**（N-08） */
-    private suspend fun attempt(tag: String, block: suspend () -> List<PlannedPath>): List<PlannedPath> =
+    /**
+     * 统一请求包装：所有路径（V2 / V1、单条 / 多路径）都经过它，保证超时语义一致。
+     * - Ok(value)：正常拿到路径列表（可能为空 = 确实不可达）；
+     * - Err(error)：超时 / 其它异常降级为可读失败；
+     * - 真正的 `CancellationException`（非超时）原样上抛（N-08，不能用 runCatching 吞掉取消）。
+     */
+    private suspend fun guard(
+        tag: String,
+        block: suspend () -> List<PlannedPath>,
+    ): GhResult<List<PlannedPath>> =
         try {
-            block()
-        } catch (c: kotlinx.coroutines.CancellationException) {
-            throw c
+            GhResult.Ok(block())
         } catch (t: Throwable) {
-            // N-46：本模块此前零日志，Key 无效/配额耗尽/离线/超时在日志中完全无迹可寻
-            Log.w(TAG, "高德步行规划 $tag 失败", t)
-            emptyList()
+            val err = routeThrowableToNetworkError(
+                isTimeout = t is TimeoutCancellationException,
+                isCancellation = t is CancellationException,
+            )
+            if (err == null) throw t
+            Log.w(TAG, "高德步行规划 $tag 请求失败或超时", t)
+            GhResult.Err(err)
         }
 
-    private suspend fun requestByV2(from: LatLng, to: LatLng): List<PlannedPath> =
+    private suspend fun requestByV2(from: LatLng, to: LatLng, spec: WalkRouteRequestSpec): List<PlannedPath> =
         withTimeout(ROUTE_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
                 val search = RouteSearchV2(appContext)
@@ -85,9 +171,11 @@ class RouteSearchClient(context: Context) {
                         LatLonPoint(to.latitude, to.longitude),
                     ),
                 )
-                query.alternativeRoute = RouteSearchV2.AlternativeRoute.ALTERNATIVE_ROUTE_THREE
-                // V2 关键：不设置 ShowFields 时 steps/polyline/distance 全为空（日志实锤「原始备选=3 有效=0」），
-                // 必须显式声明返回字段：折线 + 费用（时长）
+                // 单条：不设置备选（默认只返回首条）；多路径：要 3 备选
+                if (spec.requestAlternativeRoutes) {
+                    query.alternativeRoute = RouteSearchV2.AlternativeRoute.ALTERNATIVE_ROUTE_THREE
+                }
+                // V2 关键：不设置 ShowFields 时 steps/polyline/distance 全为空（日志实锤「原始备选=3 有效=0」）
                 query.showFields = RouteSearchV2.ShowFields.POLINE or RouteSearchV2.ShowFields.COST
                 search.setRouteSearchListener(object : RouteSearchV2.OnRouteSearchListener {
                     override fun onWalkRouteSearched(result: WalkRouteResultV2?, rCode: Int) {
@@ -95,10 +183,10 @@ class RouteSearchClient(context: Context) {
                         if (cont.isActive) {
                             cont.resume(
                                 if (rCode == RCODE_OK && result != null) {
-                                    // 部分路线（过短/不可步行）会返回 distance 有值但 steps/polyline 为空——
-                                    // 必须剔除，否则「假成功」一路走到 chips/保存/详情，全线无声无线
+                                    // 部分路线（过短 / 不可步行）会返回 distance 有值但 steps/polyline 为空——
+                                    // 必须剔除，否则「假成功」一路走到 chips / 保存 / 详情
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
-                                        .also { Log.i(TAG, "V2 walk 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                        .also { Log.i(TAG, "高德步行规划 V2 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
                                 } else {
                                     Log.w(TAG, "高德步行规划 V2 失败 rCode=$rCode")
                                     emptyList()
@@ -112,34 +200,36 @@ class RouteSearchClient(context: Context) {
                     override fun onRideRouteSearched(result: com.amap.api.services.route.RideRouteResultV2?, rCode: Int) = Unit
                 })
                 search.calculateWalkRouteAsyn(query)
-                // 取消/超时后摘掉监听，避免闭包继续持有 continuation（S-03）
+                // 取消 / 超时后摘掉监听，避免闭包继续持有 continuation（S-03）
                 cont.invokeOnCancellation { search.setRouteSearchListener(null) }
             }
         }
 
-    private suspend fun requestByV1(from: LatLng, to: LatLng): List<PlannedPath> =
+    private suspend fun requestByV1(from: LatLng, to: LatLng, spec: WalkRouteRequestSpec): List<PlannedPath> =
         withTimeout(ROUTE_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
                 val search = RouteSearch(appContext)
-                val query = RouteSearch.WalkRouteQuery(
-                    RouteSearch.FromAndTo(
-                        LatLonPoint(from.latitude, from.longitude),
-                        LatLonPoint(to.latitude, to.longitude),
-                    ),
-                    RouteSearch.WALK_MULTI_PATH,
+                val fromAndTo = RouteSearch.FromAndTo(
+                    LatLonPoint(from.latitude, from.longitude),
+                    LatLonPoint(to.latitude, to.longitude),
                 )
+                // 单条：单参数构造（默认单条，不设置 WALK_MULTI_PATH）；多路径：WALK_MULTI_PATH
+                val query = if (spec.useV1MultiPath) {
+                    RouteSearch.WalkRouteQuery(fromAndTo, RouteSearch.WALK_MULTI_PATH)
+                } else {
+                    RouteSearch.WalkRouteQuery(fromAndTo)
+                }
                 search.setRouteSearchListener(object : RouteSearch.OnRouteSearchListener {
                     override fun onWalkRouteSearched(result: WalkRouteResult?, rCode: Int) {
                         if (rCode != RCODE_OK) Log.w(TAG, "高德步行规划 V1 rCode=$rCode")
                         if (cont.isActive) {
                             cont.resume(
                                 if (rCode == RCODE_OK && result != null) {
-                                    // 部分路线（过短/不可步行）会返回 distance 有值但 steps/polyline 为空——
-                                    // 必须剔除，否则「假成功」一路走到 chips/保存/详情，全线无声无线
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
-                                        .also { Log.i(TAG, "V2 walk 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                        // V1 分支使用正确的 V1 日志文案
+                                        .also { Log.i(TAG, "高德步行规划 V1 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
                                 } else {
-                                    Log.w(TAG, "高德步行规划 V2 失败 rCode=$rCode")
+                                    Log.w(TAG, "高德步行规划 V1 失败 rCode=$rCode")
                                     emptyList()
                                 },
                             )

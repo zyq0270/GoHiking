@@ -3,7 +3,7 @@
 一款面向徒步登山爱好者的 Android 记录应用：离线可用、数据私有、专为山区场景设计。
 从选点规划、沿途记录到回顾分析，覆盖登山出行的完整闭环。
 
-> 当前版本 **0.6.3**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
+> 当前版本 **0.7.0**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
 
 ## 功能特性
 
@@ -14,6 +14,7 @@
 | 📊 历史与统计 | 距离/时长/配速/累计爬升/卡路里（MET 估算）、海拔曲线与每公里配速图、公里/爬升分段表 |
 | 📷 照片地图 | 扫描本机带位置的照片/视频（WGS-84→GCJ-02 自动转换），网格聚合气泡、缩略图条、全屏查看器，与轨迹自动关联（±30min + 500m） |
 | 💾 数据私有 | 记录 JSON / GPX / 全量 ZIP 备份导出，带冲突预览的导入（ZIP 安全防线），单 Key 无云端依赖 |
+| 🧰 诊断与导出 | 诊断日志导出（现场排查）、GPX 1.1 恒 WGS-84 导出、批量导出、分享 / 导入、计划直达记录（从计划线路直接开始记录） |
 | 🌐 中英双语 | 一等公民 i18n（英文兜底 + 中文），界面语言随系统；深浅色主题跟随系统 |
 
 设计原则：**山区弱网可用**（离线兜底永远存在）、**数据不编造**（传感器不可用显示「—」，绝不伪造）、**隐私先行**（高德 SDK 必须在用户同意后才初始化）。
@@ -28,7 +29,7 @@
 ## 工程结构
 
 ```
-GoHiking/                     # Gradle 多模块（18 个）
+GoHiking/                     # Gradle 多模块（20 个）
 ├── app/                      # 壳工程：隐私门 + 页面装配
 ├── core/                     # 基础层
 │   ├── common/               #   结果类型 / 格式化 / 折线抽稀与 JSON
@@ -41,7 +42,7 @@ GoHiking/                     # Gradle 多模块（18 个）
 │   ├── map/                  #   地图渲染、搜索与路径规划客户端
 │   ├── elevation/            #   高程三级降级 + 线路爬升/难度评估
 │   └── data/                 #   记录会话/仓库层
-├── feature/                  # 页面层：home / recording / history / plan / media / io / settings
+├── feature/                  # 页面层：home / blindwalk / plan / recording / history / media / io / profile / settings
 ├── docs/                     # PRD · 开发设计 · 原型对标 · 可行性研究 · archive/（已完成文档归档）
 └── prototype/                # 可交互 HTML 原型（P-01~P-18，393×852）
 ```
@@ -87,8 +88,26 @@ AMAP_KEY_RELEASE=你的发布Key
 - 本 App `targetSdk = 35`，因此在 16 KB 页设备上加载高德地图/定位 native 库会失败；
 - 该问题**只能由高德官方在 SDK 侧修复**，App 侧无法重打包或对齐第三方 `.so`。
 
-缓解措施：升级到高德已声明支持 16 KB 的版本后，用 `tools/` 下的 ELF 检查脚本复核所有
-`lib/*/*.so` 的 `p_align`；在问题解除前，应在分发说明中标注「暂不支持 16 KB 页设备」。
+复核手段（**只是可观测手段，不是修复**）：仓库自带 `tools/verify_16kb_alignment.py`，
+用纯 Python 标准库解析 APK 内所有 `lib/*/*.so` 的 ELF32/ELF64 program header，
+打印每个 `p_align < 16384` 的 LOAD 段（ABI / 文件名 / `p_align`）并汇总：
+
+```bash
+# 直接查 release APK（版本 0.7.0 → 产物名 GoHiking-release-v0-7-0.apk）
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk
+
+# 也可扫已解压的 lib/ 目录
+python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
+
+# CI 用 --allow-list 把已知的高德 .so 列为「只报告、不阻断」
+python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so
+```
+
+发现未豁免的不合规项时退出码为 1。**高德 SDK 未修复前，脚本必然报不合规**
+（`libamap3dmap.so` 等仍是 4 KB）—— 这是上游缺陷，脚本只是把它**可见化**，
+不会也不能对齐第三方 `.so`。CI 的 `16kb-check` job 用 `--allow-list` 只报告不阻断，
+输出写入 Job Summary，避免发布流程因上游问题变红。
+在问题解除前，仍应在分发说明中标注「暂不支持 16 KB 页设备」。
 
 ## 文档索引
 
@@ -123,4 +142,5 @@ AMAP_KEY_RELEASE=你的发布Key
 - ✅ M3 提醒/TTS、设置页、导出导入 + M4 图表、照片地图、打磨（v0.4.0）
 - ✅ 两轮审查修复与文档体系收尾（v0.5.0，非里程碑批次）
 - ✅ 盲步特色功能：随机目的地 + 方向箭头 + 语音播报 + 独立记录类型（v0.6.0 / v0.6.1）
+- ✅ **v0.7.0** 计划 / 记录 / 盲步 / 回顾与导出全量补齐，发布工程化（16 KB 检查脚本、CI 门禁、插桩基线）与文档定版（PRD v1.28 / DEV v1.24）
 - ⏳ 真机回归（M1 全流程 / 提醒 + TTS / 导出导入往返 / 照片地图 / 语言切换）与 v1.0 收尾

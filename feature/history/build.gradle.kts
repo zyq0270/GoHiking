@@ -31,8 +31,9 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:resources"))
     implementation(project(":core:data")) // TripRepository（P-10 最小切片）
-    implementation(project(":core:database")) // TripEntity / TripSummaryRow（VM 内映射 UI 模型）
-    implementation(project(":core:common")) // Formatters / PolylineSimplifier
+    implementation(project(":core:database")) // TripEntity / TripSummaryRow / BlindWalkDao / PlannedRouteDao / TrackPointDao
+    implementation(project(":core:datastore")) // SettingsRepository / AppSettings.ioExtraFormats（GPX 开关）
+    implementation(project(":core:common")) // Formatters / PolylineSimplifier / PolylineJson
 
     implementation(libs.amap.combined) // 详情页地图（F-HIS-21）；高德统一三合一（D-17）
     implementation(libs.vico.compose.m3) // 详情页图表（F-HIS-23/24，M4-A；DEV §1.3 锁定 2.1.4）
@@ -49,4 +50,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit4) // HistoryLogic 纯逻辑 JVM 单测（契约 v0.7 §四.5）
 }

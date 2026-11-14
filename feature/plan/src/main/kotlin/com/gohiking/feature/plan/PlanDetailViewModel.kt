@@ -46,6 +46,12 @@ data class PlanDetailUiState(
     val planFailed: Boolean = false,
     val saving: Boolean = false,
     val dirty: Boolean = false,
+    // 段概要：RouteEvaluator 评估（DEM 估算，H-06 不可用为 null，绝不编造）
+    val estimatedAscentM: Double? = null,      // 累计爬升（估算）
+    val maxAltitudeM: Double? = null,           // 最高海拔（估算）
+    val difficulty: String? = null,             // Difficulty.name；爬升不可用为 null
+    val durationSec: Long? = null,              // 预计耗时（估算），秒
+    val elevationUnavailable: Boolean = false,  // 高程不可用 → plan_no_elevation / —
 ) {
     val hasReturn: Boolean get() = returnPoints.isNotEmpty()
 }
@@ -95,6 +101,44 @@ class PlanDetailViewModel(
                 outboundDurS = (out?.estimatedMin ?: 0) * 60L,
                 returnDistM = ret?.distanceM ?: 0.0,
                 returnDurS = (ret?.estimatedMin ?: 0) * 60L,
+            )
+            // 段概要：后台重评 DEM 爬升/最高海拔/耗时/难度（实体未存 maxAltitude，故需评估）
+            evaluateSummary(outPts, retPts)
+        }
+    }
+
+    /** 段概要评估：对去程/返程折线跑 RouteEvaluator，把结果暴露到 UiState（不编造，不可用为 null）。 */
+    private fun evaluateSummary(outPts: List<LatLng>, retPts: List<LatLng>) {
+        viewModelScope.launch {
+            val out = if (outPts.size >= 2) {
+                runCatching {
+                    RouteEvaluator.evaluate(outPts.map { LatLngValue(it.latitude, it.longitude) }, queryElevation)
+                }.getOrNull()
+            } else null
+            val ret = if (retPts.size >= 2) {
+                runCatching {
+                    RouteEvaluator.evaluate(retPts.map { LatLngValue(it.latitude, it.longitude) }, queryElevation)
+                }.getOrNull()
+            } else null
+            applyMetrics(out, ret)
+        }
+    }
+
+    /** 合并两段 RouteMetrics → UiState（load 与 save 共用口径，避免编造 0）。 */
+    private fun applyMetrics(out: RouteMetrics?, ret: RouteMetrics?) {
+        val a = out?.estimatedAscentM
+        val b = ret?.estimatedAscentM
+        val ascent = if (a == null && b == null) null else (a ?: 0.0) + (b ?: 0.0)
+        val maxAlt = listOfNotNull(out?.maxAltitudeM, ret?.maxAltitudeM).maxOrNull()
+        val difficulty = (out?.difficulty ?: ret?.difficulty)?.name
+        val duration = sumDurationSec(listOfNotNull(out?.durationSec, ret?.durationSec))
+        _state.update {
+            it.copy(
+                estimatedAscentM = ascent,
+                maxAltitudeM = maxAlt,
+                difficulty = difficulty,
+                durationSec = duration,
+                elevationUnavailable = ascent == null,
             )
         }
     }
@@ -247,6 +291,8 @@ class PlanDetailViewModel(
                 )
                 routeDao.replaceLegsAndSave(updated, legs)
                 original = updated
+                // 保存时的评估结果同步暴露到 UiState（与段概要同一口径）
+                applyMetrics(outMetrics, retMetrics)
                 _state.update { it.copy(saving = false, dirty = false) }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t

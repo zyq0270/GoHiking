@@ -60,6 +60,9 @@ import com.gohiking.core.resources.R as CoreR
  * - 本机用户信息区：默认头像 + 可编辑昵称（**无账号体系**，昵称只存本机）；
  * - 累计统计：已完成次数 / 总里程 / 总爬升 / 总时长（与 P-10 记录列表页同源同口径）；
  * - 「设置」按钮 → P-14。
+ *
+ * v0.7.0：累计统计下方加换机备份弱提示，[onBackupNow] 由 app 壳层接线（立即触发全量 ZIP 备份），
+ * 带默认值，老调用点无需改动。
  */
 @Composable
 fun ProfileScreen(
@@ -67,6 +70,7 @@ fun ProfileScreen(
     tripRepository: com.gohiking.core.data.repository.TripRepository,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
+    onBackupNow: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
 ) {
@@ -178,6 +182,17 @@ fun ProfileScreen(
                 modifier = Modifier.weight(1f),
             )
         }
+
+        // v0.7.0 换机备份弱提示：数据仅存本机，点击立即触发全量 ZIP 备份（app 壳层接线）。
+        Text(
+            text = stringResource(CoreR.string.set_data_backup_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = GhColors.TextTertiary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onBackupNow() }
+                .padding(vertical = 10.dp),
+        )
 
         if (state.tripCount == 0) {
             Spacer(Modifier.height(12.dp))

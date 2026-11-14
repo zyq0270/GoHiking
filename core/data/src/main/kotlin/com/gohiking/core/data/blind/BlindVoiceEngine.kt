@@ -22,6 +22,8 @@ sealed interface BlindVoice {
  *
  * @Serializable：崩溃恢复时落进 `recording_state`（盲步 F-BLIND-17），
  * 恢复后 200m / 50m 节点不重复播报（A-10）。
+ *
+ * 末尾字段一律带默认值追加，保证旧 JSON 快照反序列化与所有 copy 调用点兼容。
  */
 @kotlinx.serialization.Serializable
 data class BlindSpokenMarks(
@@ -35,6 +37,10 @@ data class BlindSpokenMarks(
     val lastDirectionAtMs: Long = 0L,
     /** 上次方向播报时的相对角（度）；null = 从未播过方向 */
     val lastDirectionDeg: Double? = null,
+    /** 上次**实际播报**的时间戳（ms）；用于 minIntervalMs 全局节流，0 = 从未播过 */
+    val lastSpokenAtMs: Long = 0L,
+    /** 是否已揭晓（客观状态，与语音开关无关；崩溃恢复据此读回 revealed） */
+    val revealed: Boolean = false,
 )
 
 /** 盲步播报参数 */
@@ -75,6 +81,13 @@ class BlindVoiceEngine(private val settings: BlindVoiceSettings) {
      */
     fun onSample(sample: BlindSample, marks: BlindSpokenMarks): BlindVoiceResult {
         if (!settings.enabled) return BlindVoiceResult(emptyList(), marks)
+        // 最小播报间隔（minIntervalMs）：距上次实际播报不足该值 → 本次不播、基准不推进。
+        // 节点基准保持未消耗，节流窗口过后自然补播；「到达」走独立的 onArrived()，不受此阻塞。
+        // sinceLast < 0（设备时钟回拨）不视为「刚播过」，避免永久卡死。
+        val sinceLast = sample.timestampMs - marks.lastSpokenAtMs
+        if (marks.lastSpokenAtMs > 0L && sinceLast >= 0L && sinceLast < settings.minIntervalMs) {
+            return BlindVoiceResult(emptyList(), marks)
+        }
         val events = mutableListOf<BlindVoice>()
         var newMarks = marks
         val remaining = sample.remainingDistanceM
@@ -105,11 +118,18 @@ class BlindVoiceEngine(private val settings: BlindVoiceSettings) {
             events += BlindVoice.Remaining(settings.nearMarkM)
             newMarks = newMarks.copy(spoken50m = true)
         }
+        // 真正产生播报时记录时间戳，供下次 minIntervalMs 节流判定
+        if (events.isNotEmpty()) {
+            newMarks = newMarks.copy(lastSpokenAtMs = sample.timestampMs)
+        }
         return BlindVoiceResult(events, newMarks)
     }
 
     /**
      * 到达事件。到达只播一次（幂等）。
+     *
+     * **不受 [BlindVoiceSettings.minIntervalMs] 节流阻塞**：到达是必须立即播报的关键节点，
+     * 且由调用方在独立路径上触发，不经过 [onSample] 的节流判断。
      */
     fun onArrived(placeName: String?, marks: BlindSpokenMarks): BlindVoiceResult {
         if (!settings.enabled || marks.spokenArrived) return BlindVoiceResult(emptyList(), marks)
@@ -135,3 +155,13 @@ data class BlindVoiceResult(
     val events: List<BlindVoice>,
     val marks: BlindSpokenMarks,
 )
+
+/**
+ * 播报基准推进规则（F-BLIND-09 修正，纯函数便于单测）。
+ *
+ * 只在「语音开启且本次真正产生播报事件」时推进基准。**关闭语音期间返回旧 marks**，
+ * 200m / 50m 节点不被悄悄消耗，重新打开语音后仍能补播；节流命中（events 为空）
+ * 时同样不推进，避免空转把节点写没了。
+ */
+fun resolveSpokenMarks(voiceOn: Boolean, current: BlindSpokenMarks, result: BlindVoiceResult): BlindSpokenMarks =
+    if (voiceOn && result.events.isNotEmpty()) result.marks else current

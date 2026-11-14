@@ -36,6 +36,9 @@ import com.gohiking.core.resources.R as CoreR
  *
  * H-09：core 层只产出「原因码 + 参数」，本模块负责本地化为 stringResource，
  * 遵守 DEV 决策 8（字符串集中在 core/resources）。
+ *
+ * v0.7.0：导入预览 / 导入报告 / 导出结果补「本次含 GPX / 含媒体」可读说明，
+ * 选择逻辑由纯函数 [IoContentNote] 提供，文案用已备好的字符串键；进度条取消语义保持不变。
  */
 
 /** P-16 导出/处理进度（F-IO-11：进度 + 取消）；total<=0 时转圈 */
@@ -69,6 +72,36 @@ fun IoProgressDialog(
     )
 }
 
+/**
+ * 导出结果对话框（v0.7.0）：复用 [io_done_title] / [io_done] 文案，并补「本次导出含 GPX / 含媒体」说明。
+ * app 壳层在 SAF 导出 / 全量 ZIP 备份完成后调用；[processedCount] 与 app 侧 `io_done` 参数一致（String）。
+ * [includeGpx] / [includeMedia] 带默认值，app 层按导出选项传入即可，老调用方式不受影响。
+ */
+@Composable
+fun ExportResultDialog(
+    processedCount: String,
+    onDismiss: () -> Unit,
+    includeGpx: Boolean = false,
+    includeMedia: Boolean = false,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(CoreR.string.io_done_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(CoreR.string.io_done, processedCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                ContentNoteLine(includeGpx, includeMedia)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(CoreR.string.common_action_confirm)) }
+        },
+    )
+}
+
 /** P-17 导入预览（F-IO-24/26）：数量、冲突、坐标系转换告知、策略选择 */
 @Composable
 fun ImportPreviewDialog(
@@ -81,6 +114,8 @@ fun ImportPreviewDialog(
     conflictFiles: List<String>,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    includeGpx: Boolean = false,
+    includeMedia: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -94,6 +129,8 @@ fun ImportPreviewDialog(
                     stringResource(CoreR.string.io_import_summary, preview.tripCount, preview.routeCount),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                // v0.7.0：本次导入/备份内容说明（含 GPX / 含媒体），纯函数选标签 + 已有键本地化
+                ContentNoteLine(includeGpx, includeMedia)
                 if (preview.conflictTrips.isNotEmpty() ||
                     preview.conflictRoutes.isNotEmpty() ||
                     preview.suspectedDupTrips.isNotEmpty()
@@ -222,6 +259,8 @@ fun ImportPreviewDialog(
 fun ImportReportDialog(
     report: ImportEngine.ImportReport,
     onDismiss: () -> Unit,
+    includeGpx: Boolean = false,
+    includeMedia: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -235,6 +274,8 @@ fun ImportReportDialog(
                     stringResource(CoreR.string.io_report_summary, report.imported, report.skipped, report.failed),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                // v0.7.0：本次导入内容说明（含 GPX / 含媒体）
+                ContentNoteLine(includeGpx, includeMedia)
                 report.items
                     .filter { it.status != ImportEngine.ItemResult.Status.IMPORTED || it.reason != null }
                     .take(10)
@@ -267,6 +308,32 @@ fun ImportReportDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(CoreR.string.common_action_confirm)) }
         },
     )
+}
+
+/**
+ * v0.7.0「本次导出/导入含 GPX / 含媒体」可读说明。
+ *
+ * 标签全部取自已备好的字符串键（GPX → `common_export_gpx`，媒体 → `set_io_backup_media`），
+ * 选择逻辑来自纯函数 [IoContentNote.flags]；不新增字符串键、不硬编码 UI 中文。
+ * 无标签时不渲染任何内容（与空 Row 相比不影响布局）。
+ */
+@Composable
+private fun ContentNoteLine(includeGpx: Boolean, includeMedia: Boolean) {
+    val flags = IoContentNote.flags(includeGpx, includeMedia)
+    if (flags.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        flags.forEach { flag ->
+            val label = when (flag) {
+                IoContentFlag.GPX -> stringResource(CoreR.string.common_export_gpx)
+                IoContentFlag.MEDIA -> stringResource(CoreR.string.set_io_backup_media)
+            }
+            Text(
+                text = "• $label",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

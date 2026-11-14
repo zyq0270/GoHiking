@@ -986,7 +986,7 @@ private fun PlanContent(
                     if (!state.manualMode && outbound != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = stringResource(CoreR.string.plan_leg_out) + "：" +
+                            text = stringResource(CoreR.string.plan_leg_out) + ": " +
                                 Formatters.distanceText(outbound.path.distanceM.toDouble()) + " · " +
                                 Formatters.durationText(outbound.path.durationS),
                             fontSize = 12.sp,
@@ -994,7 +994,7 @@ private fun PlanContent(
                         )
                         if (state.returnEnabled && rp != null) {
                             Text(
-                                text = stringResource(CoreR.string.plan_leg_ret) + "：" +
+                                text = stringResource(CoreR.string.plan_leg_ret) + ": " +
                                     Formatters.distanceText(rp.distanceM.toDouble()) + " · " +
                                     Formatters.durationText(rp.durationS),
                                 fontSize = 12.sp,
@@ -1002,7 +1002,7 @@ private fun PlanContent(
                             )
                         }
                         Text(
-                            text = stringResource(CoreR.string.plan_difficulty_label) + "：" +
+                            text = stringResource(CoreR.string.plan_difficulty_label) + ": " +
                                 (outbound.difficulty?.let { difficultyLabel(it) }
                                     ?: stringResource(CoreR.string.common_stat_unknown)),
                             fontSize = 12.sp,

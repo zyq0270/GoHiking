@@ -3,7 +3,7 @@
 An Android hiking recorder for mountain lovers: fully offline-capable, private by design, and built for real terrain.
 From route planning to on-trail recording to post-hike analysis — the complete loop for a day in the mountains.
 
-> Current version **0.6.3** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
+> Current version **0.7.0** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
 
 ## Features
 
@@ -14,6 +14,7 @@ From route planning to on-trail recording to post-hike analysis — the complete
 | 📊 History & stats | Distance/duration/pace/ascent/calories (MET estimate), altitude profile & per-km pace charts, kilometer & climb split tables |
 | 📷 Photo map | Scans on-device photos/videos with location (WGS-84→GCJ-02 conversion), grid-cluster bubbles, thumbnail sheet, full-screen viewer, auto-association with trips (±30 min + 500 m) |
 | 💾 Data ownership | Export trip JSON / GPX / full ZIP backup, import with conflict preview (ZIP safety guards), single key, no cloud |
+| 🧰 Diagnostics & export | Diagnostic log export, GPX 1.1 (always WGS-84) export, batch export, share / import, plan-to-recording shortcut |
 | 🌐 Bilingual | First-class i18n (English fallback + Simplified Chinese), light/dark themes follow the system |
 
 Design principles: **usable in weak-coverage mountains** (offline fallbacks everywhere), **never fabricate data** (show "—" when sensors are unavailable), **privacy first** (the AMap SDK is initialized only after user consent).
@@ -28,7 +29,7 @@ Design principles: **usable in weak-coverage mountains** (offline fallbacks ever
 ## Project Layout
 
 ```
-GoHiking/                     # Gradle multi-module (18 modules)
+GoHiking/                     # Gradle multi-module (20 modules)
 ├── app/                      # Shell: privacy gate + screen assembly
 ├── core/                     # Foundation
 │   ├── common/               #   Result types / formatters / polyline simplification
@@ -41,7 +42,7 @@ GoHiking/                     # Gradle multi-module (18 modules)
 │   ├── map/                  #   Map rendering, search & route-planning clients
 │   ├── elevation/            #   Elevation 3-level fallback + route ascent/difficulty
 │   └── data/                 #   Recording session / repositories
-├── feature/                  # Screens: home / recording / history / plan / media / io / settings
+├── feature/                  # Screens: home / blindwalk / plan / recording / history / media / io / profile / settings
 ├── docs/                     # PRD · Development design · Prototype alignment · Terrain feasibility · archive/
 └── prototype/                # Interactive HTML prototypes (P-01~P-18, 393×852)
 ```
@@ -75,6 +76,34 @@ AMAP_KEY_RELEASE=your release key
   :core:common:testDebugUnitTest :core:elevation:testDebugUnitTest
 ```
 
+## Known Limitation: 16 KB Page Alignment
+
+This app uses the **AMap combined SDK** (`3dmap-location-search` 10.0.700), whose bundled
+native libs (`libamap3dmap.so` etc.) still carry a 4 KB `p_align` in their ELF program headers
+and are **not 16 KB page-aligned**.
+
+- Android 15 (API 35) supports a 16 KB page size; Google Play requires 16 KB alignment for
+  apps with `targetSdk >= 35` from 2025-11-01;
+- this app targets `targetSdk = 35`, so loading AMap map/location native libs fails on 16 KB devices;
+- **only AMap can fix this** in the SDK — repackaging or aligning third-party `.so` is not possible app-side.
+
+**Verification (observable only, not a fix):** `tools/verify_16kb_alignment.py` uses only the
+Python standard library to parse ELF32/ELF64 program headers of every `lib/*/*.so`, printing
+each LOAD segment with `p_align < 16384` (ABI / name / `p_align`) plus a summary:
+
+```bash
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk
+python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
+python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so
+```
+
+It exits 1 when unexempted non-compliant libs are found. **Until AMap ships a fix the script
+will report non-compliance** — an upstream defect the script merely makes visible; it does not
+and cannot align third-party `.so`. The CI `16kb-check` job uses `--allow-list` to report
+without failing and writes the output to the Job Summary, so the release pipeline never turns
+red because of this upstream issue. Until resolved, mark distributions as
+"16 KB page devices not supported yet".
+
 ## Documentation
 
 | Document | Contents |
@@ -85,6 +114,17 @@ AMAP_KEY_RELEASE=your release key
 | [docs/archive/](docs/archive/README.md) | Archive of completed docs (shipped features / closed reviews — no longer maintained, kept for traceability) |
 | [CHANGELOG.md](CHANGELOG.md) | Release history & versioning rules |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide (engineering constraints & pre-commit gate) |
+
+## Development Status
+
+- ✅ M0 skeleton & map verification (v0.1.0)
+- ✅ M1 recording & history (v0.2.0)
+- ✅ M2 route planning (v0.3.0)
+- ✅ M3 alerts/TTS, settings, export/import + M4 charts, photo map, polish (v0.4.0)
+- ✅ Two review rounds & documentation wrap-up (v0.5.0)
+- ✅ Blind walk: random destination + direction arrow + voice + own record type (v0.6.0 / v0.6.1)
+- ✅ **v0.7.0** Planning / recording / blind-walk / review & export completed, release engineering (16 KB check script, CI gates, instrumentation baseline) and docs finalized (PRD v1.28 / DEV v1.24)
+- ⏳ On-device regression (full recording flow / alerts + TTS / export-import round trip / photo map / language switch) and v1.0 wrap-up
 
 ## License
 
