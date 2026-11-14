@@ -49,5 +49,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
 
+    implementation(libs.timber) // 底图定位图层开关失败要落日志，不能静默吞掉（与其它 feature 模块同款）
+
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

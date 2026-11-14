@@ -82,6 +82,7 @@ import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
@@ -90,10 +91,13 @@ import com.gohiking.core.data.recording.RecordingSession
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.location.LocationFix
 import com.gohiking.core.location.compass.CompassCardinal
+import com.gohiking.core.map.location.ProviderLocationSource
 import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.resources.R as CoreR
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 /** 停止需长按 1.5 秒（与记录页 F-REC-06 同款口径，避免误触） */
 private const val STOP_HOLD_MS = 1500L
@@ -103,6 +107,16 @@ private const val HOLD_SHOW_MS = 300L
 
 /** 轨迹色（PRD F-REC-03 权威色值 #E24B4A） */
 internal const val BLIND_TRACK_RED = 0xFFE24B4A.toInt()
+
+/**
+ * 已走轨迹折线的层级：**刻意压到 1**。
+ *
+ * 高德「我的位置」图层（蓝点）的绘制层级**不由 App 控制** —— 它实现在 native `.so` 里，
+ * 静态无法验证它压在业务覆盖物的上面还是下面。把业务折线的 zIndex 压低，
+ * 可以保证原生蓝点不会被轨迹红线整段盖住。
+ * 本页除轨迹外没有其它业务覆盖物，压低没有副作用。
+ */
+private const val TRACK_Z = 1f
 
 /** 跟随相机的缩放级别：固定 17 级，比例尺稳定，蓝点与已走轨迹始终留在视野内 */
 private const val TRACK_FOLLOW_ZOOM = 17f
@@ -131,6 +145,17 @@ private class FollowControl {
 
     /** 自动跟随暂停到什么时候（毫秒时间戳）；0 = 没在暂停 */
     var pausedUntilMs = 0L
+}
+
+/**
+ * 「最近一次定位」的缓存。
+ *
+ * 「手动定位」按钮要读它，好把相机拉回我的位置；定位是 1 Hz 的 ——
+ * 用普通字段而不是 Compose state，否则每秒都会重组整页（和 [FollowControl] 同一个理由）。
+ */
+private class LatestFixHolder {
+    /** 最近一个定位点；null = 还没拿到过定位 */
+    var fix: LocationFix? = null
 }
 
 /**
@@ -200,6 +225,17 @@ fun BlindWalkScreen(
     // 跟着 = 白底蓝图标（平静）；被拖走过了 = 实心蓝底白图标（提醒点一下回到自己身上）。
     var cameraFollowing by remember { mutableStateOf(false) }
 
+    // 「最近一次定位」的缓存：「手动定位」按钮用它把相机拉回我的位置
+    val latestFix = remember { LatestFixHolder() }
+
+    // 蓝点定位源：把全局定位流桥给高德「我的位置」图层（core:map 的共享实现，首页在用）。
+    // ⚠ 它**不管理 provider 生命周期**（activate 不 start、deactivate 不 stop）：
+    // 盲步记录期间同一个 LocationProvider 由 RecordingSession 负责启停，
+    // 若地图这边 stop，会把正在进行的采样、落库与语音播报一起冻住。
+    val locationSource = remember(state.showMap) {
+        if (state.showMap) ProviderLocationSource(session.locationProvider, scope) else null
+    }
+
     // 底图（blind_show_map 关闭时不创建 MapView —— 省内存与 GPU，§9 耗电要求）
     val mapView = remember(state.showMap) {
         if (!state.showMap) {
@@ -210,9 +246,20 @@ fun BlindWalkScreen(
             MapView(context).apply {
                 onCreate(null)
                 map.uiSettings.isZoomControlsEnabled = false
-                // ⚠ **刻意不开高德的「我的位置」图层**（isMyLocationEnabled）：
-                // 它的蓝点在轨迹折线下面会被盖住，且图层开关时机不好把握。
-                // 当前位置由本页自己画（见 BlindMyLocationOverlay），相机由本页自己控制。
+                // —— 当前位置蓝点（高德原生「我的位置」图层，与首页 MainActivity 完全同款）——
+                // 蓝点 + 白边 + 淡蓝精度圈 + 方向旋转，且**不自动挪图**（LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER）：
+                // 相机由本页自己控制（见下方「相机跟随」），不能和高德内置的跟随抢视角。
+                // 定位源接全局 LocationProvider，避免另起一条 AMap 定位链（合规/省电双重考虑）。
+                map.setLocationSource(requireNotNull(locationSource))
+                map.myLocationStyle = MyLocationStyle().apply {
+                    myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
+                    radiusFillColor(android.graphics.Color.argb(18, 47, 128, 237))
+                    strokeColor(android.graphics.Color.argb(70, 47, 128, 237))
+                    strokeWidth(2f)
+                }
+                // ⚠ 图层开关**不在这里开**：`MapView.apply{}` 阶段视图还没挂到窗口，
+                // 高德的定位图层开不起来（上一版就是这么写的，真机上整层没出现）。
+                // 开启时机见下方「开启定位图层」的 LaunchedEffect —— 与首页一致：组合完成后才开。
                 // 用户手动拖动/缩放地图 → 暂停自动跟随若干秒，把视角先交给用户
                 // （AMap.OnMapTouchListener.onTouch 是 void 回调，返回值无意义；
                 //  事件仍由高德自己处理，我们只是旁听）
@@ -228,14 +275,23 @@ fun BlindWalkScreen(
             }
         }
     }
-    // 「当前位置」覆盖物（蓝点 + 精度圈 + 朝向）。**自己画**，不用高德的「我的位置」图层：
-    //   - SDK 图层的蓝点画在轨迹折线（zIndex 10）**下面**，会被红线整段盖住；
-    //   - SDK 图层还要求「视图已挂到窗口」之后才开图层，挂在组合里时机不可靠；
-    //   - 两套位置点重叠时反而分不清哪个是自己。
-    // 层级：轨迹折线 10 < 精度圈 15 < 蓝点 20（见 BlindMyLocationOverlay）。
-    // 密度要单独取出来 —— remember 的计算块不是 @Composable，不能在里面读 CompositionLocal。
-    val density = LocalDensity.current.density
-    val myLocation = remember(mapView) { BlindMyLocationOverlay(mapView?.map, density) }
+
+    // —— 开启高德原生「我的位置」图层（蓝点）——
+    //
+    // ⚠ **这一段的时机是整件事的关键**：
+    // `isMyLocationEnabled = true` 必须在**视图挂到窗口之后**执行。
+    // 写在 `MapView.apply{}` 里时视图还没 attach，整层开不起来 —— 上一版真机上的
+    // 「没有蓝点」就是这么来的。首页（MainActivity）是在组合完成之后才开的，
+    // 这里用 `LaunchedEffect` 对齐：它在组合 apply 之后才执行，比首页的 `DisposableEffect`
+    // 还晚一帧，视图一定已经 attach。
+    //
+    // 定位权限缺失时高德会记一条错误日志，不该把行走页带崩 → 兜底，
+    // 但**不能静默吞掉**：失败必须留下日志，否则又变成「什么都没发生也不知道为什么」。
+    LaunchedEffect(mapView) {
+        val view = mapView ?: return@LaunchedEffect
+        runCatching { view.map.isMyLocationEnabled = true }
+            .onFailure { Timber.w(it, "盲步底图开启定位图层失败") }
+    }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -248,8 +304,14 @@ fun BlindWalkScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            // 先拆自己画的覆盖物（蓝点 + 精度圈），再销毁地图 —— 顺序不能反
-            myLocation.dispose()
+            // 关掉「我的位置」图层（**只关图层**）：定位源的启停归 RecordingSession，
+            // 在这里 stop provider 会把正在进行的记录采样、落库与语音播报一起冻住。
+            runCatching { mapView?.map?.isMyLocationEnabled = false }
+                .onFailure { Timber.w(it, "盲步底图关闭定位图层失败") }
+            // 定位源随底图一起释放（只取消订阅，**不停 provider**）：
+            // 不显式 deactivate 的话，上一张底图的定位订阅会一直挂在 provider 的流上。
+            runCatching { locationSource?.deactivate() }
+                .onFailure { Timber.w(it, "盲步底图释放定位源失败") }
             // 必须保证 pause → destroy 的顺序（与 RecordingScreen / MainActivity 同款修法）
             mapView?.onPause()
             mapView?.onDestroy()
@@ -278,7 +340,7 @@ fun BlindWalkScreen(
             trackRefs += aMap.addPolyline(
                 PolylineOptions()
                     .addAll(seg.map { LatLng(it.latitude, it.longitude) })
-                    .width(trackWidthPx).color(BLIND_TRACK_RED).zIndex(10f),
+                    .width(trackWidthPx).color(BLIND_TRACK_RED).zIndex(TRACK_Z),
             )
         }
         segments.forEachIndexed { i, seg ->
@@ -297,15 +359,17 @@ fun BlindWalkScreen(
     // 跟随规则：第一次定位用 newLatLngZoom（固定 17 级，比例尺稳定），之后只用 newLatLng ——
     // 每秒重置缩放会把用户自己缩放的视角一次次按回去。
     //
-    // ⚠ **当前位置标记与相机跟食用同一条 collect**：不再单独订阅定位流 ——
-    // 两条订阅各自 `collect` 同一个 SharedFlow，任何一条慢一步都会让「点」和「视角」对不上。
+    // ⚠ 蓝点（高德「我的位置」图层）走的是另一条链：ProviderLocationSource 自己订阅
+    // 同一个 provider 流。本页这里**顺便存一份最新定位**给「手动定位」按钮用 ——
+    // 不另开第二条订阅，两条订阅各自 collect 同一个 SharedFlow，任何一条慢一步
+    // 都会让「点」和「视角」对不上。
     val followActive by rememberUpdatedState(state.active)
     LaunchedEffect(mapView) {
         val aMap = mapView?.map ?: return@LaunchedEffect
         var centered = false
         session.locationFixes.collect { fix ->
-            // —— 当前位置（蓝点 + 精度圈 + 朝向）：与相机同一条流、同一拍更新 ——
-            myLocation.update(fix)
+            // 最新定位：给「手动定位」按钮用（普通字段，不进 Compose state）
+            latestFix.fix = fix
 
             val ll = LatLng(fix.lat, fix.lng)
             val userPaused = System.currentTimeMillis() < followControl.pausedUntilMs
@@ -537,7 +601,7 @@ fun BlindWalkScreen(
                 BlindLocateButton(
                     following = cameraFollowing,
                     onClick = {
-                        val fix = myLocation.lastFix
+                        val fix = latestFix.fix
                         val aMap = mapView.map
                         if (fix == null) {
                             // 还没有任何定位点：给一句能看懂的话，而不是「点了没反应」
