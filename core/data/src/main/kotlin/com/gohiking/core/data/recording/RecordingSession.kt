@@ -26,6 +26,7 @@ import com.gohiking.core.data.blind.BlindVoiceSettings
 import com.gohiking.core.data.stats.CalorieCalculator
 import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.location.LocationFix
 import com.gohiking.core.location.LocationProvider
 import com.gohiking.core.location.altitude.AltitudeFusion
 import com.gohiking.core.location.altitude.AltitudeFuserFactory
@@ -51,6 +52,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -81,7 +83,8 @@ import timber.log.Timber
  */
 @Singleton
 class RecordingSession @Inject constructor(
-    private val locationProvider: LocationProvider,
+    // 公开：盲步页等外部页面要用它把定位流桥到地图「我的位置」图层
+    val locationProvider: LocationProvider,
     private val db: GhDatabase,
     @ApplicationContext private val context: Context,
     @ApplicationScope private val scope: CoroutineScope,
@@ -234,6 +237,14 @@ class RecordingSession @Inject constructor(
     private var tickJob: Job? = null
 
     val droppedCount: Int get() = locationProvider.droppedCount
+
+    /**
+     * 实时定位流（1 Hz，会话 recording 时才有数据）。
+     *
+     * 盲步行走页用它把定位接到地图「我的位置」图层（蓝点）；会话未开始时流是空的，
+     * 图层拿不到点属预期，不是故障。
+     */
+    val locationFixes: Flow<LocationFix> get() = locationProvider.fixes
 
     /**
      * 计步权限的真实状态（PRD v1.19 §4.5.3 / F-REC-70）。

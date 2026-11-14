@@ -1,6 +1,7 @@
 package com.gohiking.feature.blindwalk
 
 import android.app.Activity
+import android.view.MotionEvent
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +80,7 @@ import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.MyLocationStyle
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
@@ -87,6 +90,7 @@ import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.location.compass.CompassCardinal
+import com.gohiking.core.map.location.ProviderLocationSource
 import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.resources.R as CoreR
 import kotlinx.coroutines.launch
@@ -103,8 +107,31 @@ internal const val BLIND_TRACK_RED = 0xFFE24B4A.toInt()
 /** 跟随相机的缩放级别：固定 17 级，比例尺稳定，蓝点与已走轨迹始终留在视野内 */
 private const val TRACK_FOLLOW_ZOOM = 17f
 
+/**
+ * 用户手动碰过地图后，自动跟随暂停多久（毫秒）。
+ *
+ * 自动跟随每秒都在把视角拉回当前位置；用户正在拖动/缩放时再去抢视角会让人**按不住地图**。
+ * 这里让用户赢一会儿：碰过地图后暂停跟随 [FOLLOW_PAUSE_AFTER_TOUCH_MS] 毫秒，
+ * 之后若用户不再操作，跟随自动恢复。
+ */
+private const val FOLLOW_PAUSE_AFTER_TOUCH_MS = 8_000L
+
 /** 到转向点不足这个距离（米）时只显示转向词，不出现「前方 0 米」这类废话 */
 private const val TURN_DISTANCE_MIN_M = 10.0
+
+/**
+ * 相机跟随的「用户接管」状态。
+ *
+ * 只有地图的触摸回调与跟随协程读写它，不参与重组 —— 因此用普通对象而不是 Compose state，
+ * 免得用户拖一下地图就触发整页重组。
+ */
+private class FollowControl {
+    /** 用户是否手动操作过地图（拖动/缩放）—— 手动操作过就不再强行居中 */
+    var userTookOver = false
+
+    /** 自动跟随暂停到什么时候（毫秒时间戳）；0 = 没在暂停 */
+    var pausedUntilMs = 0L
+}
 
 /**
  * 盲步行走页（P-19，盲步设计文档 §6.2）。
@@ -136,6 +163,7 @@ fun BlindWalkScreen(
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val walkedPath by viewModel.walkedPath.collectAsStateWithLifecycle()
+    val walkedPathSegments by viewModel.walkedPathSegments.collectAsStateWithLifecycle()
     val revealPlaceName by viewModel.revealPlaceName.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -162,6 +190,20 @@ fun BlindWalkScreen(
         }
     }
 
+    // 相机跟随的「用户接管」状态。普通对象而不是 Compose state：
+    // 它只被地图回调（触摸）与协程（跟随）读写，不参与重组，也就不需要触发重组。
+    // 按 showMap 分代：底图重新打开时是新地图，用户接管状态也要从头算 ——
+    // 否则上一张地图的「用户拖过」会让新地图永远不居中（开图后看到的是空白世界图）。
+    val followControl = remember(state.showMap) { FollowControl() }
+
+    // 蓝点定位源：把全局定位流桥给高德「我的位置」图层。
+    // ⚠ 它**不管理 provider 生命周期**（activate 不 start、deactivate 不 stop）：
+    // 盲步记录期间同一个 LocationProvider 由 RecordingSession 负责启停，
+    // 若地图这边 stop，会把正在进行的采样、落库与语音播报一起冻住。
+    val locationSource = remember(state.showMap) {
+        if (state.showMap) ProviderLocationSource(session.locationProvider, scope) else null
+    }
+
     // 底图（blind_show_map 关闭时不创建 MapView —— 省内存与 GPU，§9 耗电要求）
     val mapView = remember(state.showMap) {
         if (!state.showMap) {
@@ -172,6 +214,28 @@ fun BlindWalkScreen(
             MapView(context).apply {
                 onCreate(null)
                 map.uiSettings.isZoomControlsEnabled = false
+                // —— 当前位置蓝点（与首页 MainActivity 完全同款）——
+                // 蓝点 + 白边 + 淡蓝精度圈 + 方向旋转，且**不自动挪图**（LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER）：
+                // 相机由本页自己控制（见下方「相机跟随」），不能和高德内置的跟随抢视角。
+                map.setLocationSource(requireNotNull(locationSource))
+                map.myLocationStyle = MyLocationStyle().apply {
+                    myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
+                    radiusFillColor(android.graphics.Color.argb(18, 47, 128, 237))
+                    strokeColor(android.graphics.Color.argb(70, 47, 128, 237))
+                    strokeWidth(2f)
+                }
+                // 定位权限缺失时高德会记一条错误日志，不该把行走页带崩 → 兜底
+                runCatching { map.isMyLocationEnabled = true }
+                // 用户手动拖动/缩放地图 → 暂停自动跟随若干秒，把视角先交给用户
+                // （AMap.OnMapTouchListener.onTouch 是 void 回调，返回值无意义；
+                //  事件仍由高德自己处理，我们只是旁听）
+                map.setOnMapTouchListener { event ->
+                    val action = event.actionMasked
+                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                        followControl.userTookOver = true
+                        followControl.pausedUntilMs = System.currentTimeMillis() + FOLLOW_PAUSE_AFTER_TOUCH_MS
+                    }
+                }
             }
         }
     }
@@ -186,42 +250,81 @@ fun BlindWalkScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            // 关掉蓝点图层（**只关图层**）：定位源的启停归 RecordingSession，
+            // 在这里 stop provider 会把正在进行的记录采样一起冻住。
+            runCatching { mapView?.map?.isMyLocationEnabled = false }
             // 必须保证 pause → destroy 的顺序（与 RecordingScreen / MainActivity 同款修法）
             mapView?.onPause()
             mapView?.onDestroy()
         }
     }
+    // 定位源随底图一起释放（只取消订阅，**不停 provider**）：
+    // 不显式 deactivate 的话，上一张底图的定位订阅会一直挂在 provider 的流上。
+    DisposableEffect(locationSource) {
+        val source = locationSource
+        onDispose { runCatching { source?.deactivate() } }
+    }
 
-    // 轨迹绘制：**只画已走轨迹**，绝不画目标点与规划路径（§6.4）
+    // 已走轨迹绘制：**只画已走轨迹**，绝不画目标点与规划路径（§6.4 不剧透硬规则）
+    //
+    // 数据源是 viewModel.walkedPathSegments —— 页面一进来就在累积，
+    // 因此**包含开底图之前走过的路**（此前用 session.samples 现画，开图那一刻只有一个点）。
+    // 分段画：一段一条 Polyline，暂停/继续之间不连线（与 RecordingScreen 同款分段规则）。
     val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() }
-    val trackRefs = remember { mutableListOf<Polyline>() }
-    LaunchedEffect(mapView, state.active) {
+    // 折线引用按 mapView 分代：底图重建（上/下底图）时旧 Polyline 随旧地图一起销毁
+    val trackRefs = remember(mapView) { mutableListOf<Polyline>() }
+    LaunchedEffect(mapView, walkedPathSegments) {
         val aMap = mapView?.map ?: return@LaunchedEffect
-        // 只在行走中跟随；暂停/结束后把视角交还给用户
-        val follow = state.active
-        trackRefs.forEach { it.remove() }
-        trackRefs.clear()
-        val polylines = HashMap<Int, Polyline>()
-        session.samples.collect { s ->
-            // quality：0=正常 1=低精度 2=异常速度。低精度点照样画 ——
-            // 轨迹连续比单点精度更重要（设计文档明确 quality=1 参与绘制），只有异常速度点丢弃
-            if (s.quality == 2) return@collect
-            val existing = polylines[s.segmentIndex]
-            val ll = LatLng(s.lat, s.lng)
-            if (existing == null) {
-                val pl = aMap.addPolyline(
-                    PolylineOptions().add(ll).width(trackWidthPx).color(BLIND_TRACK_RED).zIndex(10f),
-                )
-                polylines[s.segmentIndex] = pl
-                trackRefs += pl
-            } else {
-                val pts = ArrayList(existing.points)
-                pts.add(ll)
-                existing.points = pts
+        val segments = walkedPathSegments
+        // 段数变少 = 换场（轨迹被清空）→ 旧折线全部拆掉重来，否则会留着上一场的路
+        if (trackRefs.size > segments.size) {
+            trackRefs.forEach { runCatching { it.remove() } }
+            trackRefs.clear()
+        }
+        // 新增段 → 新建折线；已有段 → 就地更新点集（不重建，避免整条线闪一下）
+        while (trackRefs.size < segments.size) {
+            val seg = segments[trackRefs.size]
+            trackRefs += aMap.addPolyline(
+                PolylineOptions()
+                    .addAll(seg.map { LatLng(it.latitude, it.longitude) })
+                    .width(trackWidthPx).color(BLIND_TRACK_RED).zIndex(10f),
+            )
+        }
+        segments.forEachIndexed { i, seg ->
+            val polyline = trackRefs[i]
+            // 点集就地更新：同一条 Polyline 只是变长，不会「闪一下」
+            polyline.points = seg.map { LatLng(it.latitude, it.longitude) }
+        }
+    }
+
+    // —— 相机跟随：跟「实时定位」而不是跟「采样点」——
+    //
+    // 为什么换数据源：TrackSampler 有「位移 < 3 m 不采样」过滤，站着不动时没有任何新采样点，
+    // 地图自然不挪 —— 用户看到的就是「没有实时定位，只有一个点」。
+    // session.locationFixes 是 1 Hz 的原始定位流，站着不动也每秒给一个点。
+    //
+    // 跟随规则：第一次定位用 newLatLngZoom（固定 17 级，比例尺稳定），之后只用 newLatLng ——
+    // 每秒重置缩放会把用户自己缩放的视角一次次按回去。
+    val followActive by rememberUpdatedState(state.active)
+    LaunchedEffect(mapView) {
+        val aMap = mapView?.map ?: return@LaunchedEffect
+        var centered = false
+        session.locationFixes.collect { fix ->
+            val ll = LatLng(fix.lat, fix.lng)
+            if (!centered) {
+                centered = true
+                // 首次定位：把地图拉到当前位置并定住比例尺。
+                // 若用户已经手动拖过地图，则尊重用户的视角，不再强行居中。
+                if (!followControl.userTookOver) {
+                    aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(ll, TRACK_FOLLOW_ZOOM))
+                }
+                return@collect
             }
-            // 带缩放级别跟随：只 newLatLng 的话每次平移都会把用户缩放过的比例尺留在原处，
-            // 走一段后地图会「越走越远」，固定 17 级让每段路看起来尺度一致
-            if (follow) aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(ll, TRACK_FOLLOW_ZOOM))
+            // 只在行走中跟随；暂停或结束后把视角交还给用户（现有行为）
+            if (!followActive) return@collect
+            // 用户刚拖过地图 → 这几秒别和用户抢视角
+            if (System.currentTimeMillis() < followControl.pausedUntilMs) return@collect
+            aMap.moveCamera(CameraUpdateFactory.newLatLng(ll))
         }
     }
 

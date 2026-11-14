@@ -100,12 +100,34 @@ class BlindWalkViewModel(
     private val _walkedPath = MutableStateFlow<List<LatLngValue>>(emptyList())
     val walkedPath: StateFlow<List<LatLngValue>> = _walkedPath.asStateFlow()
 
+    /**
+     * 已走轨迹的**分段**版本（底图折线用）。
+     *
+     * 为什么需要分段版：暂停一次后 `segmentIndex` +1，跨段的两个点**不能**用直线连起来 ——
+     * 连起来等于凭空多走了一段（DEV §4.5 规则表：跨 segment 不合并）。
+     * 分段规则与 `RecordingScreen` 的折线分段一致：按 `sample.segmentIndex` 分组，段内按采样顺序排列。
+     *
+     * 与 [walkedPath] 的分工：后者是**扁平**列表（揭晓缩略图只关心「走过的所有点」），
+     * 前者是**分段**列表（底图要按段画折线）。
+     */
+    private val _walkedPathSegments = MutableStateFlow<List<List<LatLngValue>>>(emptyList())
+    val walkedPathSegments: StateFlow<List<List<LatLngValue>>> = _walkedPathSegments.asStateFlow()
+
     /** 揭晓地点名（逆地理解析结果 / 目标自带 POI 名）；null → UI 显示「未知地点」 */
     private val _revealPlaceName = MutableStateFlow<String?>(null)
     val revealPlaceName: StateFlow<String?> = _revealPlaceName.asStateFlow()
 
     /** 当前累积轨迹所属的行程（换场时清空） */
     private var pathTripId: String? = null
+
+    /** 段内累积点（只有最后一段还在增长；前面的段一旦封段就再也不会变） */
+    private val segmentPoints = mutableListOf<MutableList<LatLngValue>>()
+
+    /** 已发布的分段快照（只重新冻结最后一段，其余沿用旧快照 → 每秒不必全量拷贝） */
+    private var segmentSnapshot: List<List<LatLngValue>> = emptyList()
+
+    /** 当前累积到的段号（-1 = 还没有任何点） */
+    private var accumulatedSegment = -1
 
     /** 当前会话的行程 id（换场时清空揭晓地点名） */
     private var currentTripId: String? = null
@@ -120,7 +142,7 @@ class BlindWalkViewModel(
                 Triple(s, settings, Unit)
             }.collect { (s, settings, _) -> recompute(s, settings) }
         }
-        // 轨迹累积（揭晓缩略图）。samples 是无 replay 的 SharedFlow，
+        // 轨迹累积（揭晓缩略图 + 底图折线）。samples 是无 replay 的 SharedFlow，
         // 因此只能在**页面存活期间**累积 —— 盲步行走页从开始就常驻，语义正好吻合。
         viewModelScope.launch {
             session.samples.collect { sample ->
@@ -128,11 +150,50 @@ class BlindWalkViewModel(
                 if (sample.quality == 2) return@collect
                 if (pathTripId != sample.tripId) {
                     pathTripId = sample.tripId
-                    _walkedPath.value = emptyList()
+                    resetWalkedPath()
                 }
-                _walkedPath.value = _walkedPath.value + LatLngValue(sample.lat, sample.lng)
+                val point = LatLngValue(sample.lat, sample.lng)
+                _walkedPath.value = _walkedPath.value + point
+                appendToSegment(sample.segmentIndex, point)
             }
         }
+    }
+
+    /** 换场清空：扁平轨迹与分段轨迹一起清（否则会画出上一场的路） */
+    private fun resetWalkedPath() {
+        _walkedPath.value = emptyList()
+        _walkedPathSegments.value = emptyList()
+        segmentPoints.clear()
+        segmentSnapshot = emptyList()
+        accumulatedSegment = -1
+    }
+
+    /**
+     * 把一个采样点并入它所属的段。
+     *
+     * 分段规则（与 `RecordingScreen` 一致）：`segmentIndex` 变大 = 新的一段（暂停一次 +1），
+     * 段内点按采样顺序追加；**跨段不连线**（DEV §4.5：跨 segment 不合并）。
+     *
+     * 发布策略：只把**最后一段**重新冻结成不可变列表，前面的段沿用旧快照 ——
+     * 段已经封段就不会再变，没必要每秒全量拷贝一遍（长走时点位可达数千）。
+     */
+    private fun appendToSegment(segmentIndex: Int, point: LatLngValue) {
+        if (segmentPoints.isEmpty() || segmentIndex > accumulatedSegment) {
+            // 新的一段（暂停一次后 resume → segmentIndex +1）
+            accumulatedSegment = segmentIndex
+            segmentPoints.add(mutableListOf())
+        }
+        segmentPoints.last().add(point)
+        val snapshot = ArrayList<List<LatLngValue>>(segmentPoints.size)
+        for (i in segmentPoints.indices) {
+            snapshot += if (i == segmentPoints.size - 1) {
+                segmentPoints[i].toList()
+            } else {
+                segmentSnapshot.getOrElse(i) { segmentPoints[i].toList() }
+            }
+        }
+        segmentSnapshot = snapshot
+        _walkedPathSegments.value = snapshot
     }
 
     private fun recompute(s: SessionState, settings: AppSettings) {

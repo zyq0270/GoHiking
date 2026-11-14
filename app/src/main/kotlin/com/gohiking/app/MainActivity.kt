@@ -98,7 +98,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.LocationSource
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.MyLocationStyle
@@ -133,6 +132,7 @@ import com.gohiking.core.common.result.GhResult
 import com.gohiking.core.data.recording.BlindContext
 import com.gohiking.core.map.blind.BlindDestinationGenerator
 import com.gohiking.core.map.blind.BlindTargetResolver
+import com.gohiking.core.map.location.ProviderLocationSource
 import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.map.search.AmapSearchClient
 import com.gohiking.core.model.BlindMoveMode
@@ -999,7 +999,9 @@ private fun MapVerifyScreen(
         MapView(context).apply {
             onCreate(null)
             // 需求 1：当前位置蓝点（高德 App 同款：蓝点 + 白边 + 淡蓝精度圈 + 方向旋转），
-            // 定位源接全局 LocationProvider，避免另起一条 AMap 定位链（合规/省电双重考虑）
+            // 定位源接全局 LocationProvider，避免另起一条 AMap 定位链（合规/省电双重考虑）。
+            // ProviderLocationSource 是 core:map 的共享实现（盲步行走页同款），
+            // 它**不**管定位源启停 —— 启停由本页的 startFixCache/stopFixCache 负责。
             map.setLocationSource(ProviderLocationSource(locationProvider, scope))
             map.myLocationStyle = MyLocationStyle().apply {
                 myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER) // 蓝点常显+方向，不自动挪图
@@ -1968,45 +1970,3 @@ private fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Doubl
     val a = Math.pow(Math.sin(dp / 2), 2.0) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin(dl / 2), 2.0)
     return 2 * r * Math.asin(Math.sqrt(a))
 }
-
-/**
- * 需求 1：把全局 LocationProvider 流桥接到高德「我的位置」图层——
- * 蓝点/精度圈样式由 MyLocationStyle 承担（高德 App 同款），定位源只有一条链
- * （SwitchingLocationProvider），避免 SDK 默认源另起 AMapLocationClient 双份耗电。
- */
-private class ProviderLocationSource(
-    private val provider: LocationProvider,
-    private val scope: kotlinx.coroutines.CoroutineScope,
-) : LocationSource {
-    private var listener: LocationSource.OnLocationChangedListener? = null
-    private var job: kotlinx.coroutines.Job? = null
-
-    override fun activate(l: LocationSource.OnLocationChangedListener?) {
-        listener = l
-        job?.cancel()
-        job = scope.launch {
-            runCatching { provider.start(1000) }
-            provider.fixes.collect { fix ->
-                listener?.onLocationChanged(fix.toAndroidLocation())
-            }
-        }
-    }
-
-    override fun deactivate() {
-        job?.cancel()
-        job = null
-        listener = null
-        runCatching { provider.stop() }
-    }
-}
-
-private fun com.gohiking.core.location.LocationFix.toAndroidLocation(): android.location.Location =
-    android.location.Location("GoHiking").apply {
-        latitude = this@toAndroidLocation.lat
-        longitude = this@toAndroidLocation.lng
-        altitude = this@toAndroidLocation.altitudeM ?: 0.0
-        accuracy = this@toAndroidLocation.accuracyM
-        bearing = this@toAndroidLocation.bearing
-        speed = this@toAndroidLocation.speedMps
-        time = this@toAndroidLocation.timestampMs
-    }
