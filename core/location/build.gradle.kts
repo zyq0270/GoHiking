@@ -24,7 +24,8 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":core:model"))
+    // api：新 API（RouteFollower / RouteGeometry）向外暴露 LatLngValue / RouteTurn
+    api(project(":core:model"))
     implementation(project(":core:common"))
     // 定位 API 用 3dmap 内嵌的 com.amap.api.location.*：3dmap 10.0.600 已含完整定位实现
     // （col/3l 602 类），再引 location:6.4.9 会与 3dmap 重复 32 个类导致 checkDuplicateClasses 失败

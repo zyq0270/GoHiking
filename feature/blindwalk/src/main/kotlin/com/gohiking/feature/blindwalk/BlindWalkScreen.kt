@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -61,8 +62,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -83,6 +87,7 @@ import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.location.compass.CompassCardinal
+import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.resources.R as CoreR
 import kotlinx.coroutines.launch
 
@@ -94,6 +99,12 @@ private const val HOLD_SHOW_MS = 300L
 
 /** 轨迹色（PRD F-REC-03 权威色值 #E24B4A） */
 internal const val BLIND_TRACK_RED = 0xFFE24B4A.toInt()
+
+/** 跟随相机的缩放级别：固定 17 级，比例尺稳定，蓝点与已走轨迹始终留在视野内 */
+private const val TRACK_FOLLOW_ZOOM = 17f
+
+/** 到转向点不足这个距离（米）时只显示转向词，不出现「前方 0 米」这类废话 */
+private const val TURN_DISTANCE_MIN_M = 10.0
 
 /**
  * 盲步行走页（P-19，盲步设计文档 §6.2）。
@@ -186,11 +197,15 @@ fun BlindWalkScreen(
     val trackRefs = remember { mutableListOf<Polyline>() }
     LaunchedEffect(mapView, state.active) {
         val aMap = mapView?.map ?: return@LaunchedEffect
+        // 只在行走中跟随；暂停/结束后把视角交还给用户
+        val follow = state.active
         trackRefs.forEach { it.remove() }
         trackRefs.clear()
         val polylines = HashMap<Int, Polyline>()
         session.samples.collect { s ->
-            if (s.quality != 0) return@collect
+            // quality：0=正常 1=低精度 2=异常速度。低精度点照样画 ——
+            // 轨迹连续比单点精度更重要（设计文档明确 quality=1 参与绘制），只有异常速度点丢弃
+            if (s.quality == 2) return@collect
             val existing = polylines[s.segmentIndex]
             val ll = LatLng(s.lat, s.lng)
             if (existing == null) {
@@ -204,7 +219,9 @@ fun BlindWalkScreen(
                 pts.add(ll)
                 existing.points = pts
             }
-            aMap.moveCamera(CameraUpdateFactory.newLatLng(ll))
+            // 带缩放级别跟随：只 newLatLng 的话每次平移都会把用户缩放过的比例尺留在原处，
+            // 走一段后地图会「越走越远」，固定 17 级让每段路看起来尺度一致
+            if (follow) aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(ll, TRACK_FOLLOW_ZOOM))
         }
     }
 
@@ -281,6 +298,14 @@ fun BlindWalkScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
+            // 沿规划路线的转向提示（F-BLIND-05）：上面的大箭头指向「路线前方引导点」，
+            // 这里补一句「往哪转、还有多远」。只在有规划路线时出现 —— 没有路线就留白，
+            // 塞占位文案反而会让盲步页看起来像功能坏了。
+            if (state.active && state.routeAvailable) {
+                BlindTurnHint(turn = state.routeTurn, distanceToTurnM = state.distanceToTurnM)
+                Spacer(Modifier.height(10.dp))
+            }
+
             Text(
                 text = if (state.active) {
                     state.remainingDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) }
@@ -306,6 +331,13 @@ fun BlindWalkScreen(
                 fontSize = 13.sp,
                 color = GhColors.TextSecondary,
             )
+
+            // 偏离提示：贴在已走/时长下方，既不会被箭头挡住也不压到底部按钮；
+            // 只在真正偏离时出现，回到路线上就自然消失（不保留「已恢复」残留）
+            if (state.active && state.offRoute) {
+                Spacer(Modifier.height(10.dp))
+                BlindOffRouteHint(offRouteM = state.offRouteM)
+            }
 
             // 无底图时的说明行：让「看不到地图」读起来是刻意的盲行模式，而不是功能缺失
             if (!state.showMap && state.active) {
@@ -511,6 +543,94 @@ private fun absoluteBearingText(bearingDeg: Double): String {
     val name = cardinals.getOrElse(CompassCardinal.index(bearingDeg)) { cardinals.firstOrNull() ?: "" }
     val deg = Math.round(bearingDeg) % 360
     return "$name $deg°"
+}
+
+/** 转向词 → 文案资源；`when` 覆盖全部枚举值，新增枚举时编译器会直接报错提醒补文案 */
+@Composable
+private fun turnLabel(turn: RouteTurn): String = stringResource(
+    when (turn) {
+        RouteTurn.STRAIGHT -> CoreR.string.blind_turn_straight
+        RouteTurn.SLIGHT_LEFT -> CoreR.string.blind_turn_slight_left
+        RouteTurn.LEFT -> CoreR.string.blind_turn_left
+        RouteTurn.SHARP_LEFT -> CoreR.string.blind_turn_sharp_left
+        RouteTurn.SLIGHT_RIGHT -> CoreR.string.blind_turn_slight_right
+        RouteTurn.RIGHT -> CoreR.string.blind_turn_right
+        RouteTurn.SHARP_RIGHT -> CoreR.string.blind_turn_sharp_right
+        RouteTurn.UTURN -> CoreR.string.blind_turn_uturn
+    },
+)
+
+/**
+ * 转向提示胶囊：「右转 · 前方 40 米」。
+ *
+ * - 一个 [Text] 装 AnnotatedString，而不是 Row 里两个 Text：15sp 的转向词和 13sp 的距离
+ *   共用同一条基线，居中时不会上下错位；
+ * - **固定 30dp 行高**：距离每秒都在变（"40 米" ↔ "1.2 公里"），容器高度一抖整列就会跳；
+ * - 刻意不做卡片：这一屏的主数字是 48sp 的剩余距离，转向只是辅助读数。
+ */
+@Composable
+private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
+    val label = turnLabel(turn)
+    // 已到转向点（或数据还没给距离）时只说转向词，避免「前方 0 米」
+    val ahead = if (distanceToTurnM >= TURN_DISTANCE_MIN_M) {
+        stringResource(CoreR.string.blind_turn_ahead, Formatters.distanceText(distanceToTurnM))
+    } else {
+        null
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = GhColors.Surface,
+        shadowElevation = 1.dp,
+    ) {
+        Box(
+            modifier = Modifier.height(30.dp).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(
+                            color = GhColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                        ),
+                    ) { append(label) }
+                    if (ahead != null) {
+                        withStyle(SpanStyle(color = GhColors.TextTertiary, fontSize = 15.sp)) { append("  ·  ") }
+                        withStyle(SpanStyle(color = GhColors.TextSecondary, fontSize = 13.sp)) { append(ahead) }
+                    }
+                },
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * 偏离路线警示行：「已偏离路线 60 米」。
+ *
+ * 用标签色系的红底红字，而不是整块 [GhColors.Danger] 实心：偏离可能持续几十秒，
+ * 实心大红块会长期压过剩余距离；这里要「一眼看到」，但不必一直喊。
+ * 前面的小圆点给低视力用户一个颜色之外的位置锚点。
+ */
+@Composable
+private fun BlindOffRouteHint(offRouteM: Double) {
+    Surface(shape = RoundedCornerShape(999.dp), color = GhColors.TagRedBg) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(6.dp).background(GhColors.Danger, CircleShape))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = stringResource(CoreR.string.blind_off_route, Formatters.distanceText(offRouteM)),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = GhColors.TagRedFg,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 /**

@@ -26,6 +26,16 @@
 
 > 本节用于记录尚未定版的变更。任何改动先写在这里，发布时改为版本号 + 日期。
 
+### Fixed
+- **盲步方向箭头改为沿规划路线指引**（`F-BLIND-06`）：箭头指向路线**前方 25 m 的引导点**，走到岔路口不再指向围墙或对岸；新增「直行 / 左转 / 右转 / 掉头」转向提示与「前方 xx 米」距离（`blind_turn_*`）
+- **盲步「已走」距离恒为 0、轨迹画不出来、地图不跟随当前定位**（`F-BLIND-05`）：三处都挂在 `quality==0` 这个条件上，而户外整段定位精度可能一直 > 50 m（`quality=1`）。现在「已走」取**沿路线前进量**（与定位质量门无关），轨迹绘制纳入低精度点、相机随每个点跟随并固定缩放级别；盲步落库距离取 `max(distanceM, 沿路线前进量)`，页面与历史同源
+- **盲步偏离路线没有任何提示**：横向偏离 > 35 m 时显示「已偏离路线 xx 米」
+
+### Added
+- `BlindTarget.pathPoints` / `BlindContext.pathPoints`：规划折线随盲步上下文一起保存，崩溃恢复后继续沿原路线导航
+- `RouteFollower`（`core:location/geo`）：沿路线剩余距离 / 已走距离 / 横向偏离 / 前方转弯的纯几何实现，不依赖任何 SDK，含单测
+- 新增字符串 `blind_turn_straight|slight_left|left|sharp_left|slight_right|right|sharp_right|uturn`、`blind_turn_ahead`、`blind_off_route`（中英键对齐）
+
 ## [v0.6.2] - 2026-11-10
 
 ### Fixed

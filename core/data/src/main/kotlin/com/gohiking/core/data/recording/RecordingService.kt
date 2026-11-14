@@ -72,7 +72,12 @@ class RecordingService : Service() {
                         lastNotifUpdateAtMs = now
                         startInForeground(
                             sessionNotification(
-                                active.distanceM,
+                                // 盲步有规划折线时显示沿路线已走距离（distanceM 在整段 quality=1 时会是 0）
+                                if (active.walkType == "BLIND" && active.routeAvailable) {
+                                    active.walkedAlongRouteM
+                                } else {
+                                    active.distanceM
+                                },
                                 paused = !active.isRecording,
                                 isBlind = active.blindContext != null,
                             ),

@@ -1,6 +1,8 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
+    // LatLngValue 是 @Serializable（盲步规划折线要随 BlindContext 一起落 recording_state）
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -23,5 +25,6 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit4)
 }

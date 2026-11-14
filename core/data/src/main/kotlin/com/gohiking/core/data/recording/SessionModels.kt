@@ -3,6 +3,7 @@ package com.gohiking.core.data.recording
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.model.BlindTarget
+import com.gohiking.core.model.RouteTurn
 
 /**
  * 记录会话状态（DEV §6.1）。RECORDING / PAUSED / FINISHED 对应 DEV 冻结决策 13；
@@ -34,11 +35,18 @@ sealed interface SessionState {
         // —— 盲步（F-BLIND-15）——
         val walkType: String = "NORMAL", // NORMAL / BLIND（落库用 String，DEV §3.3）
         val blindContext: BlindContext? = null, // null = 普通记录
-        val remainingDistanceM: Double = 0.0, // 距目标直线距离（盲步时有效）
+        val remainingDistanceM: Double = 0.0, // 沿路线剩余距离（盲步有折线时）；无折线退化为直线距离
         val relativeBearingDeg: Double? = null, // 目标相对**设备朝向**的角度；null = 罗盘不可用
-        val absoluteBearingDeg: Double = 0.0, // 目标相对**正北**的方位角（罗盘不可用时的降级展示）
+        val absoluteBearingDeg: Double = 0.0, // 指向路线前方引导点的方位角（无折线时为目标点）
         val compassAvailable: Boolean = false, // 设备是否有方向传感器（盲步 F-BLIND-06 降级链）
         val revealed: Boolean = false, // 是否已到达揭晓
+        // —— 盲步路线导航（F-BLIND-05 增补）——
+        val routeAvailable: Boolean = false, // 盲步且有可用规划折线
+        val walkedAlongRouteM: Double = 0.0, // 沿路线累计已走（与 quality 无关；页面「已走」用它）
+        val offRoute: Boolean = false, // 横向偏离超过阈值
+        val offRouteM: Double = 0.0, // 横向偏离距离
+        val routeTurn: RouteTurn = RouteTurn.STRAIGHT, // 前方第一个转弯
+        val distanceToTurnM: Double = 0.0, // 到该转弯点的距离
     ) : SessionState {
         val isRecording: Boolean get() = status == "RECORDING"
         val movingDurationSec: Long
@@ -74,6 +82,8 @@ data class BlindContext(
     val pathDistanceM: Double?, // 规划路径长度；不可达时为 null
     val seed: Long, // 随机种子（可复现）
     val mode: String, // WALK / BIKE
+    /** 规划折线（GCJ-02，行进方向）；POI 兜底为空 —— 空时箭头退化为指向目标点 */
+    val pathPoints: List<com.gohiking.core.model.LatLngValue> = emptyList(),
 ) {
     companion object {
         fun from(target: BlindTarget): BlindContext = BlindContext(
@@ -87,6 +97,7 @@ data class BlindContext(
             pathDistanceM = target.pathDistanceM,
             seed = target.seed,
             mode = target.mode.name,
+            pathPoints = target.pathPoints,
         )
     }
 }

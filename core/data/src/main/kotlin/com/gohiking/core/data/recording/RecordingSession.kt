@@ -34,10 +34,14 @@ import com.gohiking.core.location.altitude.ThresholdAccumulator
 import com.gohiking.core.location.compass.CompassProvider
 import com.gohiking.core.location.compass.CompassProviderFactory
 import com.gohiking.core.location.geo.GeoMath
+import com.gohiking.core.location.geo.RouteFollower
+import com.gohiking.core.location.geo.RouteReading
 import com.gohiking.core.location.sampler.TrackSampler
 import com.gohiking.core.location.step.StepSource
 import com.gohiking.core.location.step.StepSourceFactory
 import com.gohiking.core.location.step.StepWire
+import com.gohiking.core.model.LatLngValue
+import com.gohiking.core.model.RouteTurn
 import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
@@ -172,6 +176,11 @@ class RecordingSession @Inject constructor(
     /** 盲步播报基准（剩余距离节点已播报的值；崩溃恢复需回灌） */
     private var blindSpokenMarks: BlindSpokenMarks = BlindSpokenMarks()
 
+    /** 盲步路线跟随（有规划折线时非空；无折线 → 箭头退回指向目标点） */
+    private var routeFollower: RouteFollower? = null
+    /** 沿路线累计已走（盲步；quality 无关） */
+    private var blindWalkedM: Double = 0.0
+
     /** 盲步播报引擎（纯逻辑，便于单测） */
     private val blindVoiceEngine = BlindVoiceEngine(BlindVoiceSettings(enabled = true))
 
@@ -256,6 +265,9 @@ class RecordingSession @Inject constructor(
         this.blindContext = blindContext
         this.revealed = false
         this.blindSpokenMarks = BlindSpokenMarks()
+        // 盲步沿路线导航：有规划折线（≥2 点）才建跟随器；否则箭头与「已走」退回旧口径
+        routeFollower = blindContext?.pathPoints?.takeIf { it.size >= 2 }?.let { RouteFollower(it) }
+        blindWalkedM = 0.0
         startedAtMs = System.currentTimeMillis()
         currentSegment = 0
         lastPausedAtMs = null
@@ -311,6 +323,7 @@ class RecordingSession @Inject constructor(
             walkType = if (blindContext != null) "BLIND" else "NORMAL",
             blindContext = blindContext,
             remainingDistanceM = blindContext?.straightDistanceM ?: 0.0,
+            routeAvailable = routeFollower != null,
         )
         startLocationCollection()
         startCompassIfBlind()
@@ -402,7 +415,11 @@ class RecordingSession @Inject constructor(
         } else {
             movingSecBySegment.values.sum()
         }
-        val distance = distanceM
+        // 盲步上下文取局部快照：blindContext 是可变属性，不能 smart cast
+        val blind = blindContext
+        // 盲步：页面「已走」用的是沿路线前进量；当整段定位都是 quality=1 时 distanceM 会是 0，
+        // 这里取两者较大值，保证页面数字与落库/历史一致（且不会夸大：沿路线前进量是保守下界）。
+        val distance = if (blind != null) maxOf(distanceM, blindWalkedM) else distanceM
         // 卡路里与最高速度：保存时算一次落库（DEV §4.12「汇总统计要落库」）。
         // H-02：体重此前写死 65kg，F-SET-06 的输入项完全不生效 —— 改为读设置。
         val allPoints = withContext(Dispatchers.IO) { db.trackPointDao().allOf(s.tripId) }
@@ -412,8 +429,6 @@ class RecordingSession @Inject constructor(
         // F-HIS-33/34：分母用运动时长（不含暂停）；distance < 50m → null（导出写 null）
         val avgSpeedMps = if (distance >= 50 && movingDurationSec > 0) distance / movingDurationSec else null
         val avgPaceSecPerKm = TripStatsCalculator.avgPaceSecPerKm(distance, movingDurationSec)
-        // 盲步上下文取局部快照：blindContext 是可变属性，不能 smart cast
-        val blind = blindContext
         // F-REC-08：未命名（空）→ 关联计划线路取计划名，否则日期 + 时间命名（F-PLAN-44）
         // 盲步（F-BLIND-16）：用「盲步 · <地点名>」，未揭晓则「盲步 · 未揭晓」
         val autoName = if (blind != null) {
@@ -488,6 +503,8 @@ class RecordingSession @Inject constructor(
         unregisterPressureListener()
         stopCompass()
         tripId = null
+        routeFollower = null
+        blindWalkedM = 0.0
         _state.value = SessionState.Finished(draft)
         Timber.i("记录停止 distance=%.1fm points=%d markers=%d", distance, pointCount, finalMarkers.size)
         return@withLock draft
@@ -588,6 +605,9 @@ class RecordingSession @Inject constructor(
         blindSpokenMarks = snap.blindSpokenMarksJson?.let { raw ->
             runCatching { Json.decodeFromString(BlindSpokenMarks.serializer(), raw) }.getOrNull()
         } ?: BlindSpokenMarks()
+        // 盲步沿路线导航（崩溃恢复）：折线随 BlindContext 一起恢复；已走累计不持久化，从 0 重新计
+        routeFollower = restoredBlind?.pathPoints?.takeIf { it.size >= 2 }?.let { RouteFollower(it) }
+        blindWalkedM = 0.0
         currentSteps = -1
         stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
@@ -617,6 +637,7 @@ class RecordingSession @Inject constructor(
             walkType = if (restoredBlind != null) "BLIND" else "NORMAL",
             blindContext = restoredBlind,
             remainingDistanceM = restoredBlind?.straightDistanceM ?: 0.0,
+            routeAvailable = routeFollower != null,
         )
         startLocationCollection()
         startCompassIfBlind()
@@ -648,6 +669,7 @@ class RecordingSession @Inject constructor(
     /** 盲步播报与到达事件派发（盲步 F-BLIND-08） */
     private fun emitBlindVoice(
         remainingM: Double,
+        straightRemainingM: Double,
         absoluteBearingDeg: Double,
         fix: com.gohiking.core.location.LocationFix,
         s: SessionState.Active,
@@ -656,6 +678,7 @@ class RecordingSession @Inject constructor(
         val voiceOn = blindVoiceEnabled.value
         val result = blindVoiceEngine.onSample(
             BlindSample(
+                // 播报用**沿路线剩余**（导航语义：前方 30 米右转后再走 200 米）
                 remainingDistanceM = remainingM,
                 relativeBearingDeg = relative,
                 timestampMs = fix.timestampMs,
@@ -667,8 +690,9 @@ class RecordingSession @Inject constructor(
             result.events.forEach { _blindSpeakEvents.tryEmit(it) }
         }
 
-        // 到达：判定一次就锁定（revealed 粘滞），避免定位抖动反复触发
-        if (!revealed && isBlindArrived(remainingM, fix.accuracyM)) {
+        // 到达：判定一次就锁定（revealed 粘滞），避免定位抖动反复触发。
+        // 判定用**直线剩余**（设计文档 §5.3.4：到点即揭晓，不要求走完整条规划路线）。
+        if (!revealed && isBlindArrived(straightRemainingM, fix.accuracyM)) {
             revealed = true
             val arrived = blindVoiceEngine.onArrived(blindContext?.targetLabel, blindSpokenMarks)
             blindSpokenMarks = arrived.marks
@@ -677,7 +701,7 @@ class RecordingSession @Inject constructor(
             }
             val cur = _state.value as? SessionState.Active
             if (cur != null) _state.value = cur.copy(revealed = true)
-            Timber.i("盲步到达 revealed=true remaining=%.1fm", remainingM)
+            Timber.i("盲步到达 revealed=true remaining=%.1fm", straightRemainingM)
         }
     }
 
@@ -885,19 +909,34 @@ class RecordingSession @Inject constructor(
         pointCount += 1
         val s = _state.value as? SessionState.Active
         if (s != null) {
-            // —— 盲步：距目标的剩余距离与方位（F-BLIND-05/06）——
+            // —— 盲步：沿路线的剩余距离 / 引导方位 / 已走（F-BLIND-05/06 增补）——
             // 与轨迹点同源（同一个 fix），保证「通知栏 / 行走页 / 揭晓页」三处数值永远一致。
             val blind = blindContext
-            val remaining = if (blind != null) {
+            // 沿路线的读数（有折线时）；与 quality 无关 —— 户外整段 quality=1 时页面也必须能动
+            val reading: RouteReading? =
+                if (blind != null) routeFollower?.update(LatLngValue(fix.lat, fix.lng)) else null
+            // 「还剩」优先用沿路线剩余（导航口径），无折线退回直线距离
+            val remaining = when {
+                reading != null -> reading.remainingM
+                blind != null -> GeoMath.distanceMeters(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
+                else -> s.remainingDistanceM
+            }
+            // 到达判定仍按**直线距离**（设计文档 §5.3.4：到点即揭晓，不要求走完整条规划路线）
+            val straightRemaining = if (blind != null) {
                 GeoMath.distanceMeters(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
             } else {
                 s.remainingDistanceM
             }
-            val absoluteBearing = if (blind != null) {
-                GeoMath.bearingDeg(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
-            } else {
-                s.absoluteBearingDeg
+            // 箭头指向路线前方引导点（无折线时退回目标点）
+            val absoluteBearing = when {
+                reading != null -> reading.lookaheadBearingDeg
+                blind != null -> GeoMath.bearingDeg(fix.lat, fix.lng, blind.targetLat, blind.targetLng)
+                else -> s.absoluteBearingDeg
             }
+            if (reading != null) blindWalkedM = reading.alongRouteM
+            // 罗盘可用时同步刷新相对角，避免箭头只随罗盘节拍更新而滞后
+            val relative = deviceHeadingDeg?.let { GeoMath.normalizeBearingDeg(absoluteBearing - it) }
+                ?: s.relativeBearingDeg
             _state.value = s.copy(
                 distanceM = distanceM,
                 ascentM = statAccumulator.ascent,
@@ -912,12 +951,20 @@ class RecordingSession @Inject constructor(
                 stepCount = currentSteps,
                 stepWire = stepSource?.wire ?: StepWire.UNAVAILABLE,
                 remainingDistanceM = remaining,
+                relativeBearingDeg = relative,
                 absoluteBearingDeg = absoluteBearing,
-                revealed = revealed || (blind != null && isBlindArrived(remaining, fix.accuracyM)),
+                revealed = revealed || (blind != null && isBlindArrived(straightRemaining, fix.accuracyM)),
+                walkedAlongRouteM = if (blind != null) blindWalkedM else 0.0,
+                offRoute = reading?.offRoute ?: false,
+                offRouteM = reading?.lateralOffsetM ?: 0.0,
+                routeTurn = reading?.turn ?: RouteTurn.STRAIGHT,
+                distanceToTurnM = reading?.distanceToTurnM ?: 0.0,
             )
-            // 盲步播报与到达（F-BLIND-08/10）：只在有效点触发
-            if (blind != null && sample.quality == 0) {
-                emitBlindVoice(remaining, absoluteBearing, fix, s)
+            // 盲步播报与到达（F-BLIND-08/10）：低精度点也要走这条链 ——
+            // 户外整段 quality=1 时会一次都不触发，到达既不锁存也不播报
+            // （只丢弃 quality=2 的异常速度点）。
+            if (blind != null && sample.quality != 2) {
+                emitBlindVoice(remaining, straightRemaining, absoluteBearing, fix, s)
             }
         }
         // emit 采样事件给地图绘制（失败即丢，不影响记录主链路）

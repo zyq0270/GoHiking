@@ -65,7 +65,16 @@ enum class BlindTargetKind {
     REVERSE_GEOCODE,
 }
 
+/**
+ * 路线转向提示（盲步沿规划路线导航；由折线几何推导，不依赖高德导航 SDK）
+ */
+enum class RouteTurn {
+    STRAIGHT, SLIGHT_LEFT, LEFT, SHARP_LEFT,
+    SLIGHT_RIGHT, RIGHT, SHARP_RIGHT, UTURN,
+}
+
 /** 经纬度值对象。注意：内部统一 GCJ-02（PRD 4.3），来源转换在 core:location 完成。 */
+@kotlinx.serialization.Serializable
 data class LatLngValue(
     val latitude: Double,
     val longitude: Double,
@@ -86,6 +95,7 @@ data class BlindTarget(
     val pathDistanceM: Double?, // 路径长度；不可达时为 null
     val seed: Long, // 随机种子（可复现）
     val mode: BlindMoveMode,
+    val pathPoints: List<LatLngValue> = emptyList(), // 规划折线（GCJ-02，按行进方向）；POI 兜底为空
 )
 
 /** 运动记录主表领域模型（PRD 7.1 trip）。 */

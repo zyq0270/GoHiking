@@ -13,6 +13,7 @@ import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.map.search.AmapSearchClient
 import com.gohiking.core.model.LatLngValue
+import com.gohiking.core.model.RouteTurn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,8 +45,18 @@ data class BlindWalkUiState(
     val relativeBearingDeg: Double? = null,
     /** 目标相对**正北**的方位角（度，0–360）；罗盘不可用时的降级展示 */
     val absoluteBearingDeg: Double = 0.0,
-    /** 已走距离（已按当前单位格式化） */
+    /** 已走距离（已按当前单位格式化）；盲步有折线时是沿路线前进量 */
     val walkedDistanceText: String = "",
+    /** 是否有可用规划折线（箭头沿路线指引） */
+    val routeAvailable: Boolean = false,
+    /** 前方第一个转弯 */
+    val routeTurn: RouteTurn = RouteTurn.STRAIGHT,
+    /** 到该转弯点的距离（米） */
+    val distanceToTurnM: Double = 0.0,
+    /** 是否已偏离路线 */
+    val offRoute: Boolean = false,
+    /** 横向偏离距离（米） */
+    val offRouteM: Double = 0.0,
     /** 运动时长 `h:mm:ss` */
     val elapsedText: String = "0:00:00",
     /** 累计爬升（已按当前单位格式化）；来自 `SessionState.Active.ascentM`，与落库同源同口径 */
@@ -85,7 +96,7 @@ class BlindWalkViewModel(
     private val _state = MutableStateFlow(BlindWalkUiState())
     val state: StateFlow<BlindWalkUiState> = _state.asStateFlow()
 
-    /** 行走轨迹（quality==0 的点）；揭晓面板的缩略图用 */
+    /** 行走轨迹（quality==2 的异常速度点才丢；低精度点也要画 —— 户外一段路可能整段 quality=1）；揭晓面板的缩略图用 */
     private val _walkedPath = MutableStateFlow<List<LatLngValue>>(emptyList())
     val walkedPath: StateFlow<List<LatLngValue>> = _walkedPath.asStateFlow()
 
@@ -113,7 +124,8 @@ class BlindWalkViewModel(
         // 因此只能在**页面存活期间**累积 —— 盲步行走页从开始就常驻，语义正好吻合。
         viewModelScope.launch {
             session.samples.collect { sample ->
-                if (sample.quality != 0) return@collect
+                // 只丢异常速度点（2）；低精度点（1）也必须画 —— 否则户外整段 quality=1 时轨迹一条线都没有
+                if (sample.quality == 2) return@collect
                 if (pathTripId != sample.tripId) {
                     pathTripId = sample.tripId
                     _walkedPath.value = emptyList()
@@ -126,6 +138,7 @@ class BlindWalkViewModel(
     private fun recompute(s: SessionState, settings: AppSettings) {
         val active = s as? SessionState.Active
         val blind = active?.blindContext
+        val routeAvailable = blind != null && blind.pathPoints.size >= 2
         // 换场（「再走一个」）时清掉上一场的揭晓地点名，否则面板会短暂显示上一个目标的名字
         if (active != null && active.tripId != currentTripId) {
             currentTripId = active.tripId
@@ -142,10 +155,16 @@ class BlindWalkViewModel(
             relativeBearingDeg = active?.relativeBearingDeg,
             absoluteBearingDeg = active?.absoluteBearingDeg ?: 0.0,
             walkedDistanceText = if (active != null) {
-                Formatters.distanceText(active.distanceM)
+                // 盲步有折线时用沿路线前进量（与 quality 无关），无折线退回 distanceM
+                Formatters.distanceText(if (routeAvailable) active.walkedAlongRouteM else active.distanceM)
             } else {
                 ""
             },
+            routeAvailable = routeAvailable,
+            routeTurn = active?.routeTurn ?: RouteTurn.STRAIGHT,
+            distanceToTurnM = active?.distanceToTurnM ?: 0.0,
+            offRoute = active?.offRoute ?: false,
+            offRouteM = active?.offRouteM ?: 0.0,
             elapsedText = active?.let { Formatters.durationText(it.movingDurationSec) } ?: "0:00:00",
             // F-BLIND-11：爬升与均配速同源同口径 —— 爬升直接取 `SessionState.Active.ascentM`
             // （它就是 `statAccumulator.ascent`，与落库 `trip.totalAscentM` 同一个累加器）；

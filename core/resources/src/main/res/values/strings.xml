@@ -311,6 +311,19 @@
     <string name="blind_remaining">Remaining</string>
     <string name="blind_walked">Walked</string>
     <string name="blind_compass_unavailable">No orientation sensor — distance only</string>
+    <!-- Route guidance (blind F-BLIND-05): the arrow follows the planned route, not the target -->
+    <string name="blind_turn_straight">Straight ahead</string>
+    <string name="blind_turn_slight_left">Bear left</string>
+    <string name="blind_turn_left">Turn left</string>
+    <string name="blind_turn_sharp_left">Sharp left</string>
+    <string name="blind_turn_slight_right">Bear right</string>
+    <string name="blind_turn_right">Turn right</string>
+    <string name="blind_turn_sharp_right">Sharp right</string>
+    <string name="blind_turn_uturn">Make a U-turn</string>
+    <!-- %1$s = formatted distance, e.g. "40 m" -->
+    <string name="blind_turn_ahead">in %1$s</string>
+    <!-- %1$s = formatted lateral offset, e.g. "60 m" -->
+    <string name="blind_off_route">Off route · %1$s away</string>
     <string name="blind_arrive_radius">Arrival radius</string>
     <string name="blind_reveal_title">You made it</string>
     <string name="blind_reveal_unknown_place">Unknown place</string>

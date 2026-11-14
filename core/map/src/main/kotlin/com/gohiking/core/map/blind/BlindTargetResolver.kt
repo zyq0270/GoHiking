@@ -1,8 +1,8 @@
 package com.gohiking.core.map.blind
 
 import com.gohiking.core.location.geo.GeoMath
+import com.gohiking.core.location.geo.RouteGeometry
 import com.gohiking.core.model.LatLngValue
-import kotlin.math.cos
 
 /**
  * 盲步方向与距离解算（盲步 F-BLIND-05/06/10）。
@@ -84,8 +84,9 @@ object BlindTargetResolver {
     /**
      * 把当前点投影到规划折线上，求沿路径的剩余长度与横向偏离。
      *
-     * 纯几何（局部等距投影，与 `PolylineSimplifier` 的近似口径一致）：
-     * 以折线首点为原点建局部平面 → 逐段求垂足（参数 t 截断到 [0,1]）→ 取垂足距离最小的段。
+     * 实现统一收敛到 [RouteGeometry.project]（core:location 的纯几何单一实现）：
+     * 局部等距投影（与 `PolylineSimplifier` 的近似口径一致）→ 逐段求垂足 →
+     * 取垂足距离最小的段。此处只做结果映射，保留公开签名给既有调用方与测试。
      *
      * @return 折线为空或点数 < 2 时返回 null
      */
@@ -93,68 +94,12 @@ object BlindTargetResolver {
         current: LatLngValue,
         path: List<LatLngValue>,
     ): PathProjection? {
-        if (path.size < 2) return null
-        val lat0 = Math.toRadians(path.first().latitude)
-        val kx = 111_320.0 * cos(lat0) // 每度经度的米数（局部近似）
-        val ky = 110_540.0 // 每度纬度的米数
-
-        // 局部平面坐标（以首点为原点）
-        val px = DoubleArray(path.size) { (path[it].longitude - path.first().longitude) * kx }
-        val py = DoubleArray(path.size) { (path[it].latitude - path.first().latitude) * ky }
-        val cx = (current.longitude - path.first().longitude) * kx
-        val cy = (current.latitude - path.first().latitude) * ky
-
-        var bestIndex = 0
-        var bestT = 0.0
-        var bestDist2 = Double.MAX_VALUE
-        for (i in 0 until path.size - 1) {
-            val ax = px[i]; val ay = py[i]
-            val bx = px[i + 1]; val by = py[i + 1]
-            val dx = bx - ax; val dy = by - ay
-            val len2 = dx * dx + dy * dy
-            val t = if (len2 == 0.0) {
-                0.0
-            } else {
-                (((cx - ax) * dx + (cy - ay) * dy) / len2).coerceIn(0.0, 1.0)
-            }
-            val ex = cx - (ax + t * dx)
-            val ey = cy - (ay + t * dy)
-            val d2 = ex * ex + ey * ey
-            if (d2 < bestDist2) {
-                bestDist2 = d2
-                bestIndex = i
-                bestT = t
-            }
-        }
-
-        // 投影点（转回经纬度）
-        val ax = px[bestIndex]; val ay = py[bestIndex]
-        val bx = px[bestIndex + 1]; val by = py[bestIndex + 1]
-        val projX = ax + bestT * (bx - ax)
-        val projY = ay + bestT * (by - ay)
-        val projected = LatLngValue(
-            latitude = path.first().latitude + projY / ky,
-            longitude = path.first().longitude + projX / kx,
-        )
-
-        // 剩余长度 = 投影点到本段终点的长度 + 其后所有段的长度
-        var remaining = 0.0
-        for (i in bestIndex until path.size - 1) {
-            val sx = px[i]; val sy = py[i]
-            val ex = px[i + 1]; val ey = py[i + 1]
-            val segLen = kotlin.math.hypot(ex - sx, ey - sy)
-            if (i == bestIndex) {
-                remaining += segLen * (1 - bestT)
-            } else {
-                remaining += segLen
-            }
-        }
-
+        val p = RouteGeometry.project(current, path) ?: return null
         return PathProjection(
-            segmentIndex = bestIndex,
-            pointOnPath = projected,
-            remainingM = remaining,
-            lateralOffsetM = kotlin.math.sqrt(bestDist2),
+            segmentIndex = p.segmentIndex,
+            pointOnPath = p.pointOnPath,
+            remainingM = p.remainingM,
+            lateralOffsetM = p.lateralOffsetM,
         )
     }
 

@@ -310,6 +310,19 @@
     <string name="blind_remaining">还剩</string>
     <string name="blind_walked">已走</string>
     <string name="blind_compass_unavailable">设备无方向传感器，仅显示距离</string>
+    <!-- 路线引导（盲步 F-BLIND-05）：箭头沿规划路线指引，不指向终点 -->
+    <string name="blind_turn_straight">直行</string>
+    <string name="blind_turn_slight_left">稍向左</string>
+    <string name="blind_turn_left">左转</string>
+    <string name="blind_turn_sharp_left">急左转</string>
+    <string name="blind_turn_slight_right">稍向右</string>
+    <string name="blind_turn_right">右转</string>
+    <string name="blind_turn_sharp_right">急右转</string>
+    <string name="blind_turn_uturn">掉头</string>
+    <!-- %1$s = 已格式化的距离，如「40 米」 -->
+    <string name="blind_turn_ahead">前方 %1$s</string>
+    <!-- %1$s = 已格式化的横向偏离，如「60 米」 -->
+    <string name="blind_off_route">已偏离路线 %1$s</string>
     <string name="blind_arrive_radius">到达范围</string>
     <string name="blind_reveal_title">已到达</string>
     <string name="blind_reveal_unknown_place">未知地点</string>

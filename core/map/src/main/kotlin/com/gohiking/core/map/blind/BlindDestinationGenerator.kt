@@ -12,6 +12,7 @@ import com.gohiking.core.map.search.Suggestion
 import com.gohiking.core.model.BlindMoveMode
 import com.gohiking.core.model.BlindTarget
 import com.gohiking.core.model.BlindTargetKind
+import com.gohiking.core.model.LatLngValue
 import kotlin.random.Random
 
 /**
@@ -73,6 +74,8 @@ class BlindDestinationGenerator(
                         pathDistanceM = path.distanceM.toDouble(),
                         seed = seed,
                         mode = mode,
+                        // 规划折线随目标一起冻结：行走页箭头沿它指引、已走距离沿它累计
+                        pathPoints = path.points.map { LatLngValue(it.latitude, it.longitude) },
                     ),
                 )
             }
