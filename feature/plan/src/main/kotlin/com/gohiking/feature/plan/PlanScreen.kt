@@ -1098,10 +1098,10 @@ private fun CandidateCard(
                     Text(
                         text = difficultyLabel(d),
                         fontSize = 10.sp,
-                        color = if (hard) GhColors.TagOrangeFg else GhColors.TagGreenFg,
+                        color = if (hard) GhColors.TagOrangeFg else MaterialTheme.colorScheme.onTertiaryContainer,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (hard) GhColors.TagOrangeBg else GhColors.TagGreenBg)
+                            .background(if (hard) GhColors.TagOrangeBg else MaterialTheme.colorScheme.tertiaryContainer)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }

@@ -201,13 +201,13 @@ fun PlanListScreen(
                             Icon(
                                 Icons.Filled.Add,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = stringResource(CoreR.string.plan_new_route),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -230,13 +230,13 @@ fun PlanListScreen(
                     Icon(
                         Icons.Filled.Add,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(CoreR.string.plan_new_route),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -528,7 +528,11 @@ private fun RouteThumb(
 @Composable
 private fun DifficultyTag(diff: String) {
     val (bg, fg, label) = when (diff) {
-        "EASY", "MODERATE" -> Triple(GhColors.TagGreenBg, GhColors.TagGreenFg, difficultyText(diff))
+        "EASY", "MODERATE" -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+            difficultyText(diff),
+        )
         else -> Triple(GhColors.TagOrangeBg, GhColors.TagOrangeFg, difficultyText(diff))
     }
     Box(

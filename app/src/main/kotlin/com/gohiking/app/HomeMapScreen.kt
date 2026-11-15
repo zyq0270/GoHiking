@@ -585,7 +585,9 @@ fun MapVerifyScreen(
                 Text(
                     text = stringResource(CoreR.string.home_enable_location),
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    // chip 底恒为半透明白（吸附在地图上），文字必须用固定深灰；
+                    // 此前用 onSurface，深色主题下近白字压白底读不出
+                    color = Color(0xFF5A616B),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
@@ -623,7 +625,7 @@ fun MapVerifyScreen(
                 text = stringResource(CoreR.string.blind_entry),
                 icon = Icons.Filled.Explore,
                 container = MaterialTheme.colorScheme.primary,
-                content = Color.White,
+                content = MaterialTheme.colorScheme.onPrimary,
                 onClick = {
                     if (locationGranted()) {
                         onOpenBlindWalk()
@@ -640,7 +642,7 @@ fun MapVerifyScreen(
                 text = stringResource(CoreR.string.home_start_record),
                 icon = Icons.Filled.PlayArrow,
                 container = MaterialTheme.colorScheme.error,
-                content = Color.White,
+                content = MaterialTheme.colorScheme.onError,
                 onClick = { showStartDialog = true }, // F-REC-02：先弹可选命名，不阻塞
                 modifier = Modifier.weight(1f),
             )

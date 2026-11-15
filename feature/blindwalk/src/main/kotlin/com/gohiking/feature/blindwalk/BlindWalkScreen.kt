@@ -93,7 +93,6 @@ import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.data.recording.RecordingSession
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.location.LocationFix
 import com.gohiking.core.location.compass.CompassAvailability
@@ -620,7 +619,7 @@ fun BlindWalkScreen(
                     if (holdingStop) CoreR.string.rec_stop_holding else CoreR.string.blind_action_end,
                 ),
                 container = MaterialTheme.colorScheme.error,
-                content = Color.White,
+                content = MaterialTheme.colorScheme.onError,
                 enabled = state.active && !busy,
                 modifier = Modifier.weight(1f),
                 semanticsLabel = stringResource(CoreR.string.rec_action_stop),
@@ -881,7 +880,7 @@ private fun BlindLocateButton(following: Boolean, onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Filled.MyLocation,
                 contentDescription = stringResource(CoreR.string.common_locate),
-                tint = if (following) MaterialTheme.colorScheme.primary else Color.White,
+                tint = if (following) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(24.dp),
             )
         }
@@ -958,7 +957,7 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
  */
 @Composable
 private fun BlindOffRouteHint(offRouteM: Double) {
-    Surface(shape = RoundedCornerShape(999.dp), color = GhColors.TagRedBg) {
+    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.errorContainer) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -969,7 +968,7 @@ private fun BlindOffRouteHint(offRouteM: Double) {
                 text = stringResource(CoreR.string.blind_off_route, Formatters.distanceText(offRouteM)),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = GhColors.TagRedFg,
+                color = MaterialTheme.colorScheme.onErrorContainer,
                 maxLines = 1,
             )
         }

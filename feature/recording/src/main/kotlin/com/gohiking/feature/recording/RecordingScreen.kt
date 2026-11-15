@@ -444,7 +444,7 @@ fun RecordingScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active.alertsEnabled) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (active.alertsEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = alertsModifier,
                         ) {
                             Text(
@@ -453,7 +453,7 @@ fun RecordingScreen(
                                         if (active.alertsEnabled) CoreR.string.rec_alert_on else CoreR.string.rec_alert_off,
                                     ),
                                 fontSize = 12.sp,
-                                color = if (active.alertsEnabled) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (active.alertsEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
@@ -671,7 +671,7 @@ fun RecordingScreen(
                     ),
                     enabled = true,
                     container = MaterialTheme.colorScheme.primary,
-                    content = Color.White,
+                    content = MaterialTheme.colorScheme.onPrimary,
                     onClick = { if (active.isRecording) session.pause() else session.resume() },
                     modifier = Modifier.weight(1.25f),
                 )
@@ -695,7 +695,7 @@ fun RecordingScreen(
                     ),
                     enabled = true,
                     container = MaterialTheme.colorScheme.error,
-                    content = Color.White,
+                    content = MaterialTheme.colorScheme.onError,
                     onClick = { /* 长按触发；点击不动作（防误触） */ },
                     modifier = Modifier
                         .weight(1f)
@@ -1065,7 +1065,7 @@ private fun StatusBanner(text: String, count: Int) {
                 Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.error) {
                     Text(
                         text = count.toString(),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onError,
                         fontSize = 10.sp,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )

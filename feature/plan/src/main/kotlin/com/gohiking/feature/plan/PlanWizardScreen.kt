@@ -76,7 +76,6 @@ import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.database.dao.PlannedRouteDao
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.elevation.ElevationRepository
 import com.gohiking.core.location.LocationProvider
 import com.gohiking.core.map.route.RouteSearchClient
@@ -405,7 +404,7 @@ fun PlanWizardScreen(
                         .background(
                             when {
                                 current -> MaterialTheme.colorScheme.primary
-                                done -> GhColors.TagBlueBg
+                                done -> MaterialTheme.colorScheme.primaryContainer
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             },
                         )
@@ -417,8 +416,8 @@ fun PlanWizardScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = when {
-                            current -> Color.White
-                            done -> GhColors.TagBlueFg
+                            current -> MaterialTheme.colorScheme.onPrimary
+                            done -> MaterialTheme.colorScheme.onPrimaryContainer
                             else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         },
                     )
@@ -661,7 +660,7 @@ private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) 
             Text(
                 text = stringResource(CoreR.string.wizard_stale),
                 fontSize = 12.sp,
-                color = GhColors.TagRedFg,
+                color = MaterialTheme.colorScheme.error,
             )
             Spacer(Modifier.height(4.dp))
         }
@@ -859,7 +858,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (chosen) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { viewModel.chooseReturnCandidate(i) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -867,7 +866,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                                     text = candidateLabelOf(i),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (chosen) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurface,
+                                    color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     text = Formatters.distanceText(state.returnCandidates[i].path.distanceM.toDouble()),
@@ -1055,7 +1054,7 @@ private fun CandidateCompareCard(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (highlighted) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
         border = if (highlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .width(168.dp)
@@ -1068,7 +1067,7 @@ private fun CandidateCompareCard(
                     text = label,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (highlighted) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurface,
+                    color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                 )

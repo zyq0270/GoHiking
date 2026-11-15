@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.database.entity.PlannedRouteWithLegs
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.location.LocationFix
 import com.gohiking.core.resources.R as CoreR
 
@@ -273,13 +272,13 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(GhColors.TagRedBg)
+                                            .background(MaterialTheme.colorScheme.errorContainer)
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                     ) {
                                         Text(
                                             text = stringResource(CoreR.string.guide_tag_need_location),
                                             fontSize = 10.sp,
-                                            color = GhColors.TagRedFg,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
                                         )
                                     }
                                 }
@@ -350,7 +349,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                 text = stringResource(CoreR.string.guide_allow_all),
                 icon = null,
                 container = MaterialTheme.colorScheme.primary,
-                content = Color.White,
+                content = MaterialTheme.colorScheme.onPrimary,
                 onClick = {
                     fun isPermGranted(pp: String) = ContextCompat.checkSelfPermission(context, pp) == PackageManager.PERMISSION_GRANTED
                     val pending = rows.flatMap { it.perms }.filterNot { isPermGranted(it) }.toTypedArray()
@@ -444,7 +443,7 @@ fun PlanPickRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) GhColors.TagBlueBg else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
     ) {
@@ -470,10 +469,10 @@ fun PlanPickRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(GhColors.TagBlueBg)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Text(text = badge, fontSize = 10.sp, color = GhColors.TagBlueFg)
+                Text(text = badge, fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
             }
         }
     }

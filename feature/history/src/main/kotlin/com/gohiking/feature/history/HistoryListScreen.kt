@@ -51,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -291,13 +290,13 @@ private fun HistoryListContent(
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onError,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = stringResource(CoreR.string.home_start_record),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onError,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -389,7 +388,7 @@ private fun HistoryListContent(
                                                 Icons.Filled.RadioButtonUnchecked
                                             },
                                             contentDescription = null,
-                                            tint = if (isSelected) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             modifier = Modifier.size(26.dp),
                                         )
                                     }
@@ -416,12 +415,12 @@ private fun HistoryListContent(
                                             Spacer(Modifier.width(6.dp))
                                             Surface(
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = GhColors.TagBlueBg,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
                                             ) {
                                                 Text(
                                                     text = stringResource(CoreR.string.blind_history_badge),
                                                     fontSize = 9.sp,
-                                                    color = GhColors.TagBlueFg,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                 )
                                             }

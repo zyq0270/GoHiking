@@ -319,7 +319,7 @@ fun PlanDetailScreen(
             if (offRoute && offRouteDistance != null) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = GhColors.TagRedBg,
+                    color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = if (waypointMode) 44.dp else 8.dp),
@@ -327,7 +327,7 @@ fun PlanDetailScreen(
                     Text(
                         text = stringResource(CoreR.string.plan_off_route, Formatters.distanceText(offRouteDistance)),
                         fontSize = 11.sp,
-                        color = GhColors.TagRedFg,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -335,14 +335,14 @@ fun PlanDetailScreen(
             if (state.planFailed) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = GhColors.TagRedBg,
+                    color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = if (waypointMode) 44.dp else 8.dp),
                 ) {
                     Text(
                         text = stringResource(CoreR.string.plan_route_failed),
-                        color = GhColors.TagRedFg,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
