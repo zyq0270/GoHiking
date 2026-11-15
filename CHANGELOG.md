@@ -53,7 +53,7 @@
 - **6 个设置开关没有任何业务读者（拨了不起作用）**：`map_type` / `map_track_width` / `map_show_media_cluster` 三项地图设置、`record_background_enabled`、`record_auto_pause`、`alert_vibrate` —— 只写 DataStore，代码里**无一处读取**。现全部接线：地图三项经 `MapDisplayProvider` 下发到首页/记录页/详情页/盲步页/照片地图；「后台记录」关闭后退到后台即暂停（回前台不自动恢复）；自动暂停与震动见上方 Added
 - **三个持久位既无读也无写**：`barometer_hint_shown` / `step_algorithm_warn_accepted` / `manual_altitude_calibration_m` —— 字段建好了但没有任何代码读写，导致「只提示一次」实际不生效。现随 F-REC-62 / F-REC-71 / F-REC-64 一并接通
 - **设置页卡片在深色主题下是白卡 + 深色字**：颜色写死 `GhColors.Surface/TextPrimary`，与 `GhTheme` 跟随系统的深浅色不匹配。现统一改 `MaterialTheme.colorScheme`（`surface` / `onSurface` / `onSurfaceVariant` / `outlineVariant`）
-- **深色主题下 `tertiary` 是 Material 默认粉紫色**：`DarkColors` 只显式给了 `primary` / `error` 与中性色，`secondary*` / `tertiary*` / `errorContainer` 全部退回 `darkColorScheme()` 默认值 —— 而代码里 `tertiary` 承载「成功 / OK / 跳过」语义（导入结果、设置诊断入口等 8 处），深色模式下会被渲染成粉紫。现补齐 10 个角色色（`tertiary` = `#9BC97A` 绿），**浅色配色一行未改**
+- **深色主题下 `tertiary` 是 Material 默认粉紫色**：`DarkColors` 只显式给了 `primary` / `error` 与中性色，`secondary*` / `tertiary*` / `errorContainer` 全部退回 `darkColorScheme()` 默认值 —— 而代码里 `tertiary` 承载「成功 / OK / 跳过」语义（导入结果、设置诊断入口等 8 处），深色模式下会被渲染成粉紫。现补齐 11 个角色色（`tertiary` = `#9BC97A` 绿），**浅色配色一行未改**
 - **品牌角标未适配深色**：`GhColors.TagBlueFg`(`#1B4F9C`) 被直接当图标色画在 `surfaceVariant`(`#242932`) 上（历史列表多选勾选图标，对比度约 1.3:1，几乎不可见）；首页推荐项选中底色仍是浅蓝 `TagBlueBg`，而文字走默认 `onSurface`（深色为近白）→ 白字压浅蓝。现蓝 / 红 / 绿角标分别改走 `primaryContainer` / `errorContainer` / `tertiaryContainer` 成对角色（浅色下与原值完全一致，深色下自动反转）；橙色角标无对应 M3 角色，保留品牌原值
 - **计划向导「出向方案已过期」提示在深色下几乎读不出**：`TagRedFg`(`#B23A39`) 画在深色卡片上对比度约 2:1，改 `colorScheme.error`
 
