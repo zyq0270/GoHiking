@@ -58,10 +58,23 @@ sealed interface SettingItemUi {
 
 data class OptionUi(val value: String, val labelRes: Int)
 
+/**
+ * 设置分组。
+ *
+ * [key] 是**稳定标识**（不翻译、不随文案改动）：既做 LazyColumn 的 item key，
+ * 也让 UI 能识别特定分组（如 [KEY_DATA] 需要在块尾追加壳层注入的导出/备份/导入行），
+ * 不必靠 `titleRes == R.string.set_group_data` 这种脆弱比较。
+ */
 data class SettingGroupUi(
     val titleRes: Int,
     val items: List<SettingItemUi>,
-)
+    val key: String,
+) {
+    companion object {
+        /** 数据组：导出坐标系/GPX/备份内容/冲突策略 + 导出全部/备份/导入。 */
+        const val KEY_DATA = "data"
+    }
+}
 
 data class SettingsUiState(
     val groups: List<SettingGroupUi> = emptyList(),
@@ -108,6 +121,7 @@ class SettingsViewModel(
 
     private fun buildGroups(s: AppSettings): List<SettingGroupUi> = listOf(
         SettingGroupUi(
+            key = "general",
             titleRes = R.string.set_group_general,
             items = listOf(
                 SettingItemUi.Select(
@@ -132,6 +146,7 @@ class SettingsViewModel(
             ),
         ),
         SettingGroupUi(
+            key = "alert",
             titleRes = R.string.set_group_alert,
             items = listOf(
                 SettingItemUi.Switch("alert_master", R.string.set_alert_master, s.alertMasterEnabled),
@@ -162,6 +177,7 @@ class SettingsViewModel(
             ),
         ),
         SettingGroupUi(
+            key = "record",
             titleRes = R.string.set_group_record,
             items = listOf(
                 SettingItemUi.Select(
@@ -179,6 +195,7 @@ class SettingsViewModel(
             ),
         ),
         SettingGroupUi(
+            key = "unit",
             titleRes = R.string.set_group_unit,
             items = listOf(
                 SettingItemUi.Select(
@@ -202,6 +219,7 @@ class SettingsViewModel(
             ),
         ),
         SettingGroupUi(
+            key = "map",
             titleRes = R.string.set_group_map,
             items = listOf(
                 SettingItemUi.Select(
@@ -224,6 +242,7 @@ class SettingsViewModel(
             ),
         ),
         SettingGroupUi(
+            key = "data",
             titleRes = R.string.set_group_data,
             items = listOf(
                 SettingItemUi.Select(
@@ -250,6 +269,7 @@ class SettingsViewModel(
         ),
         // 盲步（盲步 F-BLIND-21）
         SettingGroupUi(
+            key = "blind",
             titleRes = R.string.blind_settings_group,
             items = listOf(
                 SettingItemUi.Number(

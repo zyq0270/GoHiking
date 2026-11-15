@@ -1,26 +1,29 @@
 package com.gohiking.feature.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,21 +35,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import com.gohiking.core.common.diag.GhDiagnostics
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 
 /** 数据组操作入口（M3-D2：SAF 导出/备份/导入由 app 壳层实现，设置页只放按钮） */
@@ -57,12 +56,14 @@ data class IoActions(
 )
 
 /**
- * 设置页（P-14，DEV §5.2）：6 分组 + 分组内 Switch/Select/Number 三种行。
- * 选择项用对话框单选（避免下拉菜单在 TV/手机上的焦点问题）；数字项用 ± 步进（v1 简化，DEV §5.2）。
- * 导出/导入入口由 M3-D feature:io 接入后追加到「数据」分组。
+ * 设置页（P-14，DEV §5.2）：按类别分块，**每块一个带描边的卡片**（v0.7.1）。
  *
- * v0.7.0：新增诊断日志分组与换机备份引导；[onExportDiagnostics] / [onBackupNow] 由 app 壳层接线
- * （诊断日志 SAF 导出 / 立即触发全量 ZIP 备份），均带默认值，老调用点无需改动。
+ * 分块顺序：通用 / 提醒 / 记录 / 单位 / 地图 / 数据（含导出·备份·导入）/ 盲步 / 诊断 / 其他。
+ * 分组数据来自 [SettingsUiState.groups]，壳层注入的行（导出/备份/导入、换机备份提示）由
+ * [IoActions] 与 [onBackupNow] 提供，**并入「数据」块**而不是另起一个同名标题块
+ * （此前「数据」标题在同一页出现两次，用户无法分清两块的关系）。
+ *
+ * 选择项用对话框单选（避免下拉菜单在 TV/手机上的焦点问题）；数字项用 ± 步进（v1 简化，DEV §5.2）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -94,6 +95,17 @@ fun SettingsScreen(
     val context = LocalContext.current
     var diagBytes by remember { mutableStateOf(GhDiagnostics.totalBytes(context)) }
 
+    // F-SET-08：进入设置页必须停在**顶部**（v0.7.1 修复「打开就滑到底端」）。
+    // 两个时机各钉一次，覆盖两条可能让首帧落在末尾的路径：
+    //   1) LazyListState 带 Saver，复用同一组合槽位时会带回上一份滚动位置 → 组合首帧钉顶；
+    //   2) groups 首帧为空（DataStore 未回）、随后整批到达，列表锚点在数据变更时漂移 → 数据就绪后再钉。
+    // 只在「空 → 非空」这一次尺寸变化时触发，不会干扰用户后续滚动。
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) { listState.scrollToItem(0) }
+    LaunchedEffect(state.groups.size) {
+        if (state.groups.isNotEmpty()) listState.scrollToItem(0)
+    }
+
     // N-11：targetSdk 35 强制 edge-to-edge；Tab 模式下无返回按钮（P-14 原型 appbar）
     Column(modifier = modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -115,73 +127,59 @@ fun SettingsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.padding(top = 8.dp),
+            state = listState,
+            // weight(1f)：显式吃满标题以下的剩余高度，避免 Column 内非 weight 子项的高度歧义。
+            modifier = Modifier.weight(1f).padding(top = 8.dp),
             contentPadding = PaddingValues(bottom = 16.dp + extraBottomPadding),
         ) {
-            // P-14 原型：分组 = sec-title + 白卡（rowline + hairline）
             state.groups.forEach { group ->
-                item(key = "group_${group.titleRes}") {
-                    Text(
-                        text = stringResource(group.titleRes),
-                        fontSize = 13.sp,
-                        color = GhColors.TextSecondary,
-                        modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
-                    ) {
-                        Column {
-                            group.items.forEachIndexed { i, item ->
-                                when (item) {
-                                    is SettingItemUi.Switch -> {
-                                        SwitchRow(item) { viewModel.toggle(item.key, it) }
-                                        // v0.7.0 F-IO-04：GPX 开关旁补说明，让用户知道 GPX 会丢哪些数据。
-                                        // 只加展示行，**不改开关的读写逻辑**（toggle/DataStore 原样保留）。
-                                        if (item.key == "io_gpx") {
-                                            Text(
-                                                text = stringResource(CoreR.string.hist_gpx_note),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = GhColors.TextSecondary,
-                                                modifier = Modifier.padding(bottom = 8.dp),
-                                            )
-                                        }
-                                    }
-                                    is SettingItemUi.Select -> SelectRow(item) { selectTarget = item }
-                                    is SettingItemUi.Number -> NumberRow(item) { delta ->
-                                        viewModel.numberChanged(
-                                            item.key,
-                                            (item.value + delta).coerceIn(item.min, item.max),
+                item(key = "group_${group.key}") {
+                    SettingsGroupCard(titleRes = group.titleRes) {
+                        group.items.forEachIndexed { i, item ->
+                            when (item) {
+                                is SettingItemUi.Switch -> {
+                                    SwitchRow(item) { viewModel.toggle(item.key, it) }
+                                    // v0.7.0 F-IO-04：GPX 开关旁补说明，让用户知道 GPX 会丢哪些数据。
+                                    // 只加展示行，**不改开关的读写逻辑**（toggle/DataStore 原样保留）。
+                                    if (item.key == "io_gpx") {
+                                        Text(
+                                            text = stringResource(CoreR.string.hist_gpx_note),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 13.dp, end = 13.dp, bottom = 10.dp),
                                         )
                                     }
-                                    // F-SET-07：动作行不落盘，点击直接开试听面板
-                                    is SettingItemUi.Action -> ActionRow(item) {
-                                        if (item.key == "voice_test") showVoiceTest = true
-                                    }
                                 }
-                                if (i < group.items.size - 1) HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                                is SettingItemUi.Select -> SelectRow(item) { selectTarget = item }
+                                is SettingItemUi.Number -> NumberRow(item) { delta ->
+                                    viewModel.numberChanged(
+                                        item.key,
+                                        (item.value + delta).coerceIn(item.min, item.max),
+                                    )
+                                }
+                                // F-SET-07：动作行不落盘，点击直接开试听面板
+                                is SettingItemUi.Action -> ActionRow(item) {
+                                    if (item.key == "voice_test") showVoiceTest = true
+                                }
                             }
+                            if (i < group.items.size - 1) GroupDivider()
                         }
-                    }
-                }
-            }
 
-            // 数据操作（M3-D2：SAF 导出/备份/导入，行式入口）
-            ioActions?.let { actions ->
-                item(key = "io_actions") {
-                    Text(
-                        text = stringResource(CoreR.string.set_group_data),
-                        fontSize = 13.sp,
-                        color = GhColors.TextSecondary,
-                        modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
-                    )
-                    Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface) {
-                        Column {
-                            SettingsActionRow(stringResource(CoreR.string.io_export_all), actions.onExportAll)
-                            HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
-                            SettingsActionRow(stringResource(CoreR.string.io_backup), actions.onBackup)
-                            HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
-                            SettingsActionRow(stringResource(CoreR.string.io_import), actions.onImport)
+                        // 「数据」块尾部：壳层注入的导出/备份/导入 + 换机备份提示。
+                        // 与上面的坐标系/GPX/冲突策略同属「数据」，放同一张卡内，标题只出现一次。
+                        if (group.key == SettingGroupUi.KEY_DATA) {
+                            ioActions?.let { actions ->
+                                GroupDivider()
+                                SettingsActionRow(stringResource(CoreR.string.io_export_all), actions.onExportAll)
+                                GroupDivider()
+                                SettingsActionRow(stringResource(CoreR.string.io_backup), actions.onBackup)
+                                GroupDivider()
+                                SettingsActionRow(stringResource(CoreR.string.io_import), actions.onImport)
+                            }
+                            // v0.7.0 换机备份引导（数据保全）：纯提示 + 立即备份按钮，
+                            // 不改 allowBackup=false 的产品定位。
+                            GroupDivider()
+                            BackupGuideRow(onBackupNow)
                         }
                     }
                 }
@@ -190,104 +188,34 @@ fun SettingsScreen(
             // v0.7.0 诊断日志分组：显示当前日志体积（0 显示 set_diag_empty）；点击导出、长按清除并刷新。
             // 导出成功提示 set_diag_exported 由 app 层在 onExportDiagnostics 回调里显示（本回调无返回值）。
             item(key = "diag_group") {
-                Text(
-                    text = stringResource(CoreR.string.set_diag_group),
-                    fontSize = 13.sp,
-                    color = GhColors.TextSecondary,
-                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
-                )
-                Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = onExportDiagnostics,
-                                onLongClick = {
-                                    GhDiagnostics.clear(context)
-                                    diagBytes = GhDiagnostics.totalBytes(context)
-                                },
-                            )
-                            .padding(horizontal = 13.dp, vertical = 12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(CoreR.string.set_diag_title),
-                                fontSize = 15.sp,
-                                color = GhColors.TextPrimary,
-                            )
-                            Text(
-                                text = stringResource(CoreR.string.set_diag_export),
-                                fontSize = 12.sp,
-                                color = GhColors.TextSecondary,
-                            )
-                        }
-                        Text(
-                            text = if (diagBytes <= 0L) {
-                                stringResource(CoreR.string.set_diag_empty)
-                            } else {
-                                SettingsFormat.diagSizeText(diagBytes)
-                            },
-                            fontSize = 13.sp,
-                            color = GhColors.TextTertiary,
-                        )
-                    }
-                }
-            }
-
-            // v0.7.0 换机备份引导（数据保全）：纯提示 + 立即备份按钮，不改 allowBackup=false 的产品定位。
-            item(key = "data_backup_guide") {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = GhColors.Surface,
-                    modifier = Modifier.padding(top = 12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 13.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(CoreR.string.set_data_backup_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GhColors.TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onBackupNow) {
-                            Text(
-                                text = stringResource(CoreR.string.set_data_backup_now),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
+                SettingsGroupCard(titleRes = CoreR.string.set_diag_group) {
+                    DiagRow(
+                        diagBytes = diagBytes,
+                        onClick = onExportDiagnostics,
+                        onLongClick = {
+                            GhDiagnostics.clear(context)
+                            diagBytes = GhDiagnostics.totalBytes(context)
+                        },
+                    )
                 }
             }
 
             // 「关于」入口已迁到「我的」页（P-21，2026-11-11 真机反馈）——本组只留「恢复默认」。
             item(key = "about_reset") {
-                Text(
-                    text = stringResource(CoreR.string.set_group_other),
-                    fontSize = 13.sp,
-                    color = GhColors.TextSecondary,
-                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
-                )
-                Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface) {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showResetConfirm = true }
-                                .padding(horizontal = 13.dp, vertical = 12.dp),
-                        ) {
-                            Text(
-                                text = stringResource(CoreR.string.set_reset_default),
-                                fontSize = 15.sp,
-                                color = GhColors.TextSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                SettingsGroupCard(titleRes = CoreR.string.set_group_other) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showResetConfirm = true }
+                            .padding(horizontal = 13.dp, vertical = 14.dp),
+                    ) {
+                        Text(
+                            text = stringResource(CoreR.string.set_reset_default),
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -357,15 +285,57 @@ fun SettingsScreen(
     }
 }
 
+/**
+ * 设置分块卡片（④）：组标题 + 白卡外框。
+ *
+ * 外框 = [BorderStroke] 1dp + `outlineVariant`；此前卡片只有 `color` 没有描边，
+ * 浅色底上卡片边界几乎不可见，分组看起来是「一堆行」而不是「几块设置」。
+ * 颜色一律取 `MaterialTheme.colorScheme`，深色模式下不再出现白卡 + 深色字的错配。
+ */
+@Composable
+private fun SettingsGroupCard(
+    titleRes: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = modifier.padding(top = 18.dp)) {
+        Text(
+            text = stringResource(titleRes),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+}
+
 @Composable
 private fun SwitchRow(item: SettingItemUi.Switch, onChecked: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 13.dp, vertical = 6.dp),
     ) {
-        Text(stringResource(item.titleRes), modifier = Modifier.weight(1f))
+        Text(
+            text = stringResource(item.titleRes),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = item.checked, onCheckedChange = onChecked)
     }
 }
@@ -381,9 +351,14 @@ private fun SelectRow(item: SettingItemUi.Select, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(horizontal = 13.dp, vertical = 14.dp),
     ) {
-        Text(stringResource(item.titleRes), modifier = Modifier.weight(1f))
+        Text(
+            text = stringResource(item.titleRes),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         Text(
             text = selectedLabel,
             style = MaterialTheme.typography.bodyMedium,
@@ -398,15 +373,22 @@ private fun NumberRow(item: SettingItemUi.Number, onDelta: (Int) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            // 右侧留给 ± 按钮，故只留 4dp 边距；否则 360dp 宽屏上标题会被挤成两行。
+            .padding(start = 13.dp, top = 2.dp, end = 4.dp, bottom = 2.dp),
     ) {
-        Text(stringResource(item.titleRes), modifier = Modifier.weight(1f))
+        Text(
+            text = stringResource(item.titleRes),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         TextButton(onClick = { onDelta(-item.step) }, enabled = item.value > item.min) {
             Text("−")
         }
         Text(
             text = "${item.value} ${stringResource(item.suffixRes)}",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
         )
         TextButton(onClick = { onDelta(item.step) }, enabled = item.value < item.max) {
             Text("+")
@@ -424,11 +406,16 @@ private fun SettingsActionRow(label: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 12.dp),
     ) {
-        Text(text = label, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         Icon(
-            Icons.Filled.KeyboardArrowRight,
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = GhColors.TextTertiary,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -437,8 +424,8 @@ private fun SettingsActionRow(label: String, onClick: () -> Unit) {
 /**
  * F-SET-07：动作行（点击即执行，不落盘）。
  *
- * 与 [SettingsActionRow] 的区别：后者是**分组外**的独立按钮行（数据组），
- * 本行在设置项分组**内**，与其他设置项同列。
+ * 与 [SettingsActionRow] 的区别：后者是壳层注入的固定三条（导出全部/备份/导入），
+ * 本行由 [SettingItemUi.Action] 驱动，在设置项分组内与其它设置项同列。
  */
 @Composable
 private fun ActionRow(item: SettingItemUi.Action, onClick: () -> Unit) {
@@ -447,14 +434,82 @@ private fun ActionRow(item: SettingItemUi.Action, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(horizontal = 13.dp, vertical = 14.dp),
     ) {
-        Text(stringResource(item.titleRes), modifier = Modifier.weight(1f))
+        Text(
+            text = stringResource(item.titleRes),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
         Icon(
-            Icons.Filled.KeyboardArrowRight,
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = GhColors.TextTertiary,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** 换机备份提示行：说明 + 「立即备份」（v0.7.0，随「数据」块一起呈现）。 */
+@Composable
+private fun BackupGuideRow(onBackupNow: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 13.dp, top = 4.dp, end = 6.dp, bottom = 4.dp),
+    ) {
+        Text(
+            text = stringResource(CoreR.string.set_data_backup_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onBackupNow) {
+            Text(
+                text = stringResource(CoreR.string.set_data_backup_now),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
+/** 诊断日志行：点击导出、长按清除（v0.7.0 F-SET-08 诊断分组）。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DiagRow(
+    diagBytes: Long,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(CoreR.string.set_diag_title),
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(CoreR.string.set_diag_export),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = if (diagBytes <= 0L) {
+                stringResource(CoreR.string.set_diag_empty)
+            } else {
+                SettingsFormat.diagSizeText(diagBytes)
+            },
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

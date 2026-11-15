@@ -39,9 +39,13 @@
 ### Fixed
 - **PRD `F-BLIND-05` 口径订正为「沿路线剩余（导航口径）」**：盲步行走页主数字取沿规划路线的剩余距离，直线距离降为副行；此前「剩余直线距离」的表述与导航语义不一致
 - `CHANGELOG.md` 补上 `## [v0.6.3]` / `## [v0.7.0]` 版本节 —— CI 按 `## [vTAG]` 提取 Release 说明，此前该节缺失会取到空内容
+- **设置页打开时自动滑到底端，首屏看到的是「恢复默认」**（`F-SET-09`）：`LazyListState` 带 Saver，复用组合槽位会带回上一份滚动位置；`groups` 首帧为空、DataStore 回填后整批到达时锚点也会漂移。现改为显式 `rememberLazyListState()` + `weight(1f)`，并在**组合首帧**与**分组数据首次就绪**各钉顶一次（只钉这两个时机，不影响用户后续滚动）
+- **设置页「数据」标题在同一页出现两次**：设置项一组（坐标系 / GPX / 备份内容 / 冲突策略）+ 壳层注入的导出 / 备份 / 导入一组，用户无法判断两者关系。现按 `SettingGroupUi.key` 识别「数据」组，把三条动作行与换机备份提示**并入同一张卡**
+- **设置页卡片在深色主题下是白卡 + 深色字**：颜色写死 `GhColors.Surface/TextPrimary`，与 `GhTheme` 跟随系统的深浅色不匹配。现统一改 `MaterialTheme.colorScheme`（`surface` / `onSurface` / `onSurfaceVariant` / `outlineVariant`）
 
 ### Changed
 - 字符串键 **500 → 571**（`core:resources` 两份 `strings.xml` 中英对齐，`checkStringKeys` 门禁覆盖）
+- **设置页统一分块卡片**（`F-SET-09`）：所有分组改走 `SettingsGroupCard`（分组标题 + `RoundedCornerShape(12dp)` + **1 dp `outlineVariant` 描边**，此前只有底色没有描边、浅色底上分组边界几乎不可见）；诊断组与「其他」组不再是无标题孤儿卡片；`SettingItemUi` 各行的行内边距统一为 13 dp（`SwitchRow` 此前无横向内边距，与 `SelectRow` / `NumberRow` 不对齐）
 - 应用版本 `0.6.3` → **`0.7.0`**、`versionCode` 10 → **11**（`gradle.properties` 单一事实源）
 - README / README_EN 版本、功能特性表、工程结构与「16 KB 页对齐」复核用法同步更新
 
@@ -57,7 +61,7 @@
 - 16 KB 页对齐脚本对真实 release APK 实测：10 个 `.so` 中 8 个合规，**2 个高德 `.so`**（`libAMapSDK_MAP_v10_0_700.so`，arm64-v8a / armeabi-v7a）`p_align` 仍为 4 KB —— 上游 SDK 未修复，CI 用 allow-list 只报告不阻断，**不是本版本修复项**
 
 ### Docs
-- `docs/PRD.md` → **v1.28**；`docs/DEV-DESIGN.md` → **v1.24**（§9.3 新增 **D-56 ~ D-69**）
+- `docs/PRD.md` → **v1.29**（新增 `F-SET-09`；§6.7 补登 v0.7.0 已实现但未登记的**盲步** / **诊断**分组，「关于」标注已迁至「我的」页；§13 重算 **309 → 310**，P2 18 → 19）；`docs/DEV-DESIGN.md` → **v1.25**（§9.3 新增 **D-56 ~ D-70**）
 - `docs/PROTOTYPE-ALIGNMENT.md`：订正 P-03~P-06 的对标状态（旧单页已废弃）与 P-19「剩余距离」口径
 - `docs/archive/README.md`：遗留台账第 2 / 3 / 4 / 8 条按本轮进展更新（真机实测、插桩用例、TTS 链路、assets 根因均未冒充已闭环）
 - `CHANGELOG.md`：定版 `v0.6.3`、新增 `v0.7.0`，Release 说明可从 `## [vTAG]` 正确提取
