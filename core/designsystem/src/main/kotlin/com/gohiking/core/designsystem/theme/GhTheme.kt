@@ -7,7 +7,10 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -113,6 +116,12 @@ private val DarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFF9CA3AF),
     outline = Color(0xFF3A4048),
     outlineVariant = Color(0xFF2A2E36),
+    // ⚠ 以下两角色此前**没有显式给值**，走的是 M3 深色基线
+    // （surfaceContainerLow=#1D1B20 / surfaceContainerHigh=#2B2930，偏紫），
+    // 与本 App 的蓝灰深色调不搭，且各处弹层（AlertDialog / BottomSheet / Card）
+    // 拿到的底色深浅不一 —— 这里显式给蓝灰体系，深色下弹层底色统一。
+    surfaceContainerLow = Color(0xFF191D22),
+    surfaceContainerHigh = Color(0xFF282D34),
 )
 
 /** 原型基线：卡片/按钮圆角统一 12dp（--r-card / --r-btn）。 */
@@ -123,6 +132,21 @@ private val GhShapes = Shapes(
     large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(20.dp),
 )
+
+/**
+ * 当前是否处于**深色**主题。
+ *
+ * 供那些「光看 [androidx.compose.material3.MaterialTheme.colorScheme] 分不清深浅」的场合使用，
+ * 例如按深浅切换图片资源 / 地图底图样式 / 自绘图例配色。
+ *
+ * ⚠ 注意：[GhColors] 里的常量是**编译期静态值**（深浅两套各自内联），在组合上下文里
+ * 直接引用 `GhColors.*` 拿到的一律是浅色那一套 —— 需要跟随主题时必须走
+ * `MaterialTheme.colorScheme` 或本 CompositionLocal。
+ *
+ * 默认值 false（浅色）：保证任何**没有包在 [GhTheme] 里**的预览 / 单测读到的是一个
+ * 合理的值而不是崩溃。
+ */
+val LocalIsDarkTheme: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { false }
 
 /** 主题入口（PRD 8.4：浅色 / 深色同时支持，跟随系统）。 */
 @Composable
@@ -138,7 +162,11 @@ fun GhTheme(
         alertDescent = GhColors.AlertDescent,
         manualMarker = GhColors.ManualMarker,
     )
-    androidx.compose.runtime.CompositionLocalProvider(LocalGhExtendedColors provides extended) {
+    // LocalIsDarkTheme 在 MaterialTheme **之外**提供：读深浅的代码不该被迫依赖 MaterialTheme 存在。
+    CompositionLocalProvider(
+        LocalGhExtendedColors provides extended,
+        LocalIsDarkTheme provides darkTheme,
+    ) {
         MaterialTheme(
             colorScheme = if (darkTheme) DarkColors else LightColors,
             typography = GhTypography,

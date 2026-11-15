@@ -94,6 +94,8 @@ import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.map.search.AmapSearchClient
+import com.gohiking.core.map.style.AmapMapType
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.resources.R as CoreR
 import java.time.Instant
 import java.time.ZoneId
@@ -198,6 +200,11 @@ fun PhotoMapScreen(
             map.uiSettings.isZoomControlsEnabled = false
             map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(35.86, 104.19), 4.5f))
         }
+    }
+    // PRD 2080：深色主题下底图切高德夜间样式（照片地图页原本只有标准底图，satellite 恒为 false）
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(isDark) {
+        mapView.map.mapType = AmapMapType.of(isDark, satellite = false)
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

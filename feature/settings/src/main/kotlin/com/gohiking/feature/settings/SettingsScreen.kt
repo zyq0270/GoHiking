@@ -2,6 +2,7 @@ package com.gohiking.feature.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
@@ -107,7 +108,15 @@ fun SettingsScreen(
     }
 
     // N-11：targetSdk 35 强制 edge-to-edge；Tab 模式下无返回按钮（P-14 原型 appbar）
-    Column(modifier = modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
+    // ⚠ 根容器必须**显式铺主题底色**：不铺就会透出 Android 窗口底色
+    // （窗口主题只在系统夜间模式下变深，App「手动强制深色」时窗口底色仍是浅色）→ 深色下整页发白。
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = stringResource(CoreR.string.set_title),
@@ -226,6 +235,9 @@ fun SettingsScreen(
     selectTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { selectTarget = null },
+            // 显式给容器色：M3 默认取 surfaceContainerHigh，此处写死为「跟随主题」的同一角色，
+            // 避免将来 M3 改默认值时弹层底色与页面底色脱节。
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text(stringResource(target.titleRes)) },
             text = {
                 Column {
@@ -263,6 +275,8 @@ fun SettingsScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
+            // 同上：容器色跟随主题（深色下为深色弹层）
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text(stringResource(CoreR.string.set_reset_default)) },
             text = { Text(stringResource(CoreR.string.set_reset_confirm)) },
             confirmButton = {

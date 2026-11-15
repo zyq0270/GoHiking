@@ -69,6 +69,8 @@ import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
+import com.gohiking.core.map.style.AmapMapType
 import com.gohiking.core.elevation.ElevationRepository
 import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.resources.R as CoreR
@@ -129,6 +131,11 @@ fun PlanDetailScreen(
             onCreate(null)
             map.uiSettings.isZoomControlsEnabled = false
         }
+    }
+    // PRD 2080：深色主题下底图切高德夜间样式（详情页原本只有标准底图，satellite 恒为 false）
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(isDark) {
+        mapView.map.mapType = AmapMapType.of(isDark, satellite = false)
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

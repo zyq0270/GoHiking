@@ -137,6 +137,8 @@ fun VoiceTestDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        // 容器色跟随主题（M3 默认即 surfaceContainerHigh，这里显式写死以免将来改默认值时脱节）
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text(stringResource(CoreR.string.set_voice_test_title)) },
         text = {
             Column(

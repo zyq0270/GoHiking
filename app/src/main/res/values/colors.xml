@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口底色：与 GhTheme 浅色 background（#F4F6F8）保持一致，
+         不要写死纯白（纯白是卡片色 surface，会让「窗口」和「卡片」分不出层次）。
+         values-night 下有对应的深色变体。 -->
+    <color name="gh_window_background">#F4F6F8</color>
+</resources>

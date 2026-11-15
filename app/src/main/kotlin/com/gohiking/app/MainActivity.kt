@@ -16,11 +16,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -161,28 +163,41 @@ class MainActivity : ComponentActivity() {
             }
             // 显式选浅/深时，系统栏（状态栏/导航栏）图标对比度需同步重设：
             // enableEdgeToEdge() 默认按系统夜间模式取，否则浅底深字（或反之）会糊掉。
-            // isAppearanceLight*Bars=true 表示画「浅色图标」，适合深色底。
+            // ⚠ WindowInsetsControllerCompat.isAppearanceLight*Bars 的真实语义是
+            //   「**底色是浅色**，所以系统要画**深色**图标」（对应平台常量
+            //   APPEARANCE_LIGHT_STATUS_BARS / APPEARANCE_LIGHT_NAVIGATION_BARS）。
+            //   因此它与「当前是不是深色主题」正好**相反**：深色主题必须给 false，
+            //   否则深色底 + 深色图标 = 系统栏上什么都看不见。
             DisposableEffect(darkTheme) {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
-                controller.isAppearanceLightStatusBars = darkTheme
-                controller.isAppearanceLightNavigationBars = darkTheme
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
                 onDispose { }
             }
             GhTheme(darkTheme = darkTheme) {
-                Root(
-                    session = session,
-                    tripRepository = tripRepository,
-                    locationProvider = locationProvider,
-                    plannedRouteDao = plannedRouteDao,
-                    elevationRepository = elevationRepository,
-                    settingsRepository = settingsRepository,
-                    ioRepository = ioRepository,
-                    mediaRepository = mediaRepository,
-                    blindWalkDao = blindWalkDao,
-                    trackPointDao = trackPointDao,
-                    sharedImportUris = sharedImportUris,
-                    onConsumeSharedUris = { sharedImportUris.clear() },
-                )
+                // 应用根铺一层主题底色：窗口底色（android:windowBackground）只跟随
+                // **系统**夜间模式，而 App 主题可以「手动强制深色」（与系统无关）——
+                // 那种场景下窗口底色仍是浅色，不铺底就会从页面缝隙透出浅色。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                ) {
+                    Root(
+                        session = session,
+                        tripRepository = tripRepository,
+                        locationProvider = locationProvider,
+                        plannedRouteDao = plannedRouteDao,
+                        elevationRepository = elevationRepository,
+                        settingsRepository = settingsRepository,
+                        ioRepository = ioRepository,
+                        mediaRepository = mediaRepository,
+                        blindWalkDao = blindWalkDao,
+                        trackPointDao = trackPointDao,
+                        sharedImportUris = sharedImportUris,
+                        onConsumeSharedUris = { sharedImportUris.clear() },
+                    )
+                }
             }
         }
     }

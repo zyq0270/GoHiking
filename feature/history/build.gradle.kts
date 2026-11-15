@@ -34,6 +34,7 @@ dependencies {
     implementation(project(":core:database")) // TripEntity / TripSummaryRow / BlindWalkDao / PlannedRouteDao / TrackPointDao
     implementation(project(":core:datastore")) // SettingsRepository / AppSettings.ioExtraFormats（GPX 开关）
     implementation(project(":core:common")) // Formatters / PolylineSimplifier / PolylineJson
+    implementation(project(":core:map")) // AmapMapType（PRD 2080 深色主题底图切夜间样式）
 
     implementation(libs.amap.combined) // 详情页地图（F-HIS-21）；高德统一三合一（D-17）
     implementation(libs.vico.compose.m3) // 详情页图表（F-HIS-23/24，M4-A；DEV §1.3 锁定 2.1.4）

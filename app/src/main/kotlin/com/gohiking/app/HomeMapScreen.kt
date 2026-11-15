@@ -126,6 +126,7 @@ import com.gohiking.core.datastore.readLanguageBlocking
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.elevation.ElevationRepository
 import com.gohiking.core.designsystem.theme.GhTheme
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.location.LocationProvider
 import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.common.map.MapStyle
@@ -137,6 +138,7 @@ import com.gohiking.core.map.blind.BlindTargetResolver
 import com.gohiking.core.map.location.ProviderLocationSource
 import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.map.search.AmapSearchClient
+import com.gohiking.core.map.style.AmapMapType
 import com.gohiking.core.model.BlindMoveMode
 import com.gohiking.core.model.BlindTarget
 import com.gohiking.core.resources.R as CoreR
@@ -200,7 +202,20 @@ fun MapVerifyScreen(
     // PRD 6.7「地图类型」：此前只是本地 remember（退出即丢、设置页改了也不生效）。
     // 现在初值取 MapDisplayProvider（由 settings 同步），选普通/卫星时回写设置；
     // 夜间/导航是本次查看的临时视图，不落库（设置枚举只有 normal/satellite）。
-    var mapType by remember { mutableStateOf(amapTypeOf(MapDisplayProvider.current.mapType)) } // P-02 图层：普通/卫星/夜间/导航
+    //
+    // PRD 2080：底图样式 = **主题 × 用户地图类型** —— 深色主题下换成高德夜间样式。
+    // 拆成三个状态，各司其职：
+    //  - providerStyle：设置里的地图类型（标准/卫星）—— 唯一事实源，落盘；
+    //  - userSatellite：本页当前用的底图（标准=false / 卫星=true），点图层菜单即刻生效；
+    //  - mapTypeOverride：「夜间 / 导航」的**临时覆盖**（本次查看，不落盘）；
+    //    null = 跟随主题派生，下次进页面回到主题派生。
+    val providerStyle by MapDisplayProvider.style.collectAsStateWithLifecycle()
+    var userSatellite by remember { mutableStateOf(providerStyle.mapType == MapStyle.TYPE_SATELLITE) }
+    var mapTypeOverride by remember { mutableStateOf<Int?>(null) }
+    // 设置页改了「地图类型」→ 同步回本页（设置改了，地图必须跟着变）
+    LaunchedEffect(providerStyle.mapType) {
+        userSatellite = providerStyle.mapType == MapStyle.TYPE_SATELLITE
+    }
     var showLayerMenu by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     // 需求 1：启动即定位——蓝点常显 + 最新位置缓存（开始记录弹窗直接复用，无需等待）
@@ -287,6 +302,40 @@ fun MapVerifyScreen(
                 }
             }
         }
+    }
+
+    // PRD 2080：主题深浅 / 用户底图类型一变，就换高德底图样式。
+    // 深色主题 → 夜间样式（标准=夜间，卫星=夜间卫星）；浅色主题 → 原来的标准/卫星。
+    // 「夜间 / 导航」临时覆盖优先级最高（它就是本次查看的临时视图，不落盘）。
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(isDark, userSatellite, mapTypeOverride) {
+        mapView.map.mapType = mapTypeOverride ?: AmapMapType.of(isDark, userSatellite)
+    }
+
+    // 地图上的 chip 配色跟随主题：
+    // 浅色主题**保持现状**（半透明白底 + 固定深灰字），深色主题改成暗底 + 浅字，
+    // 否则深色底图上会浮着一块刺眼的亮白斑。
+    // 两个 chip 的底色透明度原本就不一样（0.92 / 0.86），浅色主题下分别原样保留。
+    val chipContainer = if (isDark) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f)
+    } else {
+        Color.White.copy(alpha = 0.92f)
+    }
+    val chipContainerSoft = if (isDark) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f)
+    } else {
+        Color.White.copy(alpha = 0.86f)
+    }
+    val chipContent = if (isDark) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        Color(0xFF5A616B)
+    }
+    // 深色主题下 chip 压在暗底图上，加一道描边才看得出边界；浅色主题不加（零变化）
+    val chipBorder: BorderStroke? = if (isDark) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+    } else {
+        null
     }
 
     // 计划线句柄：只在高德地图对象上增删，不需要触发重组
@@ -500,8 +549,9 @@ fun MapVerifyScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(CoreR.string.map_layer_normal)) },
                         onClick = {
-                            mapType = AMap.MAP_TYPE_NORMAL
-                            mapView.map.mapType = AMap.MAP_TYPE_NORMAL
+                            // 标准：走**主题派生**映射（深色主题下 = 夜间标准底图），并落盘
+                            userSatellite = false
+                            mapTypeOverride = null
                             onMapTypeChange(MapStyle.TYPE_NORMAL)
                             showLayerMenu = false
                         },
@@ -509,8 +559,9 @@ fun MapVerifyScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(CoreR.string.map_layer_satellite)) },
                         onClick = {
-                            mapType = AMap.MAP_TYPE_SATELLITE
-                            mapView.map.mapType = AMap.MAP_TYPE_SATELLITE
+                            // 卫星：走**主题派生**映射（深色主题下 = 夜间卫星底图），并落盘
+                            userSatellite = true
+                            mapTypeOverride = null
                             onMapTypeChange(MapStyle.TYPE_SATELLITE)
                             showLayerMenu = false
                         },
@@ -518,16 +569,16 @@ fun MapVerifyScreen(
                     DropdownMenuItem(
                         text = { Text(stringResource(CoreR.string.map_layer_night)) },
                         onClick = {
-                            mapType = AMap.MAP_TYPE_NIGHT
-                            mapView.map.mapType = AMap.MAP_TYPE_NIGHT
+                            // 夜间：**本次查看的临时覆盖**，直接压过主题派生值；不落盘
+                            mapTypeOverride = AMap.MAP_TYPE_NIGHT
                             showLayerMenu = false
                         },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(CoreR.string.map_layer_navi)) },
                         onClick = {
-                            mapType = AMap.MAP_TYPE_NAVI
-                            mapView.map.mapType = AMap.MAP_TYPE_NAVI
+                            // 导航：同上，临时覆盖；下次进页面仍回到主题派生
+                            mapTypeOverride = AMap.MAP_TYPE_NAVI
                             showLayerMenu = false
                         },
                     )
@@ -574,7 +625,8 @@ fun MapVerifyScreen(
         if (!locationGranted()) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = Color.White.copy(alpha = 0.92f),
+                color = chipContainer,
+                border = chipBorder,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -585,9 +637,8 @@ fun MapVerifyScreen(
                 Text(
                     text = stringResource(CoreR.string.home_enable_location),
                     fontSize = 12.sp,
-                    // chip 底恒为半透明白（吸附在地图上），文字必须用固定深灰；
-                    // 此前用 onSurface，深色主题下近白字压白底读不出
-                    color = Color(0xFF5A616B),
+                    // chip 底跟随主题（浅色=半透明白，深色=暗底），文字跟着底色走，两态都可读
+                    color = chipContent,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
@@ -599,13 +650,14 @@ fun MapVerifyScreen(
                 .navigationBarsPadding()
                 .padding(start = 12.dp, bottom = 72.dp + bottomInset)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = 0.86f))
+                .background(chipContainerSoft)
+                .then(if (chipBorder != null) Modifier.border(chipBorder) else Modifier)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
             Text(
                 text = lastEvent ?: stringResource(CoreR.string.home_map_hint),
                 fontSize = 10.sp,
-                color = Color(0xFF5A616B),
+                color = chipContent,
                 maxLines = 1,
             )
         }
@@ -827,7 +879,3 @@ fun MapVerifyScreen(
         )
     }
 }
-
-/** 设置值（normal/satellite）→ 高德 mapType；未知值按普通地图（绝不因脏数据白屏） */
-private fun amapTypeOf(name: String): Int =
-    if (name == MapStyle.TYPE_SATELLITE) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL

@@ -54,6 +54,8 @@ import com.gohiking.core.database.entity.PlannedLegEntity
 import com.gohiking.core.database.entity.PlannedRouteEntity
 import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.location.geo.GeoMath
+import com.gohiking.core.map.style.AmapMapType
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.resources.R as CoreR
 import java.util.Locale
@@ -276,6 +278,11 @@ private fun RevealMiniMap(
             map.uiSettings.isZoomControlsEnabled = false
             map.uiSettings.setZoomGesturesEnabled(false)
         }
+    }
+    // PRD 2080：深色主题下缩略图底图同样切高德夜间样式（原本只有标准底图，satellite 恒为 false）
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(isDark) {
+        mapView.map.mapType = AmapMapType.of(isDark, satellite = false)
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

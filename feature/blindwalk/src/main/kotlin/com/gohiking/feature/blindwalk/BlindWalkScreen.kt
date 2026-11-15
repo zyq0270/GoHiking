@@ -98,6 +98,8 @@ import com.gohiking.core.location.LocationFix
 import com.gohiking.core.location.compass.CompassAvailability
 import com.gohiking.core.location.compass.CompassCardinal
 import com.gohiking.core.map.location.ProviderLocationSource
+import com.gohiking.core.map.style.AmapMapType
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.resources.R as CoreR
 import java.time.LocalTime
@@ -319,6 +321,15 @@ fun BlindWalkScreen(
         val view = mapView ?: return@LaunchedEffect
         runCatching { view.map.isMyLocationEnabled = true }
             .onFailure { Timber.w(it, "盲步底图开启定位图层失败") }
+    }
+
+    // PRD 2080：深色主题下底图切高德夜间样式（行走页原本只有标准底图，satellite 恒为 false）。
+    // key 带 mapView：底图是按 state.showMap 分代重建的，换代后要把新样式再设一次。
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(mapView, isDark) {
+        val view = mapView ?: return@LaunchedEffect
+        runCatching { view.map.mapType = AmapMapType.of(isDark, satellite = false) }
+            .onFailure { Timber.w(it, "盲步底图切换夜间样式失败") }
     }
 
     DisposableEffect(lifecycleOwner, mapView) {

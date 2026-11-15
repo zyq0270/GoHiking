@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 系统夜间模式下的窗口主题。
+         ⚠ 只解决「系统就是夜间」这一层：此时窗口底色必须与 GhTheme 深色 background
+           （#14171C）对齐，否则 App 窗口透出浅色底。
+           App「手动强制深色」时系统可能仍是浅色 —— 那由 Compose 根容器铺底兜底。 -->
+    <style name="Theme.Gohiking" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- 深色底 → 浅色图标（windowLight* = false） -->
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/gh_window_background</item>
+    </style>
+</resources>

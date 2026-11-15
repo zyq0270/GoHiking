@@ -78,7 +78,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
@@ -95,7 +94,9 @@ import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.map.overlay.PolylineArrowTexture
+import com.gohiking.core.map.style.AmapMapType
 import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.data.alert.AlertVoice
 import com.gohiking.core.data.recording.RecordingSession
 import com.gohiking.core.data.recording.SessionState
@@ -257,9 +258,10 @@ fun RecordingScreen(
     }
     // PRD 6.7「地图类型」：设置项此前只写 DataStore、无人读取（拨了不起作用）。
     // 卫星/标准由接线层同步进 MapDisplayProvider，这里订阅后即时生效。
-    LaunchedEffect(mapStyle.mapType) {
-        mapView.map.mapType =
-            if (mapStyle.mapType == MapStyle.TYPE_SATELLITE) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
+    // PRD 2080：深色主题下底图要切高德夜间样式 —— 标准→夜间，卫星→夜间卫星。
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(mapStyle.mapType, isDark) {
+        mapView.map.mapType = AmapMapType.of(isDark, mapStyle.mapType == MapStyle.TYPE_SATELLITE)
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色窗口底色：与 GhTheme 深色 background（#14171C）保持一致，
+         避免系统夜间模式下 App 窗口透出浅色底。 -->
+    <color name="gh_window_background">#14171C</color>
+</resources>

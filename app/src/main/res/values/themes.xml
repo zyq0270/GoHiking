@@ -3,5 +3,10 @@
     <style name="Theme.Gohiking" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- 窗口底色：跟着主题走（浅色 = #F4F6F8）。
+             不写死纯白 —— 纯白是卡片色，窗口与卡片同色就没有层次了。
+             ⚠ 这一层只跟随**系统夜间模式**；App 主题可「手动强制深色」（与系统无关），
+               那种场景由 Compose 侧（MainActivity 根容器）铺底兜底。 -->
+        <item name="android:windowBackground">@color/gh_window_background</item>
     </style>
 </resources>

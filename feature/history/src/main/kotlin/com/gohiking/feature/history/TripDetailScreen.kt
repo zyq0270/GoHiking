@@ -81,6 +81,8 @@ import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.data.stats.LegSummary
 import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.map.style.AmapMapType
+import com.gohiking.core.designsystem.theme.LocalIsDarkTheme
 import com.gohiking.core.resources.R as CoreR
 import java.time.Instant
 import java.time.ZoneId
@@ -620,6 +622,11 @@ private fun TripMap(
             onCreate(null)
             map.uiSettings.isZoomControlsEnabled = false
         }
+    }
+    // PRD 2080：深色主题下底图切高德夜间样式（详情页原本只有标准底图，satellite 恒为 false）
+    val isDark = LocalIsDarkTheme.current
+    LaunchedEffect(isDark) {
+        mapView.map.mapType = AmapMapType.of(isDark, satellite = false)
     }
 
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
