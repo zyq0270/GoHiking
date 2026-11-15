@@ -7,6 +7,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Build
 import com.gohiking.core.common.coroutine.ApplicationScope
+import com.gohiking.core.common.haptics.GhHaptics
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.RecordingStateEntity
@@ -199,6 +200,30 @@ class RecordingSession @Inject constructor(
         .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**
+     * 打点震动开关（F-REC-35，设置项 `alert_vibrate`）。
+     * 登顶 / 手动标记 / 提醒打点三处在 [addMarker] / [addAlertMarker] 内统一消费，
+     * 不要求各调用点自己判断开关 —— 少一处漏判就少一个「关了还在震」的 bug。
+     */
+    private val vibrateEnabled: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.alertVibrateEnabled }
+        .stateIn(scope, SharingStarted.Eagerly, true)
+
+    /** F-REC-62：无气压计说明「只弹一次」的持久位（随备份迁移，见 SettingsBackupMapper） */
+    private val barometerHintShown: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.barometerHintShown }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** F-REC-10：自动暂停开关（设置项 `record_auto_pause`）；此前该开关无任何读者 */
+    private val autoPauseEnabled: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.recordAutoPause }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** F-REC-71：自研计步算法提示「只提示一次」的持久位 */
+    private val stepWarnAccepted: StateFlow<Boolean> = settingsRepository.settings
+        .map { it.stepAlgorithmWarnAccepted }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /**
      * 会话级提醒总开关（F-ALERT-04）：记录页 [setAlertsEnabled] 写入，
      * start() / 崩溃恢复时重置为 true（跟随设置 masterEnabled，逐场不继承临时静默）。
      * @Volatile：onSample 在采集协程读、UI 线程写。
@@ -234,6 +259,14 @@ class RecordingSession @Inject constructor(
     private var stepsCollectJob: Job? = null
 
     private var lastAcceptedFix: com.gohiking.core.location.LocationFix? = null
+
+    // ---- F-REC-10 自动暂停：最近 2 分钟的有效点窗口 + 自动暂停锚点 ----
+    private val motionWindow = ArrayDeque<RecordingRules.MotionPoint>()
+    /** true = 当前暂停是自动暂停触发的（恢复时可自动恢复；手动暂停不自动恢复） */
+    @Volatile
+    private var autoPaused: Boolean = false
+    private var autoPauseAnchorLat: Double = 0.0
+    private var autoPauseAnchorLng: Double = 0.0
     // N-04：只有 quality==0 的点才能作为下一个距离区间的起点。异常点（quality 1/2）
     // 会把基准置为无效，从而同时跳过「进入」与「离开」两段距离累加（详见 onSample）。
     // 默认 false：恢复/开局后第一个有效点只建立基准，不凭空累计一段距离。
@@ -245,6 +278,9 @@ class RecordingSession @Inject constructor(
     private var minAltitudeM: Double? = null
     private val markers = mutableListOf<MarkerEntity>()
     // DateTimeFormatter 线程安全且不可变，无需 ThreadLocal（K2 起 SimpleDateFormat?.get() 可空告警）
+    /** F-REC-10：自动暂停期间的定位探测间隔（ms；比正常 1 s 采样省电，又不至于恢复太慢） */
+    private val AUTO_PAUSE_PROBE_MS = 5_000L
+
     private val DATE_TIME_FORMAT =
         java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.ROOT)
     private var sequenceByType = mutableMapOf<String, Int>()
@@ -396,12 +432,13 @@ class RecordingSession @Inject constructor(
         stopCompass() // 暂停期间不采方向（省电，且暂停时方向无意义）
         scope.launch { flushBuffer(force = true) }
         scope.launch { persistSessionState() }
-        _state.value = s.copy(status = "PAUSED", pausedAtMs = lastPausedAtMs)
+        _state.value = s.copy(status = "PAUSED", pausedAtMs = lastPausedAtMs, autoPaused = false)
         Timber.d("记录暂停 segment=%d", currentSegment)
     }
 
     /** —— 继续（F-REC-05）：segmentIndex + 1，重新开始定位 —— */
     fun resume() {
+        autoPaused = false // 用户手动继续（或自动恢复调用）都清掉自动暂停标记
         val s = _state.value as? SessionState.Active ?: return
         if (s.isRecording) return
         val paused = lastPausedAtMs
@@ -422,12 +459,45 @@ class RecordingSession @Inject constructor(
             pausedAtMs = null,
             accumulatedPausedMs = accumulatedPausedMs,
             currentSegment = currentSegment,
+            autoPaused = false,
         )
         Timber.d("记录继续 segment=%d", currentSegment)
     }
 
     /** —— 登顶点标记（F-REC-30）—— */
     fun markSummit(note: String?) = addMarker("SUMMIT", note, extraJson = null)
+
+    // ---- F-REC-62 / F-REC-64 / F-REC-71：记录页的三个「一次/按需」入口 ----
+
+    /** F-REC-62：本机是否有气压计（start() 之后才是真实值；未开始时 false） */
+    fun hasBarometerSensor(): Boolean = hasBarometer
+
+    /** F-REC-62：无气压计说明是否已弹过（持久位，跨会话与换机备份都记住） */
+    fun barometerHintShownOnce(): Boolean = barometerHintShown.value
+
+    fun markBarometerHintShown() {
+        scope.launch { runCatching { settingsRepository.setBarometerHintShown(true) } }
+    }
+
+    /** F-REC-71：自研计步算法（③）提示是否已被用户确认过 */
+    fun stepWarnAcceptedOnce(): Boolean = stepWarnAccepted.value
+
+    fun markStepWarnAccepted() {
+        scope.launch { runCatching { settingsRepository.setStepAlgorithmWarnAccepted(true) } }
+    }
+
+    /**
+     * F-REC-64 手动海拔校准：用户输入当前已知海拔，偏移作用于**全部后续读数**。
+     *
+     * 只改 [altitudeFuser] 的参考点，**不追溯修改**已累计的爬升/下降（否则同一条轨迹的
+     * 爬升会随时间反复变化）。校准值同时落库，崩溃恢复后仍生效。
+     */
+    fun calibrateAltitude(knownAltitudeM: Double) {
+        altitudeFuser?.calibrateTo(knownAltitudeM)
+        scope.launch {
+            runCatching { settingsRepository.setManualAltitudeCalibrationM(knownAltitudeM) }
+        }
+    }
 
     /** —— 手动打点（F-REC-40）—— */
     fun dropMarker(note: String) = addMarker("MANUAL", note, extraJson = null)
@@ -988,6 +1058,19 @@ class RecordingSession @Inject constructor(
         // 照旧累加（实测单次 300m 跳变可让距离虚增约 600m，且跳变点还成为后续位移门基准）。
         // 这里让只有 quality==0 的点更新基准；异常点把基准置为无效，使「进入」与「离开」
         // 两段都不累加，也不会把跨越异常区间的直线距离误算成实际路程。
+        // F-REC-10：自动暂停期间**故意保留低频定位**（否则永远不知道用户什么时候开始走），
+        // 但定位点只用于「是否已经移动」判定，绝不参与任何统计——距离、轨迹、海拔、提醒一律跳过。
+        if (autoPaused && (_state.value as? SessionState.Active)?.isRecording != true) {
+            if (sample.quality == 0 &&
+                RecordingRules.shouldAutoResume(autoPauseAnchorLat, autoPauseAnchorLng, fix.lat, fix.lng)
+            ) {
+                autoPaused = false
+                resume()
+            }
+            return
+        }
+        // 兜底：暂停态（手动或自动）下来的点一律不计（暂停期间走过的路不算数，PRD 6.3）
+        if ((_state.value as? SessionState.Active)?.isRecording != true) return
         // 当前速度：相邻有效点位移 / 时间；算不出 → null（绝不编造）
         var currentSpeed: Double? = null
         if (sample.quality == 0) {
@@ -1002,6 +1085,8 @@ class RecordingSession @Inject constructor(
         } else {
             distanceBaseValid = false
         }
+        // F-REC-10 自动暂停：只用有效点判定（纯逻辑在 RecordingRules，可 JVM 单测）
+        if (sample.quality == 0) maybeAutoPause(fix.lat, fix.lng, fix.timestampMs)
         // 逐段运动时长（DEV 决策 14）：段内相邻点时间差累加。lastSampleTsMs 在暂停/继续/
         // 恢复时清空，跨段间隙与崩溃空窗都不会被误计为运动时长。
         val prevTs = lastSampleTsMs
@@ -1144,6 +1229,68 @@ class RecordingSession @Inject constructor(
         if (pending >= 10) scope.launch { flushBuffer(force = false) } // 每 10 点（PRD 6.3.7）
     }
 
+    /**
+     * F-REC-10 自动暂停 / 自动恢复。
+     *
+     * PRD 判据：连续 60 秒累计位移 < 5 m 且瞬时速度 < 0.5 m/s → 自动暂停；再移动 ≥ 5 m → 自动恢复。
+     * **只处理「自动」这条路**：手动暂停期间（autoPaused=false）永不自动恢复，
+     * 免得用户手动停下歇着，App 自己把记录又打开了。
+     */
+    private fun maybeAutoPause(lat: Double, lng: Double, tsMs: Long) {
+        val now = System.currentTimeMillis()
+        motionWindow.addLast(RecordingRules.MotionPoint(tsMs, lat, lng))
+        // 只留最近 2 分钟，避免长距离徒步时无界增长
+        while (motionWindow.isNotEmpty() && motionWindow.first().tsMs < now - 120_000L) {
+            motionWindow.removeFirst()
+        }
+        if (!autoPauseEnabled.value) {
+            autoPaused = false
+            return
+        }
+        val s = _state.value as? SessionState.Active ?: return
+        if (s.status == "RECORDING") {
+            if (RecordingRules.shouldAutoPause(motionWindow.toList(), now)) {
+                autoPaused = true
+                autoPauseAnchorLat = lat
+                autoPauseAnchorLng = lng
+                enterAutoPause()
+            }
+        } else if (s.status == "PAUSED" && autoPaused) {
+            if (RecordingRules.shouldAutoResume(autoPauseAnchorLat, autoPauseAnchorLng, lat, lng)) {
+                autoPaused = false
+                resume()
+            }
+        }
+    }
+
+    /**
+     * F-REC-10：进入**自动**暂停。
+     *
+     * 与手动 [pause] 的关键差别：**不停定位**，只把采样间隔降到 [AUTO_PAUSE_PROBE_MS]。
+     * 原因：手动暂停是用户的明确意图，停采最省电；自动暂停必须自己知道「用户又开始走了」，
+     * 停了定位就永远恢复不了（初版正是这里踩空：`pause()` 内 `locationProvider.stop()`，
+     * 自动恢复成了永远不会执行的死代码）。
+     *
+     * 探测点不会污染统计：`onSample` 顶部对 `autoPaused` 有专门的早退分支。
+     */
+    private fun enterAutoPause() {
+        val s = _state.value as? SessionState.Active ?: return
+        if (!s.isRecording) return
+        lastPausedAtMs = System.currentTimeMillis()
+        lastSampleTsMs = null
+        distanceBaseValid = false // 恢复后首个点只建立基准，不跨暂停段连线
+        altitudeFuser?.onSessionPause()
+        stepSource?.pause()
+        unregisterPressureListener()
+        stopCompass()
+        scope.launch { flushBuffer(force = true) }
+        scope.launch { persistSessionState() }
+        _state.value = s.copy(status = "PAUSED", pausedAtMs = lastPausedAtMs, autoPaused = true)
+        // 低频探测：5 秒一个点，走出 5 m 后的一两个周期内即可恢复
+        locationProvider.start(intervalMs = AUTO_PAUSE_PROBE_MS)
+        Timber.d("自动暂停 segment=%d（保留低频定位用于恢复判定）", currentSegment)
+    }
+
     private fun addMarker(type: String, note: String?, extraJson: String?) {
         val fix = lastAcceptedFix ?: return // 无有效定位时不打点
         val s = _state.value as? SessionState.Active ?: return
@@ -1165,6 +1312,12 @@ class RecordingSession @Inject constructor(
         // N-17：与 UI 线程的 markSummit/dropMarker 互斥
         synchronized(markersLock) { markers += marker }
         publishMarkers()
+        // F-ALERT-29 / F-REC-35：提醒打点同样给触觉反馈（不看屏也能感知「已经记了一笔」）
+        if (vibrateEnabled.value) GhHaptics.tap(context)
+        // F-REC-35：打点震动（登顶两下 / 其余一下），开关取设置项 alert_vibrate
+        if (vibrateEnabled.value) {
+            if (type == "SUMMIT") GhHaptics.summit(context) else GhHaptics.tap(context)
+        }
     }
 
     /** 提醒标记（F-ALERT-25/27）：内容来自 AlertEngine.MarkerDraft，序号由引擎按类型维护 */

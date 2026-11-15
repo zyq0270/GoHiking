@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -124,9 +125,10 @@ import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.datastore.readLanguageBlocking
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.elevation.ElevationRepository
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.designsystem.theme.GhTheme
 import com.gohiking.core.location.LocationProvider
+import com.gohiking.core.common.map.MapDisplayProvider
+import com.gohiking.core.common.map.MapStyle
 import com.gohiking.core.location.LocationFix
 import com.gohiking.core.common.result.GhResult
 import com.gohiking.core.data.recording.BlindContext
@@ -181,6 +183,8 @@ fun MapVerifyScreen(
     /** 盲步（盲步 F-BLIND-01）：打开入口对话框 */
     onOpenBlindWalk: () -> Unit = {},
     bottomInset: Dp = 0.dp, // Tab 模式：底部 tabbar 高度（homebar/chip 抬升）
+    /** PRD 6.7 地图类型落库回调（普通/卫星）；默认空实现，不破坏既有调用点 */
+    onMapTypeChange: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -193,7 +197,10 @@ fun MapVerifyScreen(
 
     // P-02：左下角提示 chip 复用为最近一条地图事件（保留 M0 点击冲突回归观测点）
     var lastEvent by remember { mutableStateOf<String?>(null) }
-    var mapType by remember { mutableStateOf(AMap.MAP_TYPE_NORMAL) } // P-02 图层：普通/卫星/夜间/导航
+    // PRD 6.7「地图类型」：此前只是本地 remember（退出即丢、设置页改了也不生效）。
+    // 现在初值取 MapDisplayProvider（由 settings 同步），选普通/卫星时回写设置；
+    // 夜间/导航是本次查看的临时视图，不落库（设置枚举只有 normal/satellite）。
+    var mapType by remember { mutableStateOf(amapTypeOf(MapDisplayProvider.current.mapType)) } // P-02 图层：普通/卫星/夜间/导航
     var showLayerMenu by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     // 需求 1：启动即定位——蓝点常显 + 最新位置缓存（开始记录弹窗直接复用，无需等待）
@@ -454,7 +461,7 @@ fun MapVerifyScreen(
                     .weight(1f)
                     .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(GhColors.Surface)
+                    .background(MaterialTheme.colorScheme.surface)
                     .clickable(onClick = onOpenPlan)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -462,13 +469,13 @@ fun MapVerifyScreen(
                 Icon(
                     Icons.Filled.Search,
                     contentDescription = null,
-                    tint = GhColors.TextSecondary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(CoreR.string.home_search_hint),
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     fontSize = 14.sp,
                     maxLines = 1,
                 )
@@ -495,6 +502,7 @@ fun MapVerifyScreen(
                         onClick = {
                             mapType = AMap.MAP_TYPE_NORMAL
                             mapView.map.mapType = AMap.MAP_TYPE_NORMAL
+                            onMapTypeChange(MapStyle.TYPE_NORMAL)
                             showLayerMenu = false
                         },
                     )
@@ -503,6 +511,7 @@ fun MapVerifyScreen(
                         onClick = {
                             mapType = AMap.MAP_TYPE_SATELLITE
                             mapView.map.mapType = AMap.MAP_TYPE_SATELLITE
+                            onMapTypeChange(MapStyle.TYPE_SATELLITE)
                             showLayerMenu = false
                         },
                     )
@@ -576,7 +585,7 @@ fun MapVerifyScreen(
                 Text(
                     text = stringResource(CoreR.string.home_enable_location),
                     fontSize = 12.sp,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
@@ -613,7 +622,7 @@ fun MapVerifyScreen(
             GhPillButton(
                 text = stringResource(CoreR.string.blind_entry),
                 icon = Icons.Filled.Explore,
-                container = GhColors.Primary,
+                container = MaterialTheme.colorScheme.primary,
                 content = Color.White,
                 onClick = {
                     if (locationGranted()) {
@@ -630,7 +639,7 @@ fun MapVerifyScreen(
             GhPillButton(
                 text = stringResource(CoreR.string.home_start_record),
                 icon = Icons.Filled.PlayArrow,
-                container = GhColors.Danger,
+                container = MaterialTheme.colorScheme.error,
                 content = Color.White,
                 onClick = { showStartDialog = true }, // F-REC-02：先弹可选命名，不阻塞
                 modifier = Modifier.weight(1f),
@@ -694,14 +703,14 @@ fun MapVerifyScreen(
                     Text(
                         text = stringResource(CoreR.string.rec_start_pick_plan),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
                     if (savedPlans.isEmpty()) {
                         Text(
                             text = stringResource(CoreR.string.rec_start_plans_empty),
                             fontSize = 12.sp,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
                         if (locatingPlan) {
@@ -711,7 +720,7 @@ fun MapVerifyScreen(
                                 Text(
                                     text = stringResource(CoreR.string.rec_start_locating_plan),
                                     fontSize = 11.sp,
-                                    color = GhColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
@@ -816,3 +825,7 @@ fun MapVerifyScreen(
         )
     }
 }
+
+/** 设置值（normal/satellite）→ 高德 mapType；未知值按普通地图（绝不因脏数据白屏） */
+private fun amapTypeOf(name: String): Int =
+    if (name == MapStyle.TYPE_SATELLITE) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL

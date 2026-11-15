@@ -643,4 +643,14 @@
     <string name="blind_remaining_label">剩余</string>
     <string name="blind_straight_label">直线距离</string>
     <string name="blind_off_route_action">返回路线</string>
+    <!-- 记录页：无气压计说明 / 计步估算提示 / 手动海拔校准 / 计划进度（v0.7.1） -->
+    <string name="rec_barometer_hint_title">本机无气压计</string>
+    <string name="rec_barometer_hint_msg">本机无气压计，海拔为 GPS 估算，精度较低。建议将海拔提醒阈值设为 30 米以上。</string>
+    <string name="rec_step_estimate_hint">步数为算法估算，耗电增加</string>
+    <string name="rec_altitude_calibrate">海拔校准</string>
+    <string name="rec_altitude_calibrate_hint">输入当前已知海拔（山顶标高牌、地图标注等）</string>
+    <string name="rec_altitude_calibrate_invalid">请输入有效海拔（-500 ~ 9000 米）</string>
+    <string name="rec_plan_remaining">沿计划剩余 %1$s</string>
+    <string name="common_action_ok">知道了</string>
+    <string name="rec_status_auto_paused">已自动暂停 · 走动即恢复</string>
 </resources>

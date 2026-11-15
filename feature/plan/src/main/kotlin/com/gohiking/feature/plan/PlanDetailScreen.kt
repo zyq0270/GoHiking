@@ -247,7 +247,7 @@ fun PlanDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
         // appbar：返回 + 计划名
@@ -267,7 +267,7 @@ fun PlanDetailScreen(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(CoreR.string.common_action_back),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -276,7 +276,7 @@ fun PlanDetailScreen(
                 text = state.routeName,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
@@ -353,7 +353,7 @@ fun PlanDetailScreen(
         // 底部控制卡
         Surface(
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -364,7 +364,7 @@ fun PlanDetailScreen(
                             Formatters.distanceText(state.outboundDistM) + " · " +
                             Formatters.durationText(state.outboundDurS),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                     )
@@ -377,7 +377,7 @@ fun PlanDetailScreen(
                                 stringResource(CoreR.string.common_stat_unknown)
                             }),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
@@ -403,7 +403,7 @@ fun PlanDetailScreen(
                     Text(
                         text = stringResource(CoreR.string.plan_no_elevation),
                         fontSize = 11.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 // F-PLAN-47：按此计划去走（底部主行动作，直达记录）
@@ -414,7 +414,7 @@ fun PlanDetailScreen(
                     Text(stringResource(CoreR.string.plan_action_start))
                 }
                 Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                 Spacer(Modifier.height(8.dp))
 
                 // 规划操作（需求③）
@@ -443,7 +443,7 @@ fun PlanDetailScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                 Spacer(Modifier.height(8.dp))
 
                 // 途经点（需求③：手动加中间点）
@@ -456,7 +456,7 @@ fun PlanDetailScreen(
                     Text(
                         text = stringResource(CoreR.string.plan_waypoint_count, state.waypoints.size),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                     Switch(checked = waypointMode, onCheckedChange = { waypointMode = it })
@@ -510,8 +510,8 @@ private fun DetailSummaryRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 12.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 12.sp, color = GhColors.TextPrimary, maxLines = 1)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }
 

@@ -78,6 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.MapsInitializer
@@ -87,6 +88,10 @@ import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.Polyline
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
+import com.gohiking.core.common.map.MapDisplayProvider
+import com.gohiking.core.common.map.MapStyle
+import com.gohiking.core.location.geo.RouteFollower
+import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.map.overlay.PolylineArrowTexture
@@ -115,6 +120,8 @@ private const val STOP_HOLD_MS = 1500L
 private val TRACK_RED = 0xFFE24B4A.toInt() // PRD F-REC-03 权威色值
 private val PLANNED_BLUE = 0xFF2F80ED.toInt() // F-PLAN-44 计划线路蓝（同 PlanScreen 选中色）
 private const val BATTERY_PREFS = "gh_rec_prefs"
+/** F-PLAN-45：偏离计划阈值（PRD 6.2.6 原文 200 m，超出即高亮） */
+private const val PLAN_OFF_ROUTE_M = 200.0
 private const val KEY_BATTERY_PROMPT_DONE = "battery_prompt_done"
 
 @Composable
@@ -141,6 +148,14 @@ fun RecordingScreen(
     var markerNote by remember { mutableStateOf("") }
     var holdingStop by remember { mutableStateOf(false) }
     var showPlanPicker by remember { mutableStateOf(false) }
+    // F-REC-62 无气压计说明 / F-REC-64 海拔校准 / F-PLAN-45 计划进度 / F-REC-71 计步估算提示
+    var showBarometerHint by rememberSaveable { mutableStateOf(false) }
+    var showAltitudeCalibrate by remember { mutableStateOf(false) }
+    var altitudeInput by remember { mutableStateOf("") }
+    var altitudeInputError by remember { mutableStateOf(false) }
+    var planRemainingM by remember { mutableStateOf<Double?>(null) }
+    var planOffRouteM by remember { mutableStateOf(0.0) }
+    var stepWarnDismissed by remember { mutableStateOf(session.stepWarnAcceptedOnce()) }
     val savedPlans by plannedRouteDao.observeAllWithLegs().collectAsStateWithLifecycle(initialValue = emptyList())
     val ttsSpeaker = remember { TtsSpeaker(context) }
 
@@ -229,7 +244,9 @@ fun RecordingScreen(
     }
 
     // F-REC-03 地图：隐私红线同 M0——updatePrivacy 必须先于 MapView 创建（DEV §1.5）
-    val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() }
+    // PRD 6.7「轨迹线宽」：thin/medium/thick → 6/8/10 dp（默认 medium = 8 dp，与 F-REC-03 一致）
+    val mapStyle by MapDisplayProvider.style.collectAsStateWithLifecycle()
+    val trackWidthPx = with(LocalDensity.current) { mapStyle.trackWidthDp.dp.toPx() }
     val mapView = remember {
         MapsInitializer.updatePrivacyShow(context, true, true)
         MapsInitializer.updatePrivacyAgree(context, true)
@@ -237,6 +254,12 @@ fun RecordingScreen(
             onCreate(null)
             map.uiSettings.isZoomControlsEnabled = false
         }
+    }
+    // PRD 6.7「地图类型」：设置项此前只写 DataStore、无人读取（拨了不起作用）。
+    // 卫星/标准由接线层同步进 MapDisplayProvider，这里订阅后即时生效。
+    LaunchedEffect(mapStyle.mapType) {
+        mapView.map.mapType =
+            if (mapStyle.mapType == MapStyle.TYPE_SATELLITE) AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -316,6 +339,36 @@ fun RecordingScreen(
         }
     }
 
+    // F-PLAN-45 / F-PLAN-48：关联计划后的「沿计划剩余 + 横向偏离」。
+    // 复用盲步的 RouteFollower（纯几何、不依赖 SDK）；偏离阈值取 PRD 6.2.6 的 200 m。
+    // 与盲步一致只吃 quality==0 的点，避免异常点把剩余距离拽得乱跳。
+    LaunchedEffect(active?.plannedRouteId) {
+        planRemainingM = null
+        planOffRouteM = 0.0
+        val routeId = active?.plannedRouteId ?: return@LaunchedEffect
+        val withLegs = plannedRouteDao.withLegs(routeId) ?: return@LaunchedEffect
+        val path = withLegs.legs.flatMap { leg ->
+            PolylineJson.decode(leg.polylineJson).map { LatLngValue(it.latitude, it.longitude) }
+        }
+        if (path.size < 2) return@LaunchedEffect
+        val follower = RouteFollower(path, offRouteThresholdM = PLAN_OFF_ROUTE_M)
+        session.samples.collect { s ->
+            if (s.quality == 0) {
+                follower.update(LatLngValue(s.lat, s.lng))?.let { r ->
+                    planRemainingM = r.remainingM
+                    planOffRouteM = r.lateralOffsetM
+                }
+            }
+        }
+    }
+
+    // F-REC-62：无气压计设备**首次开始记录**时弹一次说明（持久位落 DataStore，只弹一次）
+    LaunchedEffect(active?.tripId) {
+        if (active != null && !session.hasBarometerSensor() && !session.barometerHintShownOnce()) {
+            showBarometerHint = true
+        }
+    }
+
     // F-REC-76 标记真的上图（F-REC-42）：
     // 登顶红旗 / 用户标记橙水滴 / 提醒绿上箭头·橙下箭头 / 其余蓝点。
     // 切 tripId 或 markers 变化时先 remove 旧 marker 再 add，绝不用 aMap.clear()（会清掉蓝线/红线）。
@@ -337,7 +390,7 @@ fun RecordingScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(GhColors.Bg)) {
+    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -361,7 +414,7 @@ fun RecordingScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = GhColors.Surface,
+                        color = MaterialTheme.colorScheme.surface,
                         shadowElevation = 2.dp,
                         modifier = Modifier.weight(1f, fill = false),
                     ) {
@@ -391,7 +444,7 @@ fun RecordingScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active.alertsEnabled) GhColors.TagBlueBg else GhColors.Surface2,
+                            color = if (active.alertsEnabled) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = alertsModifier,
                         ) {
                             Text(
@@ -400,7 +453,7 @@ fun RecordingScreen(
                                         if (active.alertsEnabled) CoreR.string.rec_alert_on else CoreR.string.rec_alert_off,
                                     ),
                                 fontSize = 12.sp,
-                                color = if (active.alertsEnabled) GhColors.TagBlueFg else GhColors.TextSecondary,
+                                color = if (active.alertsEnabled) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
@@ -419,7 +472,11 @@ fun RecordingScreen(
                         modifier = Modifier.padding(top = 6.dp),
                     ) {
                         Text(
-                            text = stringResource(CoreR.string.rec_status_paused),
+                            // F-REC-10：自动暂停要说清「为什么停了、怎么恢复」，否则用户会以为是自己误触
+                            text = stringResource(
+                                if (active.autoPaused) CoreR.string.rec_status_auto_paused
+                                else CoreR.string.rec_status_paused,
+                            ),
                             color = Color.White,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -433,7 +490,7 @@ fun RecordingScreen(
             // ---- P-08 recstats：F-REC-76 补成 PRD 6.3.3 的 8 项（主区 2 + 次区 6 宫格）----
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = GhColors.Surface,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp),
@@ -463,7 +520,7 @@ fun RecordingScreen(
                             Modifier
                                 .width(1.dp)
                                 .height(40.dp)
-                                .background(GhColors.Line2),
+                                .background(MaterialTheme.colorScheme.outlineVariant),
                         )
                         BigStat(
                             label = stringResource(metricLabelRes(metricsLayout.companion)),
@@ -476,11 +533,11 @@ fun RecordingScreen(
                         Text(
                             text = stringResource(CoreR.string.rec_swap_hint),
                             fontSize = 10.sp,
-                            color = GhColors.TextTertiary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    HorizontalDivider(color = GhColors.Line2, thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
                     // 次指标：两行三列 6 宫格（可换行，不挤爆）。
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         metricsLayout.secondary.chunked(3).forEach { rowItems ->
@@ -516,12 +573,76 @@ fun RecordingScreen(
                         fontSize = 12.sp,
                     )
                 }
+                // F-REC-64：手动海拔校准入口（输入已知海拔，校正后续读数）
+                TextButton(
+                    onClick = {
+                        altitudeInput = active.currentAltitudeM?.toInt()?.toString() ?: ""
+                        altitudeInputError = false
+                        showAltitudeCalibrate = true
+                    },
+                ) {
+                    Text(stringResource(CoreR.string.rec_altitude_calibrate), fontSize = 12.sp)
+                }
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = stringResource(CoreR.string.rec_stat_points) + " " + active.pointCount,
                     fontSize = 10.sp,
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
+            }
+
+            // F-PLAN-45：沿计划剩余距离（关联计划时）；横向偏离超 200 m 用警示色高亮
+            if (active.plannedRouteId != null && planRemainingM != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            CoreR.string.rec_plan_remaining,
+                            Formatters.distanceText(planRemainingM ?: 0.0),
+                        ),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (planOffRouteM > PLAN_OFF_ROUTE_M) {
+                        Text(
+                            text = stringResource(
+                                CoreR.string.plan_off_route,
+                                Formatters.distanceText(planOffRouteM),
+                            ),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+
+            // F-REC-71：使用加速度计自研算法（③）时提示「步数为估算、耗电增加」，只提示一次
+            if (active.stepWire == "ACCEL_ALGORITHM" && !stepWarnDismissed) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(CoreR.string.rec_step_estimate_hint),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        session.markStepWarnAccepted()
+                        stepWarnDismissed = true
+                    }) {
+                        Text(stringResource(CoreR.string.common_action_ok), fontSize = 12.sp)
+                    }
+                }
             }
 
             // ---- P-08 recctrl：标记 / 暂停·继续 / 登顶 / 停止 ----
@@ -537,9 +658,9 @@ fun RecordingScreen(
                     icon = Icons.Filled.Edit,
                     label = stringResource(CoreR.string.rec_action_marker),
                     enabled = active.isRecording,
-                    container = GhColors.Surface,
-                    content = GhColors.TextPrimary,
-                    border = BorderStroke(1.dp, GhColors.Line),
+                    container = MaterialTheme.colorScheme.surface,
+                    content = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     onClick = { showMarkerDialog = true },
                     modifier = Modifier.weight(1f),
                 )
@@ -549,7 +670,7 @@ fun RecordingScreen(
                         if (active.isRecording) CoreR.string.rec_action_pause else CoreR.string.rec_action_resume,
                     ),
                     enabled = true,
-                    container = GhColors.Primary,
+                    container = MaterialTheme.colorScheme.primary,
                     content = Color.White,
                     onClick = { if (active.isRecording) session.pause() else session.resume() },
                     modifier = Modifier.weight(1.25f),
@@ -558,9 +679,9 @@ fun RecordingScreen(
                     icon = Icons.Filled.Flag,
                     label = stringResource(CoreR.string.rec_action_summit),
                     enabled = active.isRecording,
-                    container = GhColors.Surface,
-                    content = GhColors.TextPrimary,
-                    border = BorderStroke(1.dp, GhColors.Line),
+                    container = MaterialTheme.colorScheme.surface,
+                    content = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     onClick = { session.markSummit(null) },
                     modifier = Modifier.weight(1f),
                 )
@@ -573,7 +694,7 @@ fun RecordingScreen(
                         if (holdingStop) CoreR.string.rec_stop_holding else CoreR.string.rec_stop_hold_short,
                     ),
                     enabled = true,
-                    container = GhColors.Danger,
+                    container = MaterialTheme.colorScheme.error,
                     content = Color.White,
                     onClick = { /* 长按触发；点击不动作（防误触） */ },
                     modifier = Modifier
@@ -756,6 +877,70 @@ fun RecordingScreen(
         )
     }
 
+    // F-REC-62：无气压计说明（只弹一次；确认后落库，不再打扰）
+    if (showBarometerHint) {
+        AlertDialog(
+            onDismissRequest = {
+                showBarometerHint = false
+                session.markBarometerHintShown()
+            },
+            title = { Text(stringResource(CoreR.string.rec_barometer_hint_title)) },
+            text = { Text(stringResource(CoreR.string.rec_barometer_hint_msg)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBarometerHint = false
+                    session.markBarometerHintShown()
+                }) { Text(stringResource(CoreR.string.common_action_ok)) }
+            },
+        )
+    }
+
+    // F-REC-64：手动海拔校准（输入已知海拔 → AltitudeFuser 偏移，作用于后续读数）
+    if (showAltitudeCalibrate) {
+        AlertDialog(
+            onDismissRequest = { showAltitudeCalibrate = false },
+            title = { Text(stringResource(CoreR.string.rec_altitude_calibrate)) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = altitudeInput,
+                        onValueChange = {
+                            altitudeInput = it
+                            altitudeInputError = false
+                        },
+                        isError = altitudeInputError,
+                        placeholder = { Text(stringResource(CoreR.string.rec_altitude_calibrate_hint)) },
+                        singleLine = true,
+                    )
+                    if (altitudeInputError) {
+                        Text(
+                            text = stringResource(CoreR.string.rec_altitude_calibrate_invalid),
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val v = altitudeInput.trim().toDoubleOrNull()
+                    if (v == null || v < -500.0 || v > 9000.0) {
+                        altitudeInputError = true
+                    } else {
+                        session.calibrateAltitude(v)
+                        showAltitudeCalibrate = false
+                    }
+                }) { Text(stringResource(CoreR.string.common_action_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAltitudeCalibrate = false }) {
+                    Text(stringResource(CoreR.string.common_action_cancel))
+                }
+            },
+        )
+    }
+
     // F-REC-40/41：手动打点 + 备注输入（标记以橙色渲染在地图与详情页，F-REC-42）
     if (showMarkerDialog) {
         AlertDialog(
@@ -866,7 +1051,7 @@ private fun StatusBanner(text: String, count: Int) {
                 Modifier
                     .size(8.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(GhColors.Danger),
+                    .background(MaterialTheme.colorScheme.error),
             )
             Spacer(Modifier.width(8.dp))
             Text(
@@ -877,7 +1062,7 @@ private fun StatusBanner(text: String, count: Int) {
                 modifier = Modifier.weight(1f),
             )
             if (count > 1) {
-                Surface(shape = RoundedCornerShape(999.dp), color = GhColors.Danger) {
+                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.error) {
                     Text(
                         text = count.toString(),
                         color = Color.White,
@@ -902,14 +1087,14 @@ private fun BigStat(
             text = value,
             fontSize = if (emphasized) 32.sp else 24.sp,
             fontWeight = if (emphasized) FontWeight.ExtraBold else FontWeight.Bold,
-            color = if (emphasized) GhColors.Primary else GhColors.TextPrimary,
+            color = if (emphasized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
         )
         Text(
             text = label,
             fontSize = 11.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -921,13 +1106,13 @@ private fun SmallStat(label: String, value: String, modifier: Modifier = Modifie
             text = value,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
-            color = GhColors.TextPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
         Text(
             text = label,
             fontSize = 10.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

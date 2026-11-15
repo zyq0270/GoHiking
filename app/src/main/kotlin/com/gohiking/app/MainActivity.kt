@@ -22,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -35,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -42,6 +46,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.amap.api.maps.model.LatLng
 import com.gohiking.core.common.format.DisplayUnitProvider
 import com.gohiking.core.common.format.DisplayUnits
+import com.gohiking.core.common.map.MapDisplayProvider
+import com.gohiking.core.common.map.MapStyle
 import com.gohiking.core.common.result.GhResult
 import com.gohiking.core.data.io.GeneratorInfo
 import com.gohiking.core.data.io.IoRepository
@@ -217,12 +223,41 @@ private fun Root(
         if (agreed == true) com.gohiking.core.location.PrivacyConsent.markAgreed()
     }
     // H-02：单位/配速显示设置同步给 core:common 展示层单例
+    // v0.7.1：同一条流顺带同步地图显示设置（类型 / 轨迹线宽 / 照片聚合），
+    // 此前这三项只写 DataStore、没有任何业务读者 —— 用户改了地图毫无反应。
     LaunchedEffect(Unit) {
         settingsRepository.settings.collect { s ->
             DisplayUnitProvider.update(
                 DisplayUnits.fromStrings(s.unitDistance, s.unitAltitude, s.unitPaceDisplay),
             )
+            MapDisplayProvider.update(
+                MapStyle(
+                    mapType = s.mapType,
+                    trackWidthDp = MapStyle.trackWidthDpOf(s.mapTrackWidth),
+                    showMediaCluster = s.mapShowMediaCluster,
+                ),
+            )
         }
+    }
+
+    // PRD 6.7「后台记录」开关：此前只写 DataStore、无人读取（拨了不起作用）。
+    // 语义明确为「允许退到后台继续记录」——关掉时退到后台即暂停采集，
+    // 回前台由用户自己点「继续」，绝不静默恢复（否则等于没关）。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val active = session.state.value as? SessionState.Active
+                if (active?.isRecording == true) {
+                    scope.launch {
+                        val allowBackground = settingsRepository.settings.first().recordBackgroundEnabled
+                        if (!allowBackground) session.pause()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // ---- 记录服务启动（H-05：延后到 ON_RESUME 之后）----
@@ -649,6 +684,7 @@ private fun Root(
                         onOpenPhotoMap = { nav.push(AppPage.PhotoMap) },
                         onRequestServiceStart = { pendingServiceStart = true },
                         onOpenBlindWalk = { showBlindDialog = true },
+                        onMapTypeChange = { type -> scope.launch { settingsRepository.setMapType(type) } },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

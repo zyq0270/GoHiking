@@ -90,6 +90,7 @@ import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.MarkerOptions
 import com.gohiking.core.data.media.MediaClusterer
+import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.map.search.AmapSearchClient
@@ -232,7 +233,17 @@ fun PhotoMapScreen(
         // ⚠ **聚类带上限**（2026-11-10 真机崩溃修复）：固定 60dp 网格在照片多的时候会散成
         // 几千个单点簇 → 几千个 Marker + 几千张位图 → OOM。这里让聚类器在簇数超上限时
         // **自动放大聚合粒度**重算，照片一张不丢，只是邻近的合并成一个气泡。
-        clusters = MediaClusterer.clusterCapped(photos, zoom, cellPx, MAX_MARKERS)
+        // PRD 6.7「显示照片聚合」：此前该开关只写 DataStore、无人读取（关了照样聚合）。
+        // 关闭时每张照片各占一个气泡（仍受 MAX_MARKERS 上限保护，只截断显示、不丢数据）。
+        clusters = if (MapDisplayProvider.current.showMediaCluster) {
+            MediaClusterer.clusterCapped(photos, zoom, cellPx, MAX_MARKERS)
+        } else {
+            photos.mapNotNull { m ->
+                val lat = m.latGcj02 ?: return@mapNotNull null
+                val lng = m.lngGcj02 ?: return@mapNotNull null
+                MediaClusterer.Cluster(lat, lng, listOf(m))
+            }.take(MAX_MARKERS)
+        }
         // ⚠ **重建后仍然保持选中**（2026-11-11 真机反馈）：此前这里写的是 `selected = null`，
         // 而「点缩略图」会先调 `onLocate` 把地图移到那张照片 → 触发相机变化 → 150ms 防抖后
         // 重建聚类 → `selected` 被清空 → **底部缩略图条在大图关闭后就没了**，用户没法继续看别的图。

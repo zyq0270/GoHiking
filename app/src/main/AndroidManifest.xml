@@ -33,10 +33,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 打点震动（F-REC-35，v0.7.1 补齐）：登顶两下 / 手动标记与提醒打点各一下。
+         普通权限，安装即授予，无运行时弹窗；受设置项 alert_vibrate 控制。 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!--
-         ⚠ 已移除：WAKE_LOCK、VIBRATE（PRD v1.19 §10 权限清单「已从清单移除」）
-         - WAKE_LOCK：屏幕常亮走的是 FLAG_KEEP_SCREEN_ON，本来就不需要权限；
-         - VIBRATE：全仓无 Vibrator / HapticFeedback 调用，声明了也没有对应实现。
+         ⚠ 已移除：WAKE_LOCK（PRD v1.19 §10）—— 屏幕常亮走 FLAG_KEEP_SCREEN_ON，不需要权限。
+         VIBRATE 此前一并移除（当时全仓无震动实现），v0.7.1 随 F-REC-35 落地重新加回。
     -->
 
     <!-- 计步（可选）：系统计步传感器；未授权时降级为加速度计自研算法（PRD §4.5.3） -->

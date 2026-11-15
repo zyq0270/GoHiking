@@ -52,7 +52,7 @@ import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.entity.PlannedLegEntity
 import com.gohiking.core.database.entity.PlannedRouteEntity
-import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.location.geo.GeoMath
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.resources.R as CoreR
@@ -100,7 +100,7 @@ fun BlindRevealSheet(
     ModalBottomSheet(
         onDismissRequest = { /* 到达后必须做出选择，不允许随手划掉 */ },
         sheetState = sheetState,
-        containerColor = GhColors.Surface,
+        containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
             modifier = Modifier
@@ -114,7 +114,7 @@ fun BlindRevealSheet(
                 text = stringResource(CoreR.string.blind_reveal_title),
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(10.dp))
 
@@ -124,7 +124,7 @@ fun BlindRevealSheet(
                     ?: stringResource(CoreR.string.blind_reveal_unknown_place),
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
             )
@@ -137,7 +137,7 @@ fun BlindRevealSheet(
                         String.format(Locale.getDefault(), "%.5f", targetLng),
                     ),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -155,7 +155,7 @@ fun BlindRevealSheet(
             }
 
             // 本次统计（2×2：距离 / 运动时长 / 爬升 / 均配速 —— F-BLIND-11）
-            Surface(shape = RoundedCornerShape(12.dp), color = GhColors.Surface2, modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)) {
                     Row {
                         RevealStat(
@@ -232,7 +232,7 @@ fun BlindRevealSheet(
             if (planSaved) {
                 Text(
                     text = stringResource(CoreR.string.blind_route_saved),
-                    color = GhColors.Primary,
+                    color = MaterialTheme.colorScheme.primary,
                     fontSize = 12.sp,
                 )
             } else if (planFailed) {
@@ -249,8 +249,8 @@ fun BlindRevealSheet(
 @Composable
 private fun RevealStat(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = GhColors.TextPrimary, maxLines = 1)
-        Text(label, fontSize = 10.sp, color = GhColors.TextSecondary)
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -265,7 +265,8 @@ private fun RevealMiniMap(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val target = LatLng(targetLat, targetLng)
-    val trackWidthPx = with(LocalDensity.current) { 6.dp.toPx() }
+    // PRD 6.7「轨迹线宽」：与行走页/详情页同源
+    val trackWidthPx = with(LocalDensity.current) { MapDisplayProvider.current.trackWidthDp.dp.toPx() }
 
     val mapView = remember {
         MapsInitializer.updatePrivacyShow(context, true, true)

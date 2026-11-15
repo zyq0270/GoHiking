@@ -349,7 +349,7 @@ fun PlanWizardScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
         Row(
@@ -368,7 +368,7 @@ fun PlanWizardScreen(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(CoreR.string.common_action_back),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -377,7 +377,7 @@ fun PlanWizardScreen(
                 text = stringResource(CoreR.string.wizard_title),
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (state.savedRouteId == null) {
@@ -404,9 +404,9 @@ fun PlanWizardScreen(
                         .clip(CircleShape)
                         .background(
                             when {
-                                current -> GhColors.Primary
+                                current -> MaterialTheme.colorScheme.primary
                                 done -> GhColors.TagBlueBg
-                                else -> GhColors.Surface2
+                                else -> MaterialTheme.colorScheme.surfaceVariant
                             },
                         )
                         .clickable { viewModel.setStep(step) },
@@ -419,7 +419,7 @@ fun PlanWizardScreen(
                         color = when {
                             current -> Color.White
                             done -> GhColors.TagBlueFg
-                            else -> GhColors.TextTertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         },
                     )
                 }
@@ -428,7 +428,7 @@ fun PlanWizardScreen(
                         Modifier
                             .weight(1f)
                             .height(2.dp)
-                            .background(GhColors.Line),
+                            .background(MaterialTheme.colorScheme.outline),
                     )
                 }
             }
@@ -469,7 +469,7 @@ fun PlanWizardScreen(
             }
         }
 
-        Surface(color = GhColors.Surface, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -584,7 +584,7 @@ private fun PointPickPanel(
                 ),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            color = GhColors.TextPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
         )
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
@@ -602,7 +602,7 @@ private fun PointPickPanel(
             Text(
                 text = searchHint,
                 fontSize = 12.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -613,7 +613,7 @@ private fun PointPickPanel(
                     .padding(top = 6.dp)
                     .heightIn(max = 180.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(GhColors.Surface2),
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 suggestions.forEachIndexed { i, s ->
                     Row(
@@ -626,7 +626,7 @@ private fun PointPickPanel(
                         Column(Modifier.weight(1f)) {
                             Text(s.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                             if (s.district.isNotBlank()) {
-                                Text(s.district, fontSize = 11.sp, color = GhColors.TextSecondary, maxLines = 1)
+                                Text(s.district, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
                         }
                     }
@@ -695,13 +695,13 @@ private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) 
                 Text(
                     text = stringResource(CoreR.string.wizard_candidates),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (state.candidates.size < 3) {
                     Text(
                         text = stringResource(CoreR.string.plan_candidate_count, state.candidates.size),
                         fontSize = 11.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
@@ -746,13 +746,13 @@ private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) 
                 Text(
                     text = stringResource(CoreR.string.plan_waypoint_count, state.manualWaypoints.size),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
                 text = stringResource(CoreR.string.plan_manual_hint),
                 fontSize = 12.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
             Row(
@@ -824,12 +824,12 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                 text = stringResource(CoreR.string.wizard_return_ready) + " · " +
                     Formatters.distanceText(state.returnDistM) + " · " + Formatters.durationText(state.returnDurS),
                 fontSize = 12.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             WizardReturnMode.SKIPPED -> Text(
                 text = stringResource(CoreR.string.wizard_return_skipped),
                 fontSize = 12.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             WizardReturnMode.SMART -> {
                 Button(
@@ -848,7 +848,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                     Text(
                         text = stringResource(CoreR.string.wizard_candidates),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -859,7 +859,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (chosen) GhColors.TagBlueBg else GhColors.Surface2)
+                                    .background(if (chosen) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { viewModel.chooseReturnCandidate(i) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -867,12 +867,12 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                                     text = candidateLabelOf(i),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (chosen) GhColors.TagBlueFg else GhColors.TextPrimary,
+                                    color = if (chosen) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     text = Formatters.distanceText(state.returnCandidates[i].path.distanceM.toDouble()),
                                     fontSize = 10.sp,
-                                    color = GhColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -884,7 +884,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                     text = stringResource(CoreR.string.plan_manual_hint) + " · " +
                         stringResource(CoreR.string.plan_waypoint_count, state.returnWaypoints.size),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -907,7 +907,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
             null -> Text(
                 text = stringResource(CoreR.string.wizard_return_pick),
                 fontSize = 12.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (state.returnMode == WizardReturnMode.SMART || state.returnMode == WizardReturnMode.MANUAL) {
@@ -934,7 +934,7 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
                 text = stringResource(CoreR.string.wizard_saved),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = GhColors.Ok,
+                color = MaterialTheme.colorScheme.tertiary,
             )
             Spacer(Modifier.height(8.dp))
             Button(onClick = onSaved, modifier = Modifier.fillMaxWidth()) {
@@ -947,7 +947,7 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
         Text(
             text = stringResource(CoreR.string.wizard_summary),
             fontSize = 12.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             text = stringResource(CoreR.string.plan_leg_out) + " " +
@@ -985,7 +985,7 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
             Text(
                 text = stringResource(CoreR.string.plan_no_elevation),
                 fontSize = 11.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -1055,8 +1055,8 @@ private fun CandidateCompareCard(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (highlighted) GhColors.TagBlueBg else GhColors.Surface2,
-        border = if (highlighted) BorderStroke(2.dp, GhColors.Primary) else null,
+        color = if (highlighted) GhColors.TagBlueBg else MaterialTheme.colorScheme.surfaceVariant,
+        border = if (highlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .width(168.dp)
             .alpha(if (dimmed) 0.45f else 1f) // 点击高亮、其余淡出
@@ -1068,14 +1068,14 @@ private fun CandidateCompareCard(
                     text = label,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (highlighted) GhColors.TagBlueFg else GhColors.TextPrimary,
+                    color = if (highlighted) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                 )
                 Text(
                     text = Formatters.distanceText(candidate.path.distanceM.toDouble()),
                     fontSize = 11.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -1102,8 +1102,8 @@ private fun CandidateStatRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 10.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 10.sp, color = GhColors.TextPrimary, maxLines = 1)
+        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }
 
@@ -1123,8 +1123,8 @@ private fun SummaryRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 12.sp, color = GhColors.TextSecondary, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 12.sp, color = GhColors.TextPrimary, maxLines = 1)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }
 

@@ -43,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,6 +94,7 @@ import com.gohiking.core.data.recording.RecordingSession
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.designsystem.theme.GhColors
+import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.location.LocationFix
 import com.gohiking.core.location.compass.CompassAvailability
 import com.gohiking.core.location.compass.CompassCardinal
@@ -350,7 +352,9 @@ fun BlindWalkScreen(
     // 数据源是 viewModel.walkedPathSegments —— 页面一进来就在累积，
     // 因此**包含开底图之前走过的路**（此前用 session.samples 现画，开图那一刻只有一个点）。
     // 分段画：一段一条 Polyline，暂停/继续之间不连线（与 RecordingScreen 同款分段规则）。
-    val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() }
+    // PRD 6.7「轨迹线宽」：与记录页/详情页同源，避免同一条轨迹三种粗细
+    val mapStyle by MapDisplayProvider.style.collectAsStateWithLifecycle()
+    val trackWidthPx = with(LocalDensity.current) { mapStyle.trackWidthDp.dp.toPx() }
     // 折线引用按 mapView 分代：底图重建（上/下底图）时旧 Polyline 随旧地图一起销毁
     val trackRefs = remember(mapView) { mutableListOf<Polyline>() }
     LaunchedEffect(mapView, walkedPathSegments) {
@@ -420,7 +424,7 @@ fun BlindWalkScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(GhColors.Bg)) {
+    Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (mapView != null) {
             AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
         }
@@ -438,7 +442,7 @@ fun BlindWalkScreen(
                 Icon(
                     Icons.Filled.ArrowBack,
                     contentDescription = stringResource(CoreR.string.common_action_back),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -448,7 +452,7 @@ fun BlindWalkScreen(
                     contentDescription = stringResource(
                         if (state.voiceEnabled) CoreR.string.blind_voice_on else CoreR.string.blind_voice_off,
                     ),
-                    tint = if (state.voiceEnabled) GhColors.Primary else GhColors.TextTertiary,
+                    tint = if (state.voiceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
             }
             IconButton(onClick = { viewModel.onTogglePause() }, enabled = state.active) {
@@ -457,7 +461,7 @@ fun BlindWalkScreen(
                     contentDescription = stringResource(
                         if (state.paused) CoreR.string.rec_action_resume else CoreR.string.rec_action_pause,
                     ),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
@@ -477,7 +481,7 @@ fun BlindWalkScreen(
                     Icon(
                         Icons.Filled.Navigation,
                         contentDescription = null,
-                        tint = GhColors.Primary,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .size(96.dp)
                             .rotate(requireNotNull(state.relativeBearingDeg).toFloat()),
@@ -490,7 +494,7 @@ fun BlindWalkScreen(
                         text = absoluteBearingText(state.absoluteBearingDeg),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = GhColors.TextPrimary,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(Modifier.height(16.dp))
                 }
@@ -500,7 +504,7 @@ fun BlindWalkScreen(
                         Text(
                             text = stringResource(CoreR.string.blind_compass_none),
                             fontSize = 11.sp,
-                            color = GhColors.TextTertiary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(16.dp))
@@ -524,21 +528,21 @@ fun BlindWalkScreen(
                 },
                 fontSize = 48.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
             )
             Text(
                 text = stringResource(CoreR.string.blind_remaining),
                 fontSize = 13.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             // 副行：直线剩余距离（PRD v1.28 F-BLIND-05 新增副指标；null → 「—」，单位跟随设置）
             Text(
                 text = stringResource(CoreR.string.blind_straight_label) + " " +
                     state.straightRemainingDistanceText,
                 fontSize = 12.sp,
-                color = GhColors.TextTertiary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(12.dp))
@@ -547,7 +551,7 @@ fun BlindWalkScreen(
                     state.walkedDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) } +
                     " · " + state.elapsedText,
                 fontSize = 13.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             // 偏离提示：贴在已走/时长下方，既不会被箭头挡住也不压到底部按钮；
@@ -563,7 +567,7 @@ fun BlindWalkScreen(
                 Text(
                     text = stringResource(CoreR.string.blind_map_hidden_note),
                     fontSize = 11.sp,
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -574,7 +578,7 @@ fun BlindWalkScreen(
                 Text(
                     text = stringResource(CoreR.string.blind_gps_searching),
                     fontSize = 11.sp,
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -585,7 +589,7 @@ fun BlindWalkScreen(
                 Text(
                     text = stringResource(CoreR.string.blind_night_hint),
                     fontSize = 11.sp,
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -596,7 +600,7 @@ fun BlindWalkScreen(
                 Text(
                     text = stringResource(CoreR.string.blind_bike_hint),
                     fontSize = 11.sp,
-                    color = GhColors.TextTertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -615,7 +619,7 @@ fun BlindWalkScreen(
                 label = stringResource(
                     if (holdingStop) CoreR.string.rec_stop_holding else CoreR.string.blind_action_end,
                 ),
-                container = GhColors.Danger,
+                container = MaterialTheme.colorScheme.error,
                 content = Color.White,
                 enabled = state.active && !busy,
                 modifier = Modifier.weight(1f),
@@ -640,11 +644,11 @@ fun BlindWalkScreen(
             )
             BlindCtrlButton(
                 label = stringResource(CoreR.string.blind_reveal_again),
-                container = GhColors.Surface,
-                content = GhColors.TextPrimary,
+                container = MaterialTheme.colorScheme.surface,
+                content = MaterialTheme.colorScheme.onSurface,
                 enabled = state.active && !busy,
                 modifier = Modifier.weight(1f),
-                border = BorderStroke(1.dp, GhColors.Line),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 onClick = {
                     scope.launch {
                         busy = true
@@ -869,7 +873,7 @@ private fun BlindLocateButton(following: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (following) GhColors.Surface else GhColors.Primary,
+        color = if (following) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primary,
         shadowElevation = 6.dp,
         modifier = Modifier.size(48.dp),
     ) {
@@ -877,7 +881,7 @@ private fun BlindLocateButton(following: Boolean, onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Filled.MyLocation,
                 contentDescription = stringResource(CoreR.string.common_locate),
-                tint = if (following) GhColors.Primary else Color.White,
+                tint = if (following) MaterialTheme.colorScheme.primary else Color.White,
                 modifier = Modifier.size(24.dp),
             )
         }
@@ -918,7 +922,7 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = GhColors.Surface,
+        color = MaterialTheme.colorScheme.surface,
         shadowElevation = 1.dp,
     ) {
         Box(
@@ -929,14 +933,14 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
                 text = buildAnnotatedString {
                     withStyle(
                         SpanStyle(
-                            color = GhColors.TextPrimary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp,
                         ),
                     ) { append(label) }
                     if (ahead != null) {
-                        withStyle(SpanStyle(color = GhColors.TextTertiary, fontSize = 15.sp)) { append("  ·  ") }
-                        withStyle(SpanStyle(color = GhColors.TextSecondary, fontSize = 13.sp)) { append(ahead) }
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f), fontSize = 15.sp)) { append("  ·  ") }
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)) { append(ahead) }
                     }
                 },
                 maxLines = 1,
@@ -948,7 +952,7 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
 /**
  * 偏离路线警示行：「已偏离路线 60 米」。
  *
- * 用标签色系的红底红字，而不是整块 [GhColors.Danger] 实心：偏离可能持续几十秒，
+ * 用标签色系的红底红字，而不是整块 [MaterialTheme.colorScheme.error] 实心：偏离可能持续几十秒，
  * 实心大红块会长期压过剩余距离；这里要「一眼看到」，但不必一直喊。
  * 前面的小圆点给低视力用户一个颜色之外的位置锚点。
  */
@@ -959,7 +963,7 @@ private fun BlindOffRouteHint(offRouteM: Double) {
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(6.dp).background(GhColors.Danger, CircleShape))
+            Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.error, CircleShape))
             Spacer(Modifier.width(6.dp))
             Text(
                 text = stringResource(CoreR.string.blind_off_route, Formatters.distanceText(offRouteM)),

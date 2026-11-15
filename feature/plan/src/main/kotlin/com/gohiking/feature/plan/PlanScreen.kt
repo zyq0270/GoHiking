@@ -401,14 +401,14 @@ private fun PlanContent(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(GhColors.Surface)
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(CoreR.string.plan_back),
-                        tint = GhColors.TextPrimary,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -417,21 +417,21 @@ private fun PlanContent(
                     text = stringResource(CoreR.string.plan_select_title),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(GhColors.Surface)
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable(enabled = state.chosenRouteId == null) { viewModel.swapPoints() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.SwapHoriz,
                         contentDescription = stringResource(CoreR.string.plan_swap),
-                        tint = GhColors.TextPrimary,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -440,7 +440,7 @@ private fun PlanContent(
             Surface(
                 shadowElevation = 2.dp,
                 shape = RoundedCornerShape(12.dp),
-                color = GhColors.Surface,
+                color = MaterialTheme.colorScheme.surface,
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     // 起点终点 seg（原型 pickbar 的 seg 控件）
@@ -448,7 +448,7 @@ private fun PlanContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(GhColors.Surface2)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(3.dp),
                     ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
@@ -474,7 +474,7 @@ private fun PlanContent(
                                     ?: stringResource(CoreR.string.plan_pick_hint)
                                 ),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                     OutlinedTextField(
@@ -629,13 +629,13 @@ private fun PlanContent(
                 Surface(
                     shadowElevation = 2.dp,
                     shape = RoundedCornerShape(12.dp),
-                    color = GhColors.Surface,
+                    color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             stringResource(CoreR.string.plan_manual_hint),
                             fontSize = 12.sp,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -648,7 +648,7 @@ private fun PlanContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(GhColors.Surface2)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(3.dp),
                         ) {
                             Row(modifier = Modifier.fillMaxWidth()) {
@@ -673,7 +673,7 @@ private fun PlanContent(
                                 Text(
                                     stringResource(CoreR.string.plan_manual_connect_snap),
                                     fontSize = 12.sp,
-                                    color = GhColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -700,7 +700,7 @@ private fun PlanContent(
                         if (state.manualLimitHit) {
                             Text(
                                 stringResource(CoreR.string.plan_manual_waypoint_limit),
-                                color = GhColors.Danger,
+                                color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -783,7 +783,7 @@ private fun PlanContent(
                     Surface(
                         shadowElevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -840,7 +840,7 @@ private fun PlanContent(
                     Surface(
                         shadowElevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
@@ -852,7 +852,7 @@ private fun PlanContent(
                     Surface(
                         shadowElevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -871,7 +871,7 @@ private fun PlanContent(
                     Surface(
                         shadowElevation = 2.dp,
                         shape = RoundedCornerShape(12.dp),
-                        color = GhColors.Surface,
+                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(CoreR.string.plan_both_set), modifier = Modifier.padding(12.dp))
@@ -881,7 +881,7 @@ private fun PlanContent(
                 Surface(
                     shadowElevation = 2.dp,
                     shape = RoundedCornerShape(12.dp),
-                    color = GhColors.Surface,
+                    color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         OutlinedButton(
@@ -990,7 +990,7 @@ private fun PlanContent(
                                 Formatters.distanceText(outbound.path.distanceM.toDouble()) + " · " +
                                 Formatters.durationText(outbound.path.durationS),
                             fontSize = 12.sp,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (state.returnEnabled && rp != null) {
                             Text(
@@ -998,7 +998,7 @@ private fun PlanContent(
                                     Formatters.distanceText(rp.distanceM.toDouble()) + " · " +
                                     Formatters.durationText(rp.durationS),
                                 fontSize = 12.sp,
-                                color = GhColors.TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Text(
@@ -1006,7 +1006,7 @@ private fun PlanContent(
                                 (outbound.difficulty?.let { difficultyLabel(it) }
                                     ?: stringResource(CoreR.string.common_stat_unknown)),
                             fontSize = 12.sp,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else if (mm != null) {
                         Spacer(Modifier.height(8.dp))
@@ -1014,7 +1014,7 @@ private fun PlanContent(
                             text = Formatters.distanceText(mm.distanceM) +
                                 " · " + Formatters.durationText(mm.estimatedDurationSec),
                             fontSize = 12.sp,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -1078,8 +1078,8 @@ private fun CandidateCard(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = GhColors.Surface,
-        border = BorderStroke(2.dp, if (chosen) GhColors.Primary else Color.Transparent),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(2.dp, if (chosen) MaterialTheme.colorScheme.primary else Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
@@ -1090,7 +1090,7 @@ private fun CandidateCard(
                     text = label,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 candidate.difficulty?.let { d ->
@@ -1110,7 +1110,7 @@ private fun CandidateCard(
                     Icon(
                         Icons.Filled.Check,
                         contentDescription = null,
-                        tint = GhColors.Primary,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1120,13 +1120,13 @@ private fun CandidateCard(
                 Text(
                     text = Formatters.distanceText(candidate.path.distanceM.toDouble()),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = Formatters.durationText(candidate.path.durationS),
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(10.dp))
                 val ascent = candidate.metrics?.ascentM
@@ -1138,14 +1138,14 @@ private fun CandidateCard(
                         stringResource(CoreR.string.common_stat_unknown)
                     },
                     fontSize = 12.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (saved) {
                 Text(
                     text = stringResource(CoreR.string.plan_saved),
                     fontSize = 12.sp,
-                    color = GhColors.Primary,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             } else if (chosen) {
@@ -1252,7 +1252,7 @@ private fun SegButton(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) GhColors.Surface else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -1261,7 +1261,7 @@ private fun SegButton(
             text = label,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) GhColors.TextPrimary else GhColors.TextSecondary,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }

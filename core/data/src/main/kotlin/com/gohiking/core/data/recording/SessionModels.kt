@@ -4,6 +4,7 @@ import com.gohiking.core.data.blind.BlindSpokenMarks
 import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.TripEntity
+import com.gohiking.core.location.geo.GeoMath
 import com.gohiking.core.location.geo.RouteFollower
 import com.gohiking.core.model.BlindTarget
 import com.gohiking.core.model.LatLngValue
@@ -58,6 +59,7 @@ sealed interface SessionState {
         val avgPaceSecPerKm: Double? = null, // 平均配速；<50m 或运动时长 <=0 → null
         val deviceNoFix: Boolean = false, // 无有效定位（设备状态诊断）
         val serviceRecovering: Boolean = false, // 本次会话由 Service 自恢复启动（恢复竞态仲裁）
+        val autoPaused: Boolean = false, // F-REC-10：本次暂停由「静止判定」自动触发（UI 据此换文案）
     ) : SessionState {
         val isRecording: Boolean get() = status == "RECORDING"
         val movingDurationSec: Long
@@ -117,6 +119,72 @@ object RecordingRules {
         } else {
             null
         }
+
+    // ---- F-REC-10 自动暂停（纯判定，零 Android 依赖，供 JVM 单测）----
+
+    /** 自动暂停判据里用的运动点（只收录 quality==0 的有效点） */
+    data class MotionPoint(val tsMs: Long, val lat: Double, val lng: Double)
+
+    /** 自动暂停判据的默认窗口（PRD F-REC-10：连续 60 秒） */
+    const val AUTO_PAUSE_WINDOW_MS = 60_000L
+
+    /** 自动暂停判据的累计位移上限（PRD F-REC-10：累计位移 < 5 米） */
+    const val AUTO_PAUSE_MAX_DISPLACEMENT_M = 5.0
+
+    /** 自动暂停判据的瞬时速度上限（PRD F-REC-10：瞬时速度 < 0.5 m/s） */
+    const val AUTO_PAUSE_MAX_SPEED_MPS = 0.5
+
+    /**
+     * 是否应该自动暂停（F-REC-10）。
+     *
+     * PRD 判据：**连续 60 秒内累计位移 < 5 米 且 瞬时速度 < 0.5 m/s**。
+     * 「累计位移」按窗口内相邻点距离**逐段累加**（不是首尾直线），否则原地绕小圈会被判成静止。
+     *
+     * 两个刻意的保守处理：
+     * - 窗口**必须完整覆盖 60 秒**才判定，避免刚开始记录 2 秒就暂停（那是「还没动」不是「静止」）；
+     * - 少于 2 个点 / 时间差为 0 → 一律 false（算不出就不动作，绝不编造）。
+     */
+    fun shouldAutoPause(
+        points: List<MotionPoint>,
+        nowMs: Long,
+        windowMs: Long = AUTO_PAUSE_WINDOW_MS,
+        maxDisplacementM: Double = AUTO_PAUSE_MAX_DISPLACEMENT_M,
+        maxSpeedMps: Double = AUTO_PAUSE_MAX_SPEED_MPS,
+    ): Boolean {
+        if (windowMs <= 0 || points.size < 2) return false
+        val windowStart = nowMs - windowMs
+        val win = points.filter { it.tsMs >= windowStart }
+        if (win.size < 2) return false
+        // 窗口必须覆盖满：最早点要早于「窗口起点 + 1 秒」，否则是在窗口还没攒满时误判
+        if (win.first().tsMs > windowStart + 1_000L) return false
+        var accumulatedM = 0.0
+        for (i in 1 until win.size) {
+            accumulatedM += GeoMath.distanceMeters(
+                win[i - 1].lat, win[i - 1].lng, win[i].lat, win[i].lng,
+            )
+        }
+        val last = win[win.size - 1]
+        val prev = win[win.size - 2]
+        val speed = currentSpeedMps(
+            GeoMath.distanceMeters(prev.lat, prev.lng, last.lat, last.lng),
+            last.tsMs - prev.tsMs,
+        ) ?: return false
+        return accumulatedM < maxDisplacementM && speed < maxSpeedMps
+    }
+
+    /**
+     * 自动暂停后是否该恢复（PRD F-REC-10「移动时自动恢复」）。
+     *
+     * 判据：当前位置离自动暂停时的锚点位移 ≥ [moveThresholdM]（默认 5 米，与暂停判据同一量级）。
+     * 只看位移不看速度——刚起步的瞬时速度经常是 0，等速度达标会让人「走了半天还没恢复」。
+     */
+    fun shouldAutoResume(
+        anchorLat: Double,
+        anchorLng: Double,
+        currentLat: Double,
+        currentLng: Double,
+        moveThresholdM: Double = AUTO_PAUSE_MAX_DISPLACEMENT_M,
+    ): Boolean = GeoMath.distanceMeters(anchorLat, anchorLng, currentLat, currentLng) >= moveThresholdM
 
     /** 平均配速（秒/公里，Double?）；<50m 或运动时长 <=0 → null（口径唯一处 TripStatsCalculator） */
     fun avgPaceSecPerKm(distanceM: Double, movingSec: Long): Double? =

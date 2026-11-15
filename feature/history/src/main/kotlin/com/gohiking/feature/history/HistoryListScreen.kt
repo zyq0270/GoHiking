@@ -185,7 +185,7 @@ private fun HistoryListContent(
         // P-10 汇总卡：次数 / 总距离 / 总时长 / 总爬升 四列指标
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
@@ -232,7 +232,7 @@ private fun HistoryListContent(
         Text(
             text = stringResource(CoreR.string.hist_import_hint),
             fontSize = 11.sp,
-            color = GhColors.TextTertiary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
         )
 
@@ -249,13 +249,13 @@ private fun HistoryListContent(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(36.dp))
-                        .background(GhColors.Surface2),
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.Landscape,
                         contentDescription = null,
-                        tint = GhColors.TextTertiary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         modifier = Modifier.size(34.dp),
                     )
                 }
@@ -275,7 +275,7 @@ private fun HistoryListContent(
                     Text(
                         text = stringResource(CoreR.string.history_empty_desc),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
                     if (onStartRecording != null) {
@@ -283,7 +283,7 @@ private fun HistoryListContent(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(GhColors.Danger)
+                                .background(MaterialTheme.colorScheme.error)
                                 .clickable(onClick = onStartRecording)
                                 .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -356,7 +356,7 @@ private fun HistoryListContent(
                         val isSelected = item.trip.id in state.selectedIds
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) GhColors.Surface2 else GhColors.Surface,
+                            color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -389,7 +389,7 @@ private fun HistoryListContent(
                                                 Icons.Filled.RadioButtonUnchecked
                                             },
                                             contentDescription = null,
-                                            tint = if (isSelected) GhColors.TagBlueFg else GhColors.TextTertiary,
+                                            tint = if (isSelected) GhColors.TagBlueFg else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             modifier = Modifier.size(26.dp),
                                         )
                                     }
@@ -430,7 +430,7 @@ private fun HistoryListContent(
                                     Text(
                                         text = item.trip.dateText,
                                         fontSize = 11.sp,
-                                        color = GhColors.TextTertiary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
@@ -441,7 +441,7 @@ private fun HistoryListContent(
                                             item.trip.paceText ?: stringResource(CoreR.string.common_stat_unknown),
                                         ).joinToString(" · "),
                                         fontSize = 11.sp,
-                                        color = GhColors.TextSecondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
                                 }
@@ -450,14 +450,14 @@ private fun HistoryListContent(
                                         Icon(
                                             Icons.Filled.Delete,
                                             contentDescription = stringResource(CoreR.string.common_action_delete),
-                                            tint = GhColors.TextTertiary,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
                                     Icon(
                                         Icons.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = GhColors.TextTertiary,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                         modifier = Modifier.padding(end = 8.dp).size(20.dp),
                                     )
                                 } else {
@@ -531,10 +531,10 @@ private fun SummaryCell(label: String, value: String, modifier: Modifier = Modif
             text = value,
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
-            color = GhColors.TextPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
-        Text(text = label, fontSize = 10.sp, color = GhColors.TextSecondary, maxLines = 1)
+        Text(text = label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 
@@ -545,12 +545,12 @@ private fun SummaryCell(label: String, value: String, modifier: Modifier = Modif
 @Composable
 private fun TripThumb(thumbPoints: List<Double>, modifier: Modifier = Modifier) {
     val trackColor = GhColors.Track
-    val placeholderColor = GhColors.TextTertiary
+    val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
     val cd = stringResource(CoreR.string.hist_thumb_cd)
     Canvas(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(GhColors.Surface2)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .clearAndSetSemantics { contentDescription = cd },
     ) {
         val w = size.width

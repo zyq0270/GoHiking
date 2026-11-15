@@ -37,7 +37,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 
 /**
@@ -66,7 +65,7 @@ fun AboutScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState()),
     ) {
@@ -87,7 +86,7 @@ fun AboutScreen(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(CoreR.string.common_action_back),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -96,7 +95,7 @@ fun AboutScreen(
                 text = stringResource(CoreR.string.about_title),
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.TextPrimary,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
 
@@ -110,7 +109,7 @@ fun AboutScreen(
             Icon(
                 Icons.Filled.Landscape,
                 contentDescription = null,
-                tint = GhColors.Primary,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(60.dp),
             )
             Spacer(Modifier.height(12.dp))
@@ -120,12 +119,12 @@ fun AboutScreen(
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(4.dp))
-            Text(text = versionText, fontSize = 12.sp, color = GhColors.TextSecondary)
+            Text(text = versionText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(14.dp))
             Text(
                 text = stringResource(CoreR.string.about_desc),
                 fontSize = 13.sp,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 22.sp,
                 modifier = Modifier.padding(horizontal = 32.dp),
             )
@@ -135,7 +134,7 @@ fun AboutScreen(
 
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
@@ -147,12 +146,12 @@ fun AboutScreen(
                     chevron = true,
                     onClick = { open(repoUrl) },
                 )
-                HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                 AboutRow(
                     title = stringResource(CoreR.string.about_license),
                     value = "Apache-2.0",
                 )
-                HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                 AboutRow(
                     title = stringResource(CoreR.string.about_issue),
                     chevron = true,
@@ -164,7 +163,7 @@ fun AboutScreen(
         Text(
             text = stringResource(CoreR.string.about_hint),
             fontSize = 12.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 19.sp,
             modifier = Modifier
                 .padding(horizontal = 18.dp, vertical = 14.dp)
@@ -193,17 +192,17 @@ private fun AboutRow(
             Text(text = title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(text = subtitle, fontSize = 12.sp, color = GhColors.TextSecondary)
+                Text(text = subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (value != null) {
-            Text(text = value, fontSize = 14.sp, color = GhColors.TextSecondary)
+            Text(text = value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (chevron) {
             Icon(
                 Icons.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = GhColors.TextTertiary,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.size(20.dp),
             )
         }

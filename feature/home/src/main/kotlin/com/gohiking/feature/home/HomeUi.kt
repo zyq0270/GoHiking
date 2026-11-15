@@ -38,6 +38,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -88,14 +89,14 @@ fun MapButton(
         modifier = Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(GhColors.Surface)
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
             contentDescription = stringResource(contentDescriptionRes),
-            tint = GhColors.TextPrimary,
+            tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -204,7 +205,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding(),
     ) {
@@ -218,7 +219,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
             Icon(
                 Icons.Filled.Landscape,
                 contentDescription = null,
-                tint = GhColors.Primary,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(64.dp),
             )
             Spacer(Modifier.height(14.dp))
@@ -228,19 +229,19 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(6.dp))
-            Text(text = "GoHiking", fontSize = 13.sp, color = GhColors.TextSecondary)
+            Text(text = "GoHiking", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         Text(
             text = stringResource(CoreR.string.guide_title),
             fontSize = 13.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 4.dp),
         )
         Text(
             text = stringResource(CoreR.string.guide_subtitle),
             fontSize = 12.sp,
-            color = GhColors.TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 19.sp,
             modifier = Modifier
                 .padding(horizontal = 18.dp)
@@ -250,14 +251,14 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
         // 权限卡
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
         ) {
             Column {
                 rows.forEachIndexed { index, row ->
-                    if (index > 0) HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -287,7 +288,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                             Text(
                                 text = stringResource(row.desc),
                                 fontSize = 12.sp,
-                                color = GhColors.TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 17.sp,
                             )
                         }
@@ -297,12 +298,12 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                         Box(
                             modifier = Modifier
                                 .clip(btnShape)
-                                .background(if (isGranted) GhColors.Surface2 else GhColors.Surface)
+                                .background(if (isGranted) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
                                 .then(
                                     if (isGranted) {
                                         Modifier
                                     } else {
-                                        Modifier.border(BorderStroke(1.dp, GhColors.Line), btnShape)
+                                        Modifier.border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), btnShape)
                                     },
                                 )
                                 .then(
@@ -319,7 +320,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                                     Icon(
                                         Icons.Filled.Check,
                                         contentDescription = null,
-                                        tint = GhColors.Ok,
+                                        tint = MaterialTheme.colorScheme.tertiary,
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(Modifier.width(4.dp))
@@ -329,7 +330,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                                         if (isGranted) CoreR.string.guide_allowed else CoreR.string.guide_allow,
                                     ),
                                     fontSize = 13.sp,
-                                    color = if (isGranted) GhColors.TextTertiary else GhColors.TextPrimary,
+                                    color = if (isGranted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -348,7 +349,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
             GhPillButton(
                 text = stringResource(CoreR.string.guide_allow_all),
                 icon = null,
-                container = GhColors.Primary,
+                container = MaterialTheme.colorScheme.primary,
                 content = Color.White,
                 onClick = {
                     fun isPermGranted(pp: String) = ContextCompat.checkSelfPermission(context, pp) == PackageManager.PERMISSION_GRANTED
@@ -364,9 +365,9 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
             GhPillButton(
                 text = stringResource(CoreR.string.guide_later),
                 icon = null,
-                container = GhColors.Surface,
-                content = GhColors.TextPrimary,
-                border = BorderStroke(1.dp, GhColors.Line),
+                container = MaterialTheme.colorScheme.surface,
+                content = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 onClick = onDone,
                 modifier = Modifier.weight(1f),
             )
@@ -393,7 +394,7 @@ fun MainTabBar(
         Triple("history", Icons.Filled.History, CoreR.string.common_tab_history),
         Triple("me", Icons.Filled.Person, CoreR.string.common_tab_me),
     )
-    Surface(color = GhColors.Surface, modifier = modifier.fillMaxWidth()) {
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -413,14 +414,14 @@ fun MainTabBar(
                     Icon(
                         icon,
                         contentDescription = stringResource(labelRes),
-                        tint = if (selected) GhColors.Primary else GhColors.TextTertiary,
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(labelRes),
                         fontSize = 10.sp,
-                        color = if (selected) GhColors.Primary else GhColors.TextTertiary,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         maxLines = 1,
                     )
                 }
@@ -460,7 +461,7 @@ fun PlanPickRow(
                 Text(
                     text = subtitle,
                     fontSize = 11.sp,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
             }

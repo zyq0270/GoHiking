@@ -644,4 +644,14 @@
     <string name="blind_remaining_label">Remaining</string>
     <string name="blind_straight_label">Straight line</string>
     <string name="blind_off_route_action">Back to route</string>
+    <!-- Recording: no-barometer notice / step estimate hint / manual altitude calibration / plan progress (v0.7.1) -->
+    <string name="rec_barometer_hint_title">No barometer on this device</string>
+    <string name="rec_barometer_hint_msg">This device has no barometer, so altitude is GPS-estimated and less accurate. Consider setting the altitude alert threshold to 30 m or more.</string>
+    <string name="rec_step_estimate_hint">Steps are algorithm-estimated; battery use increases</string>
+    <string name="rec_altitude_calibrate">Calibrate altitude</string>
+    <string name="rec_altitude_calibrate_hint">Enter the known altitude here (summit marker, map label, etc.)</string>
+    <string name="rec_altitude_calibrate_invalid">Enter a valid altitude (-500 to 9000 m)</string>
+    <string name="rec_plan_remaining">%1$s left on the planned route</string>
+    <string name="common_action_ok">Got it</string>
+    <string name="rec_status_auto_paused">Auto-paused · resumes when you move</string>
 </resources>

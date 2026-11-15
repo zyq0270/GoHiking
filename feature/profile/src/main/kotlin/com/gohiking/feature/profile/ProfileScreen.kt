@@ -85,7 +85,7 @@ fun ProfileScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = 16.dp),
@@ -95,14 +95,14 @@ fun ProfileScreen(
             text = stringResource(CoreR.string.common_tab_me),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = GhColors.TextPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
         )
 
         // ---- 本机用户信息区 ----
         Spacer(Modifier.height(12.dp))
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -135,22 +135,22 @@ fun ProfileScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (state.nickname.isBlank()) {
-                            GhColors.TextTertiary
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         } else {
-                            GhColors.TextPrimary
+                            MaterialTheme.colorScheme.onSurface
                         },
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(CoreR.string.prof_nickname_hint),
                         style = MaterialTheme.typography.bodySmall,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = GhColors.TextTertiary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
             }
         }
@@ -187,7 +187,7 @@ fun ProfileScreen(
         Text(
             text = stringResource(CoreR.string.set_data_backup_hint),
             style = MaterialTheme.typography.bodySmall,
-            color = GhColors.TextTertiary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onBackupNow() }
@@ -199,7 +199,7 @@ fun ProfileScreen(
             Text(
                 text = stringResource(CoreR.string.prof_empty_stats),
                 style = MaterialTheme.typography.bodySmall,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -209,7 +209,7 @@ fun ProfileScreen(
         Spacer(Modifier.height(20.dp))
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onOpenSettings() },
@@ -221,13 +221,13 @@ fun ProfileScreen(
                 Text(
                     text = stringResource(CoreR.string.set_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = GhColors.TextTertiary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
             }
         }
@@ -236,7 +236,7 @@ fun ProfileScreen(
         Spacer(Modifier.height(10.dp))
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = GhColors.Surface,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onOpenAbout() },
@@ -248,13 +248,13 @@ fun ProfileScreen(
                 Text(
                     text = stringResource(CoreR.string.about_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = GhColors.TextTertiary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
             }
         }
@@ -283,7 +283,7 @@ private fun StatCard(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = GhColors.Surface,
+        color = MaterialTheme.colorScheme.surface,
         modifier = modifier,
     ) {
         Column(
@@ -296,7 +296,7 @@ private fun StatCard(
                 text = value,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = GhColors.Primary,
+                color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
             )
@@ -304,7 +304,7 @@ private fun StatCard(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = GhColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
             )

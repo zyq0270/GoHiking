@@ -42,7 +42,6 @@ import com.gohiking.core.common.tts.TtsSpeakOutcome
 import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.common.tts.TtsStylePreset
 import com.gohiking.core.common.tts.TtsVoiceInfo
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -159,7 +158,7 @@ fun VoiceTestDialog(
                     color = if (engineState == TtsEngineState.UNAVAILABLE) {
                         MaterialTheme.colorScheme.error
                     } else {
-                        GhColors.TextSecondary
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
 
@@ -180,7 +179,7 @@ fun VoiceTestDialog(
                         Text(
                             text = stringResource(CoreR.string.set_voice_test_engine_list_label),
                             style = MaterialTheme.typography.labelMedium,
-                            color = GhColors.TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                         engines.forEach { engine ->
@@ -194,7 +193,7 @@ fun VoiceTestDialog(
                     Text(
                         text = stringResource(CoreR.string.set_voice_test_engine_settings_hint),
                         style = MaterialTheme.typography.bodySmall,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     TextButton(
@@ -212,7 +211,7 @@ fun VoiceTestDialog(
                     Text(
                         text = stringResource(CoreR.string.set_voice_test_engine_current, currentEngineLabel),
                         style = MaterialTheme.typography.bodySmall,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -220,12 +219,12 @@ fun VoiceTestDialog(
                 Text(
                     text = stringResource(CoreR.string.set_voice_test_sample_label),
                     style = MaterialTheme.typography.labelMedium,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = sampleText,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = GhColors.TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
 
                 // 风格预设 —— 附带**实际音调/语速数值**：
@@ -233,7 +232,7 @@ fun VoiceTestDialog(
                 Text(
                     text = stringResource(CoreR.string.set_voice_test_style_label),
                     style = MaterialTheme.typography.labelMedium,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 TtsStylePreset.entries.forEach { option ->
@@ -253,7 +252,7 @@ fun VoiceTestDialog(
                 Text(
                     text = stringResource(CoreR.string.set_voice_test_style_engine_hint),
                     style = MaterialTheme.typography.bodySmall,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
 
@@ -262,7 +261,7 @@ fun VoiceTestDialog(
                     Text(
                         text = stringResource(CoreR.string.set_voice_test_voice_label),
                         style = MaterialTheme.typography.labelMedium,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     voices.forEach { voice ->
@@ -275,7 +274,7 @@ fun VoiceTestDialog(
                     Text(
                         text = stringResource(CoreR.string.set_voice_test_voice_count_hint),
                         style = MaterialTheme.typography.bodySmall,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -287,7 +286,7 @@ fun VoiceTestDialog(
                     Text(
                         text = stringResource(CoreR.string.set_voice_test_playing),
                         style = MaterialTheme.typography.bodySmall,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 } else if (outcome != null && outcome != TtsSpeakOutcome.SPOKEN) {
@@ -425,7 +424,7 @@ private fun ChoiceRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = GhColors.TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

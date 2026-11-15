@@ -28,6 +28,9 @@
 
 ## [v0.7.0] - 2026-11-14
 
+> **本节含 2026-11-15 的补充**（设置页分块 `F-SET-09`、8 处「有开关没功能」补齐、深色主题适配）。
+> v0.7.0 **尚未对外分发**（无 tag、无 GitHub Release），故这些改动直接并入本节，未另起补丁版本。
+
 ### Added
 - **计划链路**：五步向导补齐候选方案名（最优 / 最短 / 缓坡 / 备选）、爬升 / 最高点 / 时长估算与难度分级、计划复制 / 重命名、从计划直达记录；计划列表可链接到历史记录
 - **记录链路**：统计区补累计下降 / 速度 / 平均配速，定位无解 / 离线 / 低电量 / 前台服务异常四类告警与电量提示
@@ -35,16 +38,25 @@
 - **回顾与导出**：诊断日志导出、GPX 1.1（恒 WGS-84）导出、批量导出所选、系统分享 / 从其他 App 分享导入、ZIP 备份可选含媒体、历史列表真轨迹缩略图、详情页关联计划与盲步目标
 - **发布工程化**：`tools/verify_16kb_alignment.py`（ELF `p_align` 复核，含 `unittest` 自测）、`tools/check_test_baseline.py`（JVM 用例数下限门禁）、CI 新增 `16kb-check` 与 `instrumentation`（默认禁用）job、`test` job 补 `:core:resources:checkStringKeys`
 - **架构清理**：`feature:home` 不再作为空壳（本轮落地）；`feature:blindwalk` / `feature:profile` 补入模块清单
+- **打点震动**（`F-REC-35`）：新增 `GhHaptics`（登顶两下短震 + 90 ms 提示音、手动标记与提醒打点各一下），清单加回 `VIBRATE`；三处打点在会话层统一消费设置项 `alert_vibrate`
+- **无气压计说明**（`F-REC-62`，P0）：无气压计设备**首次开始记录**时弹一次说明（明确「海拔为 GPS 估算、建议阈值 ≥30 m」），确认后落 DataStore，不再重复打扰
+- **手动海拔校准**（`F-REC-64`）：记录页「海拔校准」入口，输入已知海拔即校正后续读数（不追溯修改已累计爬升）
+- **计步估算提示**（`F-REC-71`）：降级到加速度计自研算法时显示「步数为算法估算，耗电增加」，确认后只提示一次
+- **自动暂停**（`F-REC-10`）：连续 60 s 累计位移 < 5 m 且瞬时速度 < 0.5 m/s 自动暂停，再移动 ≥ 5 m 自动恢复（手动暂停不自动恢复）
+- **记录页计划进度**（`F-PLAN-45` / `F-PLAN-48`）：关联计划后显示「沿计划剩余」，横向偏离 > 200 m 用警示色高亮
 
 ### Fixed
 - **PRD `F-BLIND-05` 口径订正为「沿路线剩余（导航口径）」**：盲步行走页主数字取沿规划路线的剩余距离，直线距离降为副行；此前「剩余直线距离」的表述与导航语义不一致
 - `CHANGELOG.md` 补上 `## [v0.6.3]` / `## [v0.7.0]` 版本节 —— CI 按 `## [vTAG]` 提取 Release 说明，此前该节缺失会取到空内容
 - **设置页打开时自动滑到底端，首屏看到的是「恢复默认」**（`F-SET-09`）：`LazyListState` 带 Saver，复用组合槽位会带回上一份滚动位置；`groups` 首帧为空、DataStore 回填后整批到达时锚点也会漂移。现改为显式 `rememberLazyListState()` + `weight(1f)`，并在**组合首帧**与**分组数据首次就绪**各钉顶一次（只钉这两个时机，不影响用户后续滚动）
 - **设置页「数据」标题在同一页出现两次**：设置项一组（坐标系 / GPX / 备份内容 / 冲突策略）+ 壳层注入的导出 / 备份 / 导入一组，用户无法判断两者关系。现按 `SettingGroupUi.key` 识别「数据」组，把三条动作行与换机备份提示**并入同一张卡**
+- **6 个设置开关没有任何业务读者（拨了不起作用）**：`map_type` / `map_track_width` / `map_show_media_cluster` 三项地图设置、`record_background_enabled`、`record_auto_pause`、`alert_vibrate` —— 只写 DataStore，代码里**无一处读取**。现全部接线：地图三项经 `MapDisplayProvider` 下发到首页/记录页/详情页/盲步页/照片地图；「后台记录」关闭后退到后台即暂停（回前台不自动恢复）；自动暂停与震动见上方 Added
+- **三个持久位既无读也无写**：`barometer_hint_shown` / `step_algorithm_warn_accepted` / `manual_altitude_calibration_m` —— 字段建好了但没有任何代码读写，导致「只提示一次」实际不生效。现随 F-REC-62 / F-REC-71 / F-REC-64 一并接通
 - **设置页卡片在深色主题下是白卡 + 深色字**：颜色写死 `GhColors.Surface/TextPrimary`，与 `GhTheme` 跟随系统的深浅色不匹配。现统一改 `MaterialTheme.colorScheme`（`surface` / `onSurface` / `onSurfaceVariant` / `outlineVariant`）
 
 ### Changed
 - 字符串键 **500 → 571**（`core:resources` 两份 `strings.xml` 中英对齐，`checkStringKeys` 门禁覆盖）
+- **深色主题全链路适配**（PRD §8.4「浅色/深色同时支持，跟随系统」）：`GhTheme` 早就给了 dark color scheme，但 14 个 feature 文件里 **265 处写死 `GhColors` 浅色常量**，深色下等于没适配。现统一改为 `MaterialTheme.colorScheme`（`surface` / `onSurface` / `onSurfaceVariant` / `outlineVariant` / `error` …）；地图折线、轨迹红、计划蓝等**语义色与原生 MapView 覆盖物颜色保持不变**
 - **设置页统一分块卡片**（`F-SET-09`）：所有分组改走 `SettingsGroupCard`（分组标题 + `RoundedCornerShape(12dp)` + **1 dp `outlineVariant` 描边**，此前只有底色没有描边、浅色底上分组边界几乎不可见）；诊断组与「其他」组不再是无标题孤儿卡片；`SettingItemUi` 各行的行内边距统一为 13 dp（`SwitchRow` 此前无横向内边距，与 `SelectRow` / `NumberRow` 不对齐）
 - 应用版本 `0.6.3` → **`0.7.0`**、`versionCode` 10 → **11**（`gradle.properties` 单一事实源）
 - README / README_EN 版本、功能特性表、工程结构与「16 KB 页对齐」复核用法同步更新
@@ -61,6 +73,7 @@
 - 16 KB 页对齐脚本对真实 release APK 实测：10 个 `.so` 中 8 个合规，**2 个高德 `.so`**（`libAMapSDK_MAP_v10_0_700.so`，arm64-v8a / armeabi-v7a）`p_align` 仍为 4 KB —— 上游 SDK 未修复，CI 用 allow-list 只报告不阻断，**不是本版本修复项**
 
 ### Docs
+- `docs/PRD.md` → **v1.30**（新增 `F-REC-77` 后台记录开关语义、`F-PLAN-48` 沿计划剩余；§10 权限清单**加回 `VIBRATE`**，§13 重算 **310 → 312**）；`docs/DEV-DESIGN.md` → **v1.26**（§9.3 新增 **D-71**）
 - `docs/PRD.md` → **v1.29**（新增 `F-SET-09`；§6.7 补登 v0.7.0 已实现但未登记的**盲步** / **诊断**分组，「关于」标注已迁至「我的」页；§13 重算 **309 → 310**，P2 18 → 19）；`docs/DEV-DESIGN.md` → **v1.25**（§9.3 新增 **D-56 ~ D-70**）
 - `docs/PROTOTYPE-ALIGNMENT.md`：订正 P-03~P-06 的对标状态（旧单页已废弃）与 P-19「剩余距离」口径
 - `docs/archive/README.md`：遗留台账第 2 / 3 / 4 / 8 条按本轮进展更新（真机实测、插桩用例、TTS 链路、assets 根因均未冒充已闭环）

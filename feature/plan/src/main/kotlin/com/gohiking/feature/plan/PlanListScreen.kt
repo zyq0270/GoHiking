@@ -106,7 +106,7 @@ fun PlanListScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(GhColors.Bg)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -128,7 +128,7 @@ fun PlanListScreen(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(CoreR.string.plan_back),
-                    tint = GhColors.TextPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }            }
@@ -150,7 +150,7 @@ fun PlanListScreen(
                     Icon(
                         Icons.Filled.Add,
                         contentDescription = stringResource(CoreR.string.plan_new_route),
-                        tint = GhColors.TextPrimary,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -165,13 +165,13 @@ fun PlanListScreen(
                         modifier = Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(GhColors.Surface2),
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.Route,
                             contentDescription = null,
-                            tint = GhColors.TextTertiary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                             modifier = Modifier.size(34.dp),
                         )
                     }
@@ -185,7 +185,7 @@ fun PlanListScreen(
                     Text(
                         text = stringResource(CoreR.string.plan_list_empty_desc),
                         fontSize = 12.sp,
-                        color = GhColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 40.dp),
                     )
                     if (onNewRoute != null) {
@@ -193,7 +193,7 @@ fun PlanListScreen(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(GhColors.Primary)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .clickable(onClick = onNewRoute)
                                 .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -222,7 +222,7 @@ fun PlanListScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(GhColors.Primary)
+                    .background(MaterialTheme.colorScheme.primary)
                     .clickable { onNewRoute?.invoke() }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
@@ -244,7 +244,7 @@ fun PlanListScreen(
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = GhColors.Surface,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(12.dp),
@@ -268,7 +268,7 @@ fun PlanListScreen(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(GhColors.Surface2),
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 RouteThumb(
@@ -289,7 +289,7 @@ fun PlanListScreen(
                                 Text(
                                     text = formatEpoch(item.createdAt, DATE_FMT),
                                     fontSize = 11.sp,
-                                    color = GhColors.TextTertiary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -297,14 +297,14 @@ fun PlanListScreen(
                                     Icon(
                                         Icons.Filled.Place,
                                         contentDescription = null,
-                                        tint = GhColors.TextTertiary,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Spacer(Modifier.width(2.dp))
                                     Text(
                                         text = Formatters.distanceText(item.totalDistanceM),
                                         fontSize = 11.sp,
-                                        color = GhColors.TextSecondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     // M-11/H-06：爬升未知显示「—」，绝不用 0 冒充
@@ -313,20 +313,20 @@ fun PlanListScreen(
                                     Icon(
                                         Icons.Filled.TrendingUp,
                                         contentDescription = null,
-                                        tint = GhColors.TextTertiary,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Spacer(Modifier.width(2.dp))
                                     Text(
                                         text = stringResource(CoreR.string.plan_estimated_ascent, ascentText),
                                         fontSize = 11.sp,
-                                        color = GhColors.TextSecondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Icon(
                                         Icons.Filled.Timer,
                                         contentDescription = null,
-                                        tint = GhColors.TextTertiary,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Spacer(Modifier.width(2.dp))
@@ -335,7 +335,7 @@ fun PlanListScreen(
                                         text = item.totalDurationSec?.let { Formatters.durationText(it) }
                                             ?: stringResource(CoreR.string.plan_est_unknown),
                                         fontSize = 11.sp,
-                                        color = GhColors.TextSecondary,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     item.difficulty?.let { diff ->
                                         Spacer(Modifier.width(10.dp))
@@ -346,7 +346,7 @@ fun PlanListScreen(
                             Icon(
                                 Icons.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = GhColors.TextTertiary,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -362,7 +362,7 @@ fun PlanListScreen(
                             Text(
                                 text = stringResource(CoreR.string.plan_action_start),
                                 fontSize = 12.sp,
-                                color = GhColors.Primary,
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { onStartWithPlan(item.id) }
@@ -372,7 +372,7 @@ fun PlanListScreen(
                             Text(
                                 text = stringResource(CoreR.string.plan_action_duplicate),
                                 fontSize = 12.sp,
-                                color = GhColors.TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { viewModel.duplicate(item.id, copySuffix) }
@@ -388,21 +388,21 @@ fun PlanListScreen(
                                 Icon(
                                     Icons.Filled.Edit,
                                     contentDescription = stringResource(CoreR.string.hist_detail_action_rename),
-                                    tint = GhColors.TextSecondary,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Text(
                                     text = stringResource(CoreR.string.hist_detail_action_rename),
                                     fontSize = 12.sp,
-                                    color = GhColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             onExportRoute?.let { export ->
                                 Text(
                                     text = stringResource(CoreR.string.plan_export_route),
                                     fontSize = 12.sp,
-                                    color = GhColors.TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable { export(item.id, displayName(item.name)) }
@@ -412,7 +412,7 @@ fun PlanListScreen(
                             Text(
                                 text = stringResource(CoreR.string.plan_list_delete),
                                 fontSize = 12.sp,
-                                color = GhColors.Danger,
+                                color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { deleteId = item.id }
@@ -420,7 +420,7 @@ fun PlanListScreen(
                             )
                         }
                         if (item.id != routes.last().id) {
-                            HorizontalDivider(color = GhColors.Line2, thickness = 1.dp)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
                         }
                     }
                 }

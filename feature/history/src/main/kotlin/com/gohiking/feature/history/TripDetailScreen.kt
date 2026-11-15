@@ -71,6 +71,7 @@ import com.amap.api.maps.model.LatLngBounds
 import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
+import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.dao.BlindWalkDao
@@ -80,7 +81,6 @@ import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.data.stats.LegSummary
 import com.gohiking.core.datastore.SettingsRepository
-import com.gohiking.core.designsystem.theme.GhColors
 import com.gohiking.core.resources.R as CoreR
 import java.time.Instant
 import java.time.ZoneId
@@ -258,7 +258,7 @@ private fun TripDetailContent(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(GhColors.Surface2)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(3.dp),
         ) {
             DetailTab.entries.forEach { t ->
@@ -608,7 +608,9 @@ private fun TripMap(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val trackWidthPx = with(LocalDensity.current) { 8.dp.toPx() } // PRD F-REC-03：线宽 8dp
+    // PRD 6.7「轨迹线宽」：thin/medium/thick → 6/8/10dp（默认 8dp，同 F-REC-03）
+    val mapStyle by MapDisplayProvider.style.collectAsStateWithLifecycle()
+    val trackWidthPx = with(LocalDensity.current) { mapStyle.trackWidthDp.dp.toPx() }
 
     // 隐私合规：进入本页前 Root 层 PrivacyGate 已同意；此处调用幂等（DEV §1.5 红线）
     val mapView = remember {
@@ -878,7 +880,7 @@ private fun DetailTabItem(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) GhColors.Surface else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -887,7 +889,7 @@ private fun DetailTabItem(
             text = label,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) GhColors.TextPrimary else GhColors.TextSecondary,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }
