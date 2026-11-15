@@ -16,8 +16,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -148,7 +150,25 @@ class MainActivity : ComponentActivity() {
         // 冷启动：仅首次创建时处理 SEND intent（旋转等重建 savedInstanceState != null 不重复导入）
         if (savedInstanceState == null) collectSharedUris(intent)
         setContent {
-            GhTheme {
+            // F-SET-10：主题模式（深色 / 浅色 / 跟随系统）。跟随系统时读取系统夜间模式，
+            // 且 isSystemInDarkTheme 会随系统切换自动重组。
+            val appSettings by settingsRepository.settings.collectAsStateWithLifecycle(AppSettings())
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (appSettings.themeMode) {
+                AppSettings.THEME_LIGHT -> false
+                AppSettings.THEME_DARK -> true
+                else -> systemDark
+            }
+            // 显式选浅/深时，系统栏（状态栏/导航栏）图标对比度需同步重设：
+            // enableEdgeToEdge() 默认按系统夜间模式取，否则浅底深字（或反之）会糊掉。
+            // isAppearanceLight*Bars=true 表示画「浅色图标」，适合深色底。
+            DisposableEffect(darkTheme) {
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.isAppearanceLightStatusBars = darkTheme
+                controller.isAppearanceLightNavigationBars = darkTheme
+                onDispose { }
+            }
+            GhTheme(darkTheme = darkTheme) {
                 Root(
                     session = session,
                     tripRepository = tripRepository,

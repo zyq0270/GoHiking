@@ -35,6 +35,7 @@ interface SettingsRepository {
     val settings: Flow<AppSettings>
 
     suspend fun setLanguage(v: String)
+    suspend fun setThemeMode(v: String)
     suspend fun setBodyWeightKg(v: Int)
     suspend fun setAlertMasterEnabled(v: Boolean)
     suspend fun setAlertVoiceEnabled(v: Boolean)
@@ -90,6 +91,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         val k = SettingsKeys
         return AppSettings(
             language = this[stringPreferencesKey(k.APP_LANGUAGE)] ?: AppSettings().language,
+            themeMode = this[stringPreferencesKey(k.THEME_MODE)] ?: AppSettings().themeMode,
             bodyWeightKg = this[intPreferencesKey(k.BODY_WEIGHT_KG)] ?: AppSettings().bodyWeightKg,
             alertMasterEnabled = this[booleanPreferencesKey(k.ALERT_MASTER_ENABLED)] ?: true,
             alertVoiceEnabled = this[booleanPreferencesKey(k.ALERT_VOICE_ENABLED)] ?: true,
@@ -135,6 +137,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     }
 
     override suspend fun setLanguage(v: String) = edit { it[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)] = v }
+    override suspend fun setThemeMode(v: String) = edit { it[stringPreferencesKey(SettingsKeys.THEME_MODE)] = v }
     override suspend fun setBodyWeightKg(v: Int) = edit { it[intPreferencesKey(SettingsKeys.BODY_WEIGHT_KG)] = v }
     override suspend fun setAlertMasterEnabled(v: Boolean) =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_MASTER_ENABLED)] = v }

@@ -7,6 +7,7 @@ package com.gohiking.core.datastore
 data class AppSettings(
     // 通用
     val language: String = LANGUAGE_SYSTEM, // system / zh-CN / en（F-I18N-11）
+    val themeMode: String = THEME_SYSTEM, // system / light / dark（F-SET-10：主题模式，PRD 6.7）
     val bodyWeightKg: Int = 65, // F-SET-06：30–200，卡路里估算（§4.12）
     // 提醒
     val alertMasterEnabled: Boolean = true, // F-ALERT-01
@@ -54,6 +55,10 @@ data class AppSettings(
         const val LANGUAGE_SYSTEM = "system"
         const val LANGUAGE_ZH = "zh-CN"
         const val LANGUAGE_EN = "en"
+        // 主题模式（F-SET-10）：system 跟随系统，light 浅色，dark 深色
+        const val THEME_SYSTEM = "system"
+        const val THEME_LIGHT = "light"
+        const val THEME_DARK = "dark"
         val DISTANCE_INTERVAL_RANGE = 50..5000
         const val DISTANCE_INTERVAL_STEP = 50
         val ALTITUDE_INTERVAL_RANGE = 10..1000
@@ -97,6 +102,7 @@ data class AppSettings(
 /** Preferences DataStore 键名（DEV §3.5，照写不改名） */
 object SettingsKeys {
     const val APP_LANGUAGE = "app_language"
+    const val THEME_MODE = "theme_mode"
     const val BODY_WEIGHT_KG = "body_weight_kg"
     const val ALERT_MASTER_ENABLED = "alert_master_enabled"
     const val ALERT_VOICE_ENABLED = "alert_voice_enabled"

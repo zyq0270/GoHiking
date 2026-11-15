@@ -134,6 +134,17 @@ class SettingsViewModel(
                     ),
                     selected = s.language,
                 ),
+                // F-SET-10：主题模式（深色 / 浅色 / 跟随系统）
+                SettingItemUi.Select(
+                    key = "theme_mode",
+                    titleRes = R.string.set_theme,
+                    options = listOf(
+                        OptionUi(AppSettings.THEME_SYSTEM, R.string.set_theme_system),
+                        OptionUi(AppSettings.THEME_LIGHT, R.string.set_theme_light),
+                        OptionUi(AppSettings.THEME_DARK, R.string.set_theme_dark),
+                    ),
+                    selected = s.themeMode,
+                ),
                 SettingItemUi.Number(
                     key = "body_weight_kg",
                     titleRes = R.string.set_body_weight,
@@ -344,6 +355,7 @@ class SettingsViewModel(
                     repository.setLanguage(value)
                     _languageChanged.tryEmit(value) // F-I18N-11：重建 Activity 生效
                 }
+                "theme_mode" -> repository.setThemeMode(value) // F-SET-10：即时生效，无需重建
                 "record_location_mode" -> repository.setRecordLocationMode(value)
                 "unit_distance" -> repository.setUnitDistance(value)
                 "unit_altitude" -> repository.setUnitAltitude(value)
