@@ -46,7 +46,23 @@ var P = {
   steps:  'M4 20h16|M7 20v-6|M12 20v-9|M17 20v-4',
   info:   'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M12 11v5|M12 8h.01',
   filter: 'M3 5h18|M6 12h12|M10 19h4',
-  img:    'M3 5.5A2 2 0 0 1 5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13z|M8.5 10a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z|M21 16l-5-5-9 9'
+  img:    'M3 5.5A2 2 0 0 1 5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13z|M8.5 10a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z|M21 16l-5-5-9 9',
+  /* 健康设备（可穿戴接入层 §9） */
+  wear:   'M9 3.5h6l-.8 3.5H9.8L9 3.5z|M7.5 7h9a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 15.5v-7A1.5 1.5 0 0 1 7.5 7z|M9 20.5h6l-.8-3.5H9.8L9 20.5z',
+  bt:     'M7 7l10 10-5 4V3l5 4L7 17',
+  btoff:  'M7 7l10 10-5 4V3l5 4L7 17|M3 3l18 18',
+  okcirc: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M8.4 12.2l2.6 2.6 4.6-5',
+  searchoff:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z|M16.2 16.2 21 21|M4.5 4.5l13 13',
+  unlink: 'M9.5 14.5 14.5 9.5|M13 7.5l2.5-2.5a3.5 3.5 0 0 1 5 5L18 12.5|M11 16.5l-2.5 2.5a3.5 3.5 0 0 1-5-5L6 11.5',
+  phone:  'M7.5 3.5h9A1.5 1.5 0 0 1 18 5v14a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1.5-1.5z|M10.5 17.5h3',
+  apps:   'M4 4h6.5v6.5H4z|M13.5 4H20v6.5h-6.5z|M4 13.5h6.5V20H4z|M13.5 13.5H20V20h-6.5z',
+  power:  'M12 3v8|M7.4 5.9a7 7 0 1 0 9.2 0',
+  block:  'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M5.6 5.6l12.8 12.8',
+  help:   'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M9.3 9.4a2.8 2.8 0 1 1 3.3 2.4c-.7.3-1.1 1-1.1 1.8v.4|M12 16.8h.01',
+  lock:   'M6.5 10.5h11v9h-11z|M8.8 10.5V7.8a3.2 3.2 0 0 1 6.4 0v2.7|M12 14v2.5',
+  battery:'M3.5 8h13A1.5 1.5 0 0 1 18 9.5v5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5v-5A1.5 1.5 0 0 1 3.5 8z|M20.5 11v2|M5 15v-3.5h3.5V15',
+  heart:  'M12 20.5 4.6 13a4.6 4.6 0 0 1 6.5-6.5l.9.9.9-.9A4.6 4.6 0 0 1 19.4 13L12 20.5z',
+  watchoff:'M9 3.5h6l-.8 3.5H9.8L9 3.5z|M7.5 7h9a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 15.5v-7A1.5 1.5 0 0 1 7.5 7z|M9 20.5h6l-.8-3.5H9.8L9 20.5z|M3 3l18 18'
 };
 function ic(n, cls) {
   var d = P[n] || '';
@@ -119,6 +135,7 @@ var STR = {
 
     p14_t:'设置', p14_ver:'版本',
     g_general:'通用', g_alert:'提醒', g_rec:'记录', g_unit:'单位', g_map:'地图', g_data:'数据',
+    g_wear:'健康设备', g_privacy:'隐私',
     g_other:'其他', s_reset:'恢复默认设置', s_reset_q:'将所有设置恢复为默认值？',
     s_lang:'语言', s_lang_v:['跟随系统','简体中文','English'],
     s_alert:'提醒总开关', s_voice:'语音播报', s_dalert:'距离提醒', s_dval:'距离阈值',
@@ -162,7 +179,83 @@ var STR = {
     p20_arrive:'已到达', p20_place:'老鹰崖观景平台', p20_unknown_place:'未知地点',
     p20_lat:'北纬', p20_lng:'东经', p20_thumb:'目标位置缩略图',
     p20_walked:'实际走了', p20_elapsed:'用时', p20_ascent:'爬升', p20_pace:'均配速',
-    p20_again:'再走一个', p20_save:'结束并保存', p20_save_plan:'存为计划线路'
+    p20_again:'再走一个', p20_save:'结束并保存', p20_save_plan:'存为计划线路',
+
+    /* 健康设备（可穿戴接入层 §9）——文案取自 docs/WEARABLE-HEALTH-DEVICE.md §9 文案表 */
+    w_status_ready:'已连接，数值实时更新',
+    w_status_idle:'未连接，指标暂不可用',
+    w_status_discovering:'正在搜索设备…',
+    w_status_connecting:'正在连接…',
+    w_status_syncing_clock:'正在同步设备时间，完成前不显示数值',
+    w_status_reconnecting:'重连中，指标暂不可用',
+    w_status_unavailable:'不可用：%s',
+    w_pill_ready:'已连接', w_pill_idle:'未连接', w_pill_discovering:'正在搜索设备…',
+    w_pill_connecting:'正在连接…', w_pill_syncing_clock:'正在同步设备时间',
+    w_pill_reconnecting:'重连中', w_pill_unavailable:'不可用',
+
+    w_reason_permission:'没有蓝牙权限', w_reason_permission_fix:'在系统设置里允许「附近设备」',
+    w_reason_adapter:'蓝牙已关闭', w_reason_adapter_fix:'打开手机蓝牙后再试',
+    w_reason_notfound:'扫不到设备', w_reason_notfound_fix:'让设备靠近手机，并确认它已经开机',
+    w_reason_notpaired:'设备还没有配对', w_reason_notpaired_fix:'先在设备的官方 App 里完成配对',
+    w_reason_bound:'设备绑在另一台手机上', w_reason_bound_fix:'先在原来那台手机上解绑',
+    w_reason_occupied:'设备正被其他应用占用', w_reason_occupied_fix:'关掉占用它的应用后再试',
+    w_reason_notpowered:'设备当前没有在工作', w_reason_notpowered_fix:'这个型号只有插着充电线才会开机，插上再试',
+    w_reason_unsupported:'这个固件版本还不支持', w_reason_unsupported_fix:'在设备的官方 App 里升级固件后再试',
+    w_reason_unknown:'暂时用不了', w_reason_unknown_fix:'稍后再试，或换一台设备',
+
+    w_notice_lowbattery:'电量偏低，只剩 %d%%',
+    w_notice_notworn:'设备没有佩戴，戴好后会自动恢复',
+
+    w_hr:'心率', w_spo2:'血氧', w_batt:'电量', w_bpm:'bpm', w_pct:'%', w_none:'—',
+
+    w_group:'健康设备', w_page:'健康设备',
+    w_entry_desc:'配对手环、戒指或手表，把心率和血氧带进记录',
+    w_empty_t:'还没有配对的设备',
+    w_empty_d:'配对手环、戒指或手表，把心率和血氧带进记录。',
+    w_add:'添加设备',
+    w_model:'型号', w_fw:'固件版本', w_conn:'连接状态',
+    w_cap_count:'已支持 %d 项',
+    w_batt_at:'读取于 %s',
+    w_collect_off:'健康数据采集已关闭', w_collect_on:'去开启',
+
+    w_pair_t:'添加设备',
+    w_pair_perm_t:'需要蓝牙权限',
+    w_pair_perm_d:'搜索手环、戒指和手表需要「附近设备」权限。',
+    w_pair_perm_loc:'在 Android 11 及更早的系统上，定位权限要改成「精确位置」，否则扫不到任何设备。',
+    w_pair_allow:'允许扫描', w_pair_settings:'去系统设置',
+    w_pair_scan_t:'正在搜索附近的设备…',
+    w_pair_scan_d:'请戴上设备，并让它靠近手机。',
+    w_pair_found:'找到 %d 台设备', w_pair_signal:'信号 %d',
+    w_pair_stop:'停止搜索', w_pair_btn:'配对',
+    w_pair_pairing:'正在配对…',
+    w_pair_pairing_d:'如果设备有提示，请在它上面确认配对。',
+    w_pair_fail_t:'配对失败',
+    w_pair_fail_d:'设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成配对。',
+    w_pair_empty_t:'没找到设备',
+    w_pair_empty_d:'确认设备已开机、没有被其他应用占用，然后重新搜索。',
+    w_pair_ok:'配对成功', w_pair_again:'重新搜索',
+
+    w_detail_t:'设备详情', w_info_sec:'设备信息',
+    w_ident:'设备标识',
+    w_ident_d:'MAC、序列号等标识只留在本机，不导出也不上传。',
+    w_cap_sec:'可用指标',
+    w_cap_none_t:'这台设备没有可用的健康指标',
+    w_cap_none_d:'它能连上，但没有能读懂的健康数据。',
+    w_cap_unlisted:'没有列出的指标，这台设备不支持。',
+    w_delivery_stream:'实时', w_delivery_snapshot:'按需读取',
+    w_unbind:'解绑设备', w_unbind_t:'解绑这台设备？',
+    w_unbind_d:'解绑后 GoHiking 不再连接这台设备，也不会再读到它的数据。',
+    w_unbind_done:'已解绑',
+
+    w_priv_collect:'采集健康数据',
+    w_priv_collect_d:'关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。',
+    w_priv_collect_off:'当前已关闭，不会连接任何设备。',
+    w_priv_retain:'保留与导出',
+    w_priv_retain_d:'当前版本不保存健康数据：退出 App 就没了，导出备份里也不会有。',
+    w_priv_ident:'设备标识',
+    w_priv_ident_d:'MAC、序列号等标识只留在本机，不导出也不上传。',
+
+    w_demo:'原型演示 · 设备卡状态'
   },
   en: {
     app:'GoHiking', tab_map:'Map', tab_plan:'Plan', tab_hist:'History', tab_me:'Me',
@@ -226,6 +319,7 @@ var STR = {
 
     p14_t:'Settings', p14_ver:'Version',
     g_general:'General', g_alert:'Alerts', g_rec:'Recording', g_unit:'Units', g_map:'Map', g_data:'Data',
+    g_wear:'Health devices', g_privacy:'Privacy',
     g_other:'Other', s_reset:'Restore default settings', s_reset_q:'Restore all settings to their default values?',
     s_lang:'Language', s_lang_v:['Follow system','简体中文','English'],
     s_alert:'Master alert switch', s_voice:'Voice announcement', s_dalert:'Distance alert', s_dval:'Distance interval',
@@ -269,7 +363,83 @@ var STR = {
     p20_arrive:'Arrived', p20_place:'Eagle Cliff Overlook', p20_unknown_place:'Unknown place',
     p20_lat:'Lat', p20_lng:'Lng', p20_thumb:'Target location',
     p20_walked:'Walked', p20_elapsed:'Time', p20_ascent:'Ascent', p20_pace:'Avg pace',
-    p20_again:'Another one', p20_save:'Finish & save', p20_save_plan:'Save as planned route'
+    p20_again:'Another one', p20_save:'Finish & save', p20_save_plan:'Save as planned route',
+
+    /* 健康设备（可穿戴接入层 §9） */
+    w_status_ready:'Connected, values are live',
+    w_status_idle:'Not connected, metrics unavailable',
+    w_status_discovering:'Searching for devices…',
+    w_status_connecting:'Connecting…',
+    w_status_syncing_clock:'Syncing device time, values appear once it is synced',
+    w_status_reconnecting:'Reconnecting, metrics unavailable',
+    w_status_unavailable:'Unavailable: %s',
+    w_pill_ready:'Connected', w_pill_idle:'Not connected', w_pill_discovering:'Searching…',
+    w_pill_connecting:'Connecting…', w_pill_syncing_clock:'Syncing device time',
+    w_pill_reconnecting:'Reconnecting…', w_pill_unavailable:'Unavailable',
+
+    w_reason_permission:'Bluetooth permission is missing', w_reason_permission_fix:'Allow "Nearby devices" in system settings',
+    w_reason_adapter:'Bluetooth is turned off', w_reason_adapter_fix:'Turn Bluetooth on and try again',
+    w_reason_notfound:'No device found', w_reason_notfound_fix:'Move the device closer and make sure it is on',
+    w_reason_notpaired:'Device is not paired', w_reason_notpaired_fix:'Pair it in the vendor app first',
+    w_reason_bound:'Device is bound to another phone', w_reason_bound_fix:'Unbind it on the phone it is paired with',
+    w_reason_occupied:'Another app is using the device', w_reason_occupied_fix:'Close that app and try again',
+    w_reason_notpowered:'The device is not powered on', w_reason_notpowered_fix:'This model only turns on while charging — plug it in',
+    w_reason_unsupported:'This firmware version is not supported yet', w_reason_unsupported_fix:'Update the firmware in the vendor app and try again',
+    w_reason_unknown:'Temporarily unavailable', w_reason_unknown_fix:'Try again later, or use another device',
+
+    w_notice_lowbattery:'Low battery, only %d%% left',
+    w_notice_notworn:'Device not being worn, it resumes once you put it on',
+
+    w_hr:'Heart rate', w_spo2:'Blood oxygen', w_batt:'Battery', w_bpm:'bpm', w_pct:'%', w_none:'—',
+
+    w_group:'Health devices', w_page:'Health devices',
+    w_entry_desc:'Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes',
+    w_empty_t:'No device paired yet',
+    w_empty_d:'Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes.',
+    w_add:'Add device',
+    w_model:'Model', w_fw:'Firmware', w_conn:'Connection',
+    w_cap_count:'%d supported',
+    w_batt_at:'Read at %s',
+    w_collect_off:'Health data collection is off', w_collect_on:'Turn on',
+
+    w_pair_t:'Add device',
+    w_pair_perm_t:'Bluetooth permission needed',
+    w_pair_perm_d:'Searching for a band, ring or watch needs the "Nearby devices" permission.',
+    w_pair_perm_loc:'On Android 11 and earlier, location must be set to "Precise", or no device can be found.',
+    w_pair_allow:'Allow scanning', w_pair_settings:'Open settings',
+    w_pair_scan_t:'Searching for nearby devices…',
+    w_pair_scan_d:'Put the device on and keep it close to your phone.',
+    w_pair_found:'Found %d device(s)', w_pair_signal:'Signal %d',
+    w_pair_stop:'Stop search', w_pair_btn:'Pair',
+    w_pair_pairing:'Pairing…',
+    w_pair_pairing_d:'If the device asks, confirm the pairing on it.',
+    w_pair_fail_t:'Pairing failed',
+    w_pair_fail_d:'The device may be taken by another phone, or it may need to be paired in its own app first.',
+    w_pair_empty_t:'No device found',
+    w_pair_empty_d:'Make sure the device is on and not used by another app, then search again.',
+    w_pair_ok:'Paired', w_pair_again:'Search again',
+
+    w_detail_t:'Device details', w_info_sec:'Device information',
+    w_ident:'Device identifiers',
+    w_ident_d:'MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.',
+    w_cap_sec:'Available metrics',
+    w_cap_none_t:'This device has no health metrics',
+    w_cap_none_d:'It connects, but there is no health data we can read.',
+    w_cap_unlisted:'Metrics that are not listed are not supported by this device.',
+    w_delivery_stream:'Live', w_delivery_snapshot:'Read on demand',
+    w_unbind:'Unbind device', w_unbind_t:'Unbind this device?',
+    w_unbind_d:'GoHiking will stop connecting to this device and stop reading its data.',
+    w_unbind_done:'Device unbound',
+
+    w_priv_collect:'Collect health data',
+    w_priv_collect_d:'When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen.',
+    w_priv_collect_off:'Currently off. No device is connected.',
+    w_priv_retain:'Storage and export',
+    w_priv_retain_d:'This version does not store health data. It is gone when you close the app, and it is not included in your exports or backups.',
+    w_priv_ident:'Device identifiers',
+    w_priv_ident_d:'MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.',
+
+    w_demo:'Prototype demo · device card state'
   }
 };
 
@@ -299,7 +469,23 @@ var S = {
   exp: { running:false, pct:0, done:false },
   imp: { policy:'skip' },
   mapLayer: 'route',
-  picking: false
+  picking: false,
+  /* 健康设备（可穿戴接入层 §9）：rec 是「记录页设备指标卡」的演示状态，
+     同时驱动设备 d1，保证三屏同一状态同一句同一图标。 */
+  wear: {
+    rec: { state:'READY', reason:null, advisory:null, hidden:null },
+    devices: [
+      { id:'d1', name:'智能手环 A5', model:'Smart Band A5', fw:'1.8', batt:68, battAt:'14:32',
+        caps:['HEART_RATE','SPO2','BATTERY'], fixed:null },
+      { id:'d2', name:'运动手环', model:'Band 3', fw:'2.1', batt:null, battAt:null,
+        caps:['HEART_RATE','BATTERY'],
+        fixed:{ state:'UNAVAILABLE', reason:'NOT_BOUND_TO_THIS_PHONE' } },
+      { id:'d3', name:'智能戒指', model:'Smart Ring 01', fw:'—', batt:null, battAt:null,
+        caps:[], fixed:{ state:'IDLE', reason:null } }
+    ],
+    pair: { phase:'perm', name:'智能手环 A5' },
+    cur: 'd1'
+  }
 };
 
 /* 演示用样本记录 */
@@ -339,6 +525,14 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function 
   return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]; }); }
 function nm(o) { return L() === 'en' && o.nameEn ? o.nameEn : o.name; }
 function dif(d) { return DIFF[d] ? DIFF[d][L()] : d; }
+/* 带参数的文案：%s / %d 按出现顺序替换（文案本身仍是 strings.xml 的唯一来源） */
+function tf(k) {
+  var s = t(k), args = Array.prototype.slice.call(arguments, 1), i = 0;
+  return s.replace(/%%|%s|%d/g, function (m) {
+    if (m === '%%') return '@@PCT@@';   /* %% 先占位，避免被后面的替换吃掉 */
+    return i < args.length ? String(args[i++]) : m;
+  }).split('@@PCT@@').join('%');
+}
 
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(sec));
@@ -371,7 +565,8 @@ S.settings = {
   locmode:'high', autopause:false, screenon:true, bg:true,
   udist:'km', ualt:'m', pace:'pace',
   maptype:'std', lw:'mid', photocl:true,
-  crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip'
+  crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip',
+  wearcollect:true   /* 健康数据采集（§9.6） */
 };
 
 /* ---------------- 地图绘制 ---------------- */
@@ -459,6 +654,160 @@ function dialog(title, msg, btns) {
   }).join('');
   return '<div class="dlg"><div class="box"><div class="t">' + esc(title) + '</div>' +
     (msg ? '<div class="m">' + msg + '</div>' : '') + '<div class="b">' + b + '</div></div></div>';
+}
+
+/* ============================================================
+   健康设备（可穿戴接入层 §9）
+   —— 状态词汇表是**唯一口径**：记录页 / 设备列表 / 设备详情 三屏共用
+      下面的 wearStatusText() / wearStatusIcon()，措辞与图标不许各屏自造。
+   ============================================================ */
+
+/* 不可用原因 → 短句 + 行动句 + 图标（§9.0.3） */
+var WEAR_REASONS = [
+  ['PERMISSION_MISSING',      'w_reason_permission',  'w_reason_permission_fix',  'lock'],
+  ['ADAPTER_OFF',             'w_reason_adapter',     'w_reason_adapter_fix',     'btoff'],
+  ['NOT_DISCOVERABLE',        'w_reason_notfound',    'w_reason_notfound_fix',    'searchoff'],
+  ['NOT_PAIRED',              'w_reason_notpaired',   'w_reason_notpaired_fix',   'unlink'],
+  ['NOT_BOUND_TO_THIS_PHONE', 'w_reason_bound',       'w_reason_bound_fix',       'phone'],
+  ['HOST_OCCUPIED',           'w_reason_occupied',    'w_reason_occupied_fix',    'apps'],
+  ['DEVICE_NOT_POWERED',      'w_reason_notpowered',  'w_reason_notpowered_fix',  'power'],
+  ['UNSUPPORTED',             'w_reason_unsupported', 'w_reason_unsupported_fix', 'block'],
+  ['UNKNOWN',                 'w_reason_unknown',     'w_reason_unknown_fix',     'help']
+];
+function wearReason(reason) {
+  var r = WEAR_REASONS.filter(function (x) { return x[0] === reason; })[0] || WEAR_REASONS[8];
+  return { text: t(r[1]), fix: t(r[2]), icon: r[3] };
+}
+/* 状态整句（三屏共用；不可用时把原因短句嵌进去） */
+function wearStatusText(state, reason) {
+  if (state === 'UNAVAILABLE') return tf('w_status_unavailable', wearReason(reason).text);
+  return t('w_status_' + String(state).toLowerCase());
+}
+/* 状态图标（三屏共用） */
+function wearStatusIcon(state) {
+  if (state === 'UNAVAILABLE') return 'warn';
+  return { READY:'okcirc', IDLE:'btoff', DISCOVERING:'search', CONNECTING:'bt',
+           SYNCING_CLOCK:'clock', RECONNECTING:'refresh' }[state] || 'warn';
+}
+/* 状态胶囊用的短词 */
+function wearPillText(state) { return t('w_pill_' + String(state).toLowerCase()); }
+function wearPillCls(state) {
+  return state === 'READY' ? 'b' : (state === 'UNAVAILABLE' ? 'r' : 'n');
+}
+/* 健康能力 → 名称 / 图标 / 单位 / 取值形态（§3.1 只有 4 个健康能力） */
+var WEAR_CAPS = {
+  HEART_RATE:  { icon:'heart',   unit:'w_bpm', delivery:'w_delivery_stream' },
+  SPO2:        { icon:'drop',    unit:'w_pct', delivery:'w_delivery_stream' },
+  BATTERY:     { icon:'battery', unit:'w_pct', delivery:'w_delivery_snapshot' },
+  DEVICE_INFO: { icon:'info',    unit:null,    delivery:'w_delivery_snapshot' }
+};
+function wearCapMeta(cap) { return WEAR_CAPS[cap] || { icon:'info', unit:null, delivery:'w_delivery_snapshot' }; }
+
+/* 设备清单（「没有设备」演示态下全部隐藏 ⇒ 空状态） */
+function wearDevices() { return S.wear.rec.hidden === 'nodevice' ? [] : S.wear.devices; }
+/* 单台设备当前的状态：d1 跟随记录页演示状态（保证三屏一致），其余固定 */
+function wearDeviceState(d) {
+  if (d.fixed) return { state:d.fixed.state, reason:d.fixed.reason, advisory:null };
+  return { state:S.wear.rec.state, reason:S.wear.rec.reason, advisory:S.wear.rec.advisory };
+}
+/* 指标取值：非 READY 一律「—」，绝不显示冻结值（§9.0.4） */
+function wearMetricValue(cap, state, d) {
+  if (state !== 'READY' || !d) return null;
+  if (cap === 'HEART_RATE') return '72';
+  if (cap === 'SPO2') return '97';
+  if (cap === 'BATTERY') return (d.batt == null ? null : String(d.batt));
+  return null;
+}
+/* 设备侧提示（低电量 / 未佩戴）：只在已连接时出现 */
+function wearAdvisory(adv) {
+  if (!adv) return null;
+  if (adv === 'lowbattery') return { text: tf('w_notice_lowbattery', 68), icon:'battery', cls:'warn' };
+  if (adv === 'notworn') return { text: t('w_notice_notworn'), icon:'watchoff', cls:'warn' };
+  return null;
+}
+/* 状态行（三屏共用的同一段） */
+function wearStatusRow(state, reason, advisory) {
+  var h = '<div class="w-status' + (state === 'UNAVAILABLE' ? ' bad' : '') + '">' +
+    ic(wearStatusIcon(state), 'ic') + '<span>' + esc(wearStatusText(state, reason)) + '</span></div>';
+  var a = wearAdvisory(advisory);
+  if (a) h += '<div class="w-status ' + a.cls + '">' + ic(a.icon, 'ic') + '<span>' + esc(a.text) + '</span></div>';
+  return h;
+}
+/* 指标块：数值 + 单位 + 标签；无值显示「—」 */
+function wearMetricBlock(cap, state, d) {
+  var meta = wearCapMeta(cap);
+  var v = wearMetricValue(cap, state, d);
+  var cls = v == null ? 'v none' : 'v';
+  var label = cap === 'HEART_RATE' ? 'w_hr' : (cap === 'SPO2' ? 'w_spo2' : 'w_batt');
+  return '<div class="m">' +
+    '<div class="' + cls + '">' + (v == null ? t('w_none') : esc(v)) +
+      (v == null || !meta.unit ? '' : '<span class="u">' + esc(t(meta.unit)) + '</span>') + '</div>' +
+    '<div class="k">' + esc(t(label)) + '</div>' +
+    '</div>';
+}
+/* 记录页 · 设备指标卡（§9.1）。没有设备 / 采集关闭 ⇒ 整块不画 */
+function wearCard() {
+  var devs = wearDevices();
+  if (!devs.length) return '';
+  if (!S.settings.wearcollect || S.wear.rec.hidden === 'collect') return '';
+  var d = devs[0];
+  var st = S.wear.rec.state;
+  return '<div class="wearcard">' +
+    '<div class="w-head">' + ic(wearStatusIcon(st), 'ic') +
+      '<span class="nm">' + esc(d.name) + '</span></div>' +
+    '<div class="w-line"></div>' +
+    '<div class="w-metrics">' +
+      wearMetricBlock('HEART_RATE', st, d) +
+      wearMetricBlock('SPO2', st, d) +
+      wearMetricBlock('BATTERY', st, d) +
+    '</div>' +
+    '<div class="w-line"></div>' +
+    wearStatusRow(st, S.wear.rec.reason, S.wear.rec.advisory) +
+    '</div>';
+}
+/* 记录页的「原型演示」条：走查 12 个状态 / 9 种不可用原因 */
+function wearDemoBar() {
+  var v = S.wear.rec.hidden
+    ? 'OFF:' + S.wear.rec.hidden
+    : (S.wear.rec.advisory
+        ? 'READY:' + S.wear.rec.advisory
+        : (S.wear.rec.reason ? 'UNAVAILABLE:' + S.wear.rec.reason : S.wear.rec.state));
+  var groups = [
+    ['连接状态', [
+      ['IDLE', '未连接 / Not connected'],
+      ['DISCOVERING', '扫描中 / Searching'],
+      ['CONNECTING', '连接中 / Connecting'],
+      ['SYNCING_CLOCK', '正在同步设备时间 / Syncing device time'],
+      ['READY', '已连接可用 / Connected'],
+      ['RECONNECTING', '重连中 / Reconnecting']
+    ]],
+    ['不可用（9 种原因）', [
+      ['UNAVAILABLE:PERMISSION_MISSING', '未授权 / Permission missing'],
+      ['UNAVAILABLE:ADAPTER_OFF', '蓝牙关闭 / Bluetooth off'],
+      ['UNAVAILABLE:NOT_DISCOVERABLE', '扫不到 / Not found'],
+      ['UNAVAILABLE:NOT_PAIRED', '未配对 / Not paired'],
+      ['UNAVAILABLE:NOT_BOUND_TO_THIS_PHONE', '绑在别的手机 / Bound elsewhere'],
+      ['UNAVAILABLE:HOST_OCCUPIED', '被别的 App 占用 / Host occupied'],
+      ['UNAVAILABLE:DEVICE_NOT_POWERED', '设备不工作 / Not powered'],
+      ['UNAVAILABLE:UNSUPPORTED', '协议不支持 / Unsupported'],
+      ['UNAVAILABLE:UNKNOWN', '原因未知 / Unknown']
+    ]],
+    ['设备提示', [
+      ['READY:lowbattery', '低电量 / Low battery'],
+      ['READY:notworn', '未佩戴 / Not worn']
+    ]],
+    ['整卡不画', [
+      ['OFF:collect', '采集开关关闭 / Collection off'],
+      ['OFF:nodevice', '没有设备 / No device']
+    ]]
+  ];
+  var opts = groups.map(function (g) {
+    return '<optgroup label="' + esc(g[0]) + '">' + g[1].map(function (o) {
+      return '<option value="' + o[0] + '"' + (o[0] === v ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('') + '</optgroup>';
+  }).join('');
+  return '<div class="demo"><span class="lb">' + esc(t('w_demo')) + '</span>' +
+    '<select id="wearStateSel">' + opts + '</select></div>';
 }
 
 /* ================= 页面 ================= */
@@ -789,6 +1138,9 @@ pages.p08 = function () {
           '<div class="cap">' + t('p08_steps') + '</div></div>' +
       '</div>' +
     '</div>' +
+    /* 设备指标卡（§9.1）：没有设备 / 采集关闭 ⇒ 整块不画；下面那行是原型演示条 */
+    wearCard() +
+    wearDemoBar() +
     '<div class="recctrl">' +
       '<button data-act="mark">' + ic('drop') + '<span>' + t('p08_mark') + '</span></button>' +
       '<button class="main" data-act="pause">' + ic(r.paused ? 'play' : 'pause') +
@@ -1040,6 +1392,13 @@ var SETCFG = [
     {k:'expsingle', type:'btn', label:'s_expsingle', go:'p16'},
     {k:'expzip', type:'btn', label:'s_expzip', go:'p16'},
     {k:'impbtn', type:'btn', label:'s_impbtn', go:'p17'} ]},
+  /* 健康设备（可穿戴接入层 §9.2 / §9.6）：设备管理入口 + 隐私分组 */
+  { g:'g_wear', items:[
+    {k:'weardev', type:'link', label:'w_group', desc:'w_entry_desc', go:'p22'} ]},
+  { g:'g_privacy', items:[
+    {k:'wearcollect', type:'sw', label:'w_priv_collect', desc:'w_priv_collect_d'},
+    {k:'wearretain', type:'note', label:'w_priv_retain', desc:'w_priv_retain_d'},
+    {k:'wearident', type:'note', label:'w_priv_ident', desc:'w_priv_ident_d'} ]},
   /* 「关于」组已迁到「我的」页（P-21，v0.6.2）；末组改「其他」，只留「恢复默认」 */
   { g:'g_other', items:[
     {k:'reset', type:'act', label:'s_reset', act:'resetdefault'} ]}
@@ -1051,12 +1410,23 @@ pages.p14 = function () {
   SETCFG.forEach(function (grp) {
     html += '<div class="sec-title">' + t(grp.g) + '</div><div class="card">';
     grp.items.forEach(function (it) {
-      html += '<div class="rowline"><div class="lb"><div class="t">' + t(it.label) + '</div>';
+      /* 入口行（link）：整行可点，右侧只放箭头 */
+      var rowAttr = it.type === 'link' ? ' data-go="' + it.go + '" style="cursor:pointer"' : '';
+      html += '<div class="rowline"' + rowAttr + '><div class="lb"><div class="t">' + t(it.label) + '</div>';
       if (it.k === 'aval') html += '<div class="s">' + t('s_alert_note') + '</div>';
+      if (it.desc) html += '<div class="s">' + t(it.desc) + '</div>';
+      /* 采集开关关闭时补一句当前态（§9.6） */
+      if (it.k === 'wearcollect' && !S.settings.wearcollect) {
+        html += '<div class="s">' + t('w_priv_collect_off') + '</div>';
+      }
       html += '</div>';
       if (it.type === 'sw') {
         html += '<div class="sw' + (S.settings[it.k] ? ' on' : '') + '" data-act="sw" data-k="' + it.k +
                 '"><i></i></div>';
+      } else if (it.type === 'note') {
+        /* 纯说明块：没有控件 */
+      } else if (it.type === 'link') {
+        html += '<div class="vl">' + ic('chevR', 'chev') + '</div>';
       } else if (it.type === 'sel') {
         var opts = t(it.opts), v = S.settings[it.k];
         var idx = (it.k === 'lang') ? (S.settings.lang === 'en' ? 2 : 0) : ['high','std','km','m','pace','thin','GCJ-02','gpx','skip'].indexOf(v);
@@ -1354,6 +1724,173 @@ function photoStrip(active) {
   return out;
 }
 
+/* ============================================================
+   P-22 健康设备（§9.2）
+   ============================================================ */
+pages.p22 = function () {
+  var devs = wearDevices();
+  var html = appbar(t('w_page'), '', 'p14');
+  /* 采集关闭提示条（§9.2） */
+  if (!S.settings.wearcollect) {
+    html += '<div class="notice">' + ic('info', 'ic') +
+      '<span class="tx">' + esc(t('w_collect_off')) + '</span>' +
+      '<button class="act" data-act="wearcollecton">' + esc(t('w_collect_on')) + '</button></div>';
+  }
+  if (!devs.length) {
+    /* 空状态：没有设备（不画占位卡，只给引导） */
+    html += '<div class="empty">' +
+      '<div class="ic">' + ic('wear') + '</div>' +
+      '<div class="t">' + esc(t('w_empty_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_empty_d')) + '</div>' +
+      '<div style="margin-top:22px">' +
+      '<button class="btn pri" data-go="p23">' + ic('plus') + esc(t('w_add')) + '</button>' +
+      '</div></div>';
+    return '<div class="page">' + html + '</div>';
+  }
+  /* 设备列表 */
+  html += '<div class="card" style="margin-top:12px">' + devs.map(function (d, i) {
+    var s = wearDeviceState(d);
+    var capIcons = d.caps.map(function (c) { return ic(wearCapMeta(c).icon); }).join('');
+    var batt = d.batt == null ? t('w_none') : d.batt + '%';
+    return '<div class="wdev" data-act="opendev" data-i="' + i + '">' +
+      '<div class="w-ico">' + ic('wear') + '</div>' +
+      '<div class="main">' +
+        '<div class="nm">' + esc(d.name) + '</div>' +
+        '<div class="st' + (s.state === 'UNAVAILABLE' ? ' bad' : '') + '">' + ic(wearStatusIcon(s.state), 'ic') +
+          '<span>' + esc(wearStatusText(s.state, s.reason)) + '</span></div>' +
+        '<div class="kv"><span>' + esc(t('w_model')) + ' <b>' + esc(d.model) + '</b></span>' +
+          '<span>' + esc(t('w_fw')) + ' <b>' + esc(d.fw) + '</b></span>' +
+          '<span>' + esc(t('w_batt')) + ' <b>' + esc(batt) + '</b></span>' +
+          (d.battAt ? '<span>' + esc(tf('w_batt_at', d.battAt)) + '</span>' : '') + '</div>' +
+        '<div class="kv"><span class="capi">' + capIcons + '</span>' +
+          '<span>' + esc(tf('w_cap_count', d.caps.length)) + '</span></div>' +
+      '</div>' + ic('chevR', 'chev') + '</div>';
+  }).join('') + '</div>';
+  /* 底部操作区（只留「添加设备」） */
+  html += acts([{ label:t('w_add'), go:'p23', cls:'pri', icon:'plus' }]);
+  return '<div class="page">' + html + '</div>';
+};
+
+/* ============================================================
+   P-23 添加设备 / 配对流程（§9.3）—— 四个子态：权限 / 扫描 / 配对中 / 失败
+   ============================================================ */
+pages.p23 = function () {
+  var ph = S.wear.pair.phase;
+  var html = appbar(t('w_pair_t'), '', 'p22');
+  if (ph === 'perm') {
+    html += '<div class="pairwrap">' +
+      '<div class="ic">' + ic('lock') + '</div>' +
+      '<div class="t">' + esc(t('w_pair_perm_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_pair_perm_d')) + '</div>' +
+      '<div class="d2">' + esc(t('w_pair_perm_loc')) + '</div>' +
+      '</div>' +
+      acts([{ label:t('w_pair_allow'), act:'pairallow', cls:'pri' }]) +
+      '<div style="padding:0 16px 24px;text-align:center">' +
+      '<button class="btn ghost sm" data-act="nop">' + esc(t('w_pair_settings')) + '</button></div>';
+  } else if (ph === 'scan') {
+    html += '<div class="pairwrap">' +
+      '<div class="spin"></div>' +
+      '<div class="t">' + esc(t('w_pair_scan_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_pair_scan_d')) + '</div>' +
+      '</div>' +
+      '<div class="card"><div class="rowline"><div class="lb"><div class="t">' +
+        esc(tf('w_pair_found', 2)) + '</div></div></div>' +
+      '<div class="found"><div class="f-ico">' + ic('wear') + '</div>' +
+        '<div class="f-main"><div class="f-nm">智能手环 A5</div>' +
+        '<div class="f-sg">' + esc(tf('w_pair_signal', -58)) + '</div></div>' +
+        '<button class="f-btn" data-act="pairpick" data-n="智能手环 A5">' + esc(t('w_pair_btn')) + '</button></div>' +
+      '<div class="found"><div class="f-ico">' + ic('wear') + '</div>' +
+        '<div class="f-main"><div class="f-nm">智能戒指</div>' +
+        '<div class="f-sg">' + esc(tf('w_pair_signal', -71)) + '</div></div>' +
+        '<button class="f-btn" data-act="pairpick" data-n="智能戒指">' + esc(t('w_pair_btn')) + '</button></div>' +
+      '</div>' +
+      acts([{ label:t('w_pair_stop'), act:'pairstop' }]);
+  } else if (ph === 'pairing') {
+    html += '<div class="pairwrap">' +
+      '<div class="spin"></div>' +
+      '<div class="t">' + esc(t('w_pair_pairing')) + '</div>' +
+      '<div class="d">' + esc(S.wear.pair.name) + '</div>' +
+      '<div class="d2">' + esc(t('w_pair_pairing_d')) + '</div>' +
+      '</div>' +
+      '<div class="demo"><span class="lb">原型演示</span>' +
+      '<button class="btn ghost sm" data-act="pairfail">模拟配对失败</button>' +
+      '<button class="btn ghost sm" data-act="pairok">' + esc(t('w_pair_ok')) + '</button></div>';
+  } else if (ph === 'failed') {
+    html += '<div class="pairwrap">' +
+      '<div class="ic">' + ic('warn') + '</div>' +
+      '<div class="t">' + esc(t('w_pair_fail_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_pair_fail_d')) + '</div>' +
+      '</div>' +
+      acts([{ label:t('back'), act:'pairback' }, { label:t('w_pair_again'), act:'pairretry', cls:'pri' }]);
+  } else { /* 没找到设备 */
+    html += '<div class="pairwrap">' +
+      '<div class="ic">' + ic('search') + '</div>' +
+      '<div class="t">' + esc(t('w_pair_empty_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_pair_empty_d')) + '</div>' +
+      '</div>' +
+      acts([{ label:t('back'), act:'pairback' }, { label:t('w_pair_again'), act:'pairretry', cls:'pri' }]);
+  }
+  return '<div class="page">' + html + '</div>';
+};
+
+/* ============================================================
+   P-24 设备详情（§9.4）
+   ============================================================ */
+pages.p24 = function () {
+  var devs = wearDevices();
+  var d = devs.filter(function (x) { return x.id === S.wear.cur; })[0] || devs[0];
+  if (!d) return '<div class="page">' + appbar(t('w_detail_t'), '', 'p22') + '</div>';
+  var s = wearDeviceState(d);
+  var html = appbar(t('w_detail_t'), '', 'p22');
+  /* 头部卡：设备名 + 状态胶囊 + 状态行（与记录页同一句） */
+  html += '<div class="card" style="margin:12px"><div class="whead">' +
+    '<div class="w-ico">' + ic('wear') + '</div>' +
+    '<div class="wh-main"><div class="nm">' + esc(d.name) + '</div>' +
+    '<div class="st' + (s.state === 'UNAVAILABLE' ? ' bad' : '') + '">' + ic(wearStatusIcon(s.state), 'ic') +
+    '<span>' + esc(wearStatusText(s.state, s.reason)) + '</span></div></div>' +
+    '<span class="tag ' + wearPillCls(s.state) + ' pill">' + esc(wearPillText(s.state)) + '</span>' +
+    '</div>' +
+    (s.state === 'UNAVAILABLE'
+      ? '<div class="fx" style="padding:0 14px 13px">' + esc(wearReason(s.reason).fix) + '</div>' : '') +
+    '</div>';
+  /* 设备信息 */
+  html += '<div class="sec-title">' + esc(t('w_info_sec')) + '</div><div class="card">' +
+    '<div class="rowline"><div class="lb"><div class="t">' + esc(t('w_model')) + '</div></div>' +
+      '<div class="vl">' + esc(d.model) + '</div></div>' +
+    '<div class="rowline"><div class="lb"><div class="t">' + esc(t('w_fw')) + '</div></div>' +
+      '<div class="vl">' + esc(d.fw) + '</div></div>' +
+    '<div class="rowline"><div class="lb"><div class="t">' + esc(t('w_conn')) + '</div></div>' +
+      '<div class="vl">' + esc(wearPillText(s.state)) + '</div></div>' +
+    '<div class="rowline"><div class="lb"><div class="t">' + esc(t('w_ident')) + '</div>' +
+      '<div class="s">' + esc(t('w_ident_d')) + '</div></div></div>' +
+    '</div>';
+  /* 可用指标（只列已映射的健康能力 + 「已支持 N 项」） */
+  html += '<div class="sechead"><span>' + esc(t('w_cap_sec')) + '</span>' +
+    '<span class="cnt">' + esc(tf('w_cap_count', d.caps.length)) + '</span></div>';
+  if (!d.caps.length) {
+    html += '<div class="card"><div class="capempty">' +
+      '<div class="ic">' + ic('info') + '</div>' +
+      '<div class="t">' + esc(t('w_cap_none_t')) + '</div>' +
+      '<div class="d">' + esc(t('w_cap_none_d')) + '</div></div></div>';
+  } else {
+    html += '<div class="card">' + d.caps.map(function (c) {
+      var meta = wearCapMeta(c);
+      var v = wearMetricValue(c, s.state, d);
+      var val = v == null ? t('w_none') : v + (meta.unit ? ' ' + t(meta.unit) : '');
+      var del = t(meta.delivery);
+      if (c === 'BATTERY' && d.battAt) del += ' · ' + tf('w_batt_at', d.battAt);
+      return '<div class="caprow">' + ic(meta.icon, 'c-ico') +
+        '<span class="c-nm">' + esc(t(c === 'HEART_RATE' ? 'w_hr' : (c === 'SPO2' ? 'w_spo2' : 'w_batt'))) + '</span>' +
+        '<span class="c-v' + (v == null ? ' none' : '') + '">' + esc(val) + '</span>' +
+        '<span class="c-d">' + esc(del) + '</span></div>';
+    }).join('') +
+    '<div class="caphint">' + esc(t('w_cap_unlisted')) + '</div></div>';
+  }
+  /* 破坏性操作：解绑（需二次确认） */
+  html += acts([{ label:t('w_unbind'), act:'unbind', cls:'red' }]);
+  return '<div class="page">' + html + '</div>';
+};
+
 /* ---------------- 渲染 ---------------- */
 var view = document.getElementById('view');
 var overlay = document.getElementById('overlay');
@@ -1469,6 +2006,8 @@ function addMarker(type, label) {
 function go(p) {
   if (p === 'p08' && !S.rec.active) { /* 直接进入时保持状态 */ }
   S.page = p;
+  /* 每次进入配对流程都从「权限检查」开始（§9.3：先进页面先查权限） */
+  if (p === 'p23') S.wear.pair.phase = 'perm';
   if (p !== 'p12') S.sheetCluster = null;
   if (p === 'p13') { /* fullscreen */ }
   window.scrollTo(0, 0);
@@ -1665,10 +2204,47 @@ function handle(act, el, ev) {
       S.settings = { lang:S.settings.lang, alert:true, voice:true, dalert:true, dval:100, aalert:true,
                      aval:100, vibe:true, locmode:'high', autopause:false, screenon:true, bg:true,
                      udist:'km', ualt:'m', pace:'pace', maptype:'std', lw:'mid', photocl:true,
-                     crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip' };
+                     crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip',
+                     wearcollect:true };
       closeDlg(); render();
       toast(L() === 'en' ? 'Settings restored' : '已恢复默认设置'); break;
 
+    /* 健康设备（可穿戴接入层 §9） */
+    case 'opendev': {
+      var dev = wearDevices()[parseInt(i, 10)];
+      if (!dev) break;
+      S.wear.cur = dev.id; go('p24'); break;
+    }
+    case 'wearcollecton':
+      S.settings.wearcollect = true; render();
+      toast(L() === 'en' ? 'Health data collection is on' : '已开启健康数据采集'); break;
+    /* 配对流程（§9.3） */
+    case 'pairallow': S.wear.pair.phase = 'scan'; render(); break;
+    case 'pairstop': S.wear.pair.phase = 'empty'; render(); break;
+    case 'pairpick':
+      S.wear.pair.name = el.getAttribute('data-n') || '智能手环 A5';
+      S.wear.pair.phase = 'pairing'; render(); break;
+    case 'pairfail': S.wear.pair.phase = 'failed'; render(); break;
+    /* 配对成功：Toast + 自动回健康设备页（§9.3） */
+    case 'pairok':
+      S.wear.pair.phase = 'perm';
+      toast(t('w_pair_ok'));
+      go('p22'); break;
+    case 'pairretry': S.wear.pair.phase = 'scan'; render(); break;
+    case 'pairback': S.wear.pair.phase = 'scan'; go('p22'); break;
+    /* 解绑（破坏性操作：二次确认） */
+    case 'unbind':
+      overlay.insertAdjacentHTML('beforeend', dialog(t('w_unbind_t'), '<div>' + esc(t('w_unbind_d')) + '</div>',
+        [{ label:t('cancel'), act:'closedlg' },
+         { label:t('w_unbind'), act:'dounbind', cls:'dgr' }]));
+      break;
+    case 'dounbind': {
+      var did = S.wear.cur;
+      S.wear.devices = S.wear.devices.filter(function (x) { return x.id !== did; });
+      closeDlg();
+      toast(t('w_unbind_done'));
+      go('p22'); break;
+    }
     /* 导出 */
     case 'cancelxp':
       overlay.insertAdjacentHTML('beforeend', dialog(t('p16_t'), '<div>' + t('p16_cancel_q') + '</div>',
@@ -1692,6 +2268,9 @@ function handle(act, el, ev) {
       S.rec = { active:false, paused:false, sec:0, dist:0, asc:0, desc:0, steps:0, alt:120,
                 markers:[], name:'梧桐山', note:'', lastD:0, lastA:0, lastDE:0 };
       S.perms = { loc:false, notif:false, sensor:false, media:false };
+      S.settings.wearcollect = true;
+      S.wear.rec = { state:'READY', reason:null, advisory:null, hidden:null };
+      S.wear.pair = { phase:'perm', name:'智能手环 A5' };
       stopTimer();
       toast(L() === 'en' ? 'Demo data restored' : '演示数据已重置'); go('p01'); break;
   }
@@ -1732,6 +2311,32 @@ document.addEventListener('input', function (ev) {
 var _go = go;
 go = function (p) { if (p !== 'p16') { clearInterval(expTimer); } _go(p); };
 
+/* select 的变更单独走 change 事件（点击事件由 [data-act] 分发，不能沾 select，否则下拉会被重绘打断） */
+document.addEventListener('change', function (ev) {
+  var el = ev.target;
+  if (!el || !el.id) return;
+  if (el.id === 'wearStateSel') {
+    var parts = el.value.split(':');
+    var st = parts[0], extra = parts[1] || '';
+    var rec = S.wear.rec;
+    if (st === 'OFF') {
+      rec.hidden = extra;
+      rec.state = 'READY'; rec.reason = null; rec.advisory = null;
+      /* 「采集开关关闭」同时把全局开关也拨到关 —— 三屏一致 */
+      if (extra === 'collect') S.settings.wearcollect = false;
+    } else {
+      rec.hidden = null;
+      /* 离开「采集开关关闭」演示态 ⇒ 把全局开关拨回来，卡片才画得出来 */
+      S.settings.wearcollect = true;
+      if (st === 'UNAVAILABLE') { rec.state = 'UNAVAILABLE'; rec.reason = extra; rec.advisory = null; }
+      else if (extra === 'lowbattery' || extra === 'notworn') {
+        rec.state = 'READY'; rec.reason = null; rec.advisory = extra;
+      } else { rec.state = st; rec.reason = null; rec.advisory = null; }
+    }
+    render();
+  }
+});
+
 /* ---------------- 侧栏 ---------------- */
 var PAGES = [
   ['p01','P-01','权限引导页'], ['p02','P-02','首页地图'], ['p03','P-03','计划 · 选点页'],
@@ -1740,7 +2345,8 @@ var PAGES = [
   ['p10','P-10','运动记录列表'], ['p11','P-11','运动记录详情'], ['p12','P-12','照片地图'],
   ['p13','P-13','全屏媒体查看器'], ['p14','P-14','设置'], ['p15','P-15','关于'],
   ['p16','P-16','导出进度'], ['p17','P-17','导入预览'], ['p18','P-18','导入结果'],
-  ['p19','P-19','盲步行走页'], ['p20','P-20','盲步揭晓面板'], ['p21','P-21','个人信息页']
+  ['p19','P-19','盲步行走页'], ['p20','P-20','盲步揭晓面板'], ['p21','P-21','个人信息页'],
+  ['p22','P-22','健康设备'], ['p23','P-23','添加设备（配对）'], ['p24','P-24','设备详情']
 ];
 function buildSide() {
   var box = document.getElementById('plist');

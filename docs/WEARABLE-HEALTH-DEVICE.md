@@ -1,0 +1,1350 @@
+# 可穿戴健康设备接入层 · 开发设计（GoHiking）
+
+| 项目 | 内容 |
+| --- | --- |
+| 文档名称 | 可穿戴健康设备接入层开发设计 |
+| 文档版本 | v2.3 |
+| 文档状态 | **初稿（未实施）**。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 最后更新 | 2026-11-16 |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.31** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.28** |
+| 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
+| 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
+| 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
+
+---
+
+## 1. 定位与范围
+
+### 1.1 要解决的问题
+
+让 GoHiking 能接入**用户自己带的**健康硬件（戒指、手环、手表），把生理指标带进登山记录。
+
+但这类硬件的现实（全部来自 JRing 实测，协议已还原到 L3）：
+
+| 现实 | 对设计的要求 |
+| --- | --- |
+| **每家协议都不同**（私有帧 / 标准 BLE 服务 / 文件导出） | 厂商无关的领域模型 + 可插拔驱动 |
+| **能力由设备自己声明**，且各家的「声明方式」不同（位图 / 服务清单 / 文件字段） | 能力来源要可插拔，且**只映射健康数据** |
+| **设备时钟可能偏差巨大**（实测 ≈16.8 天） | 时间同步是接入的强制步骤，且要**复读确认** |
+| **设备可能只在特定状态下在线**（未开机 / 未佩戴 / 故障） | 连接前置条件必须可解释 |
+| **有些指标要"开测量"才有**（心率/血氧/ECG） | 能力描述里要带「需测量窗口」 |
+| **有的设备根本没有时钟**（标准 BLE HRS 不带时间戳） | 采样时间模型要容忍「无设备时间」 |
+| **要账号/密钥/绑定**（厂商 SDK 普遍如此） | 鉴权是驱动内部的事，通用层不管 |
+
+### 1.2 明确不做
+
+- 不做通用健康平台、不聚合多品牌云账号
+- 不做表盘/通知/消息推送/OTA/门禁卡 —— 能力位图里这类位**直接不映射**
+- 不做逆向第三方 App 作为产品前提
+- **不做「导入厂商导出文件」这条路**（所有者 2026-11-16 裁定）⇒ 接入**只有直连一条路**
+
+---
+
+## 2. 实测教训（设计依据）
+
+| # | 教训 | 出处 |
+| --- | --- | --- |
+| 1 | 设备时钟偏差可达 **16.8 天**；不自行同步则历史数据时间戳整体偏，**数值看着合理所以看不出来** | JRing 实测 |
+| 2 | ⚠️ **实测那枚 JRing 戒指「只有插着充电线才开 BLE」**（拔线 20 s 内失联且完全不广播，即使电池读数 100%、佩戴中）—— 经所有者 2026-11-16 判定为**该枚设备的个体硬件故障**，**不作为协议结论、也不作为品类通例**；本设计按**正常可穿戴硬件**（戴着、不充电、可连续工作与测量）设计 | JRing 实测 + 所有者裁定 |
+| 3 | 厂商私有帧会**原样回显写命令作 ACK**，ACK 与业务数据同首字节 ⇒ 需按「与上次写内容相同」来区分 | JRing 实测 |
+| 4 | 心率/血氧/ECG 必须**先开测量**才有数据，且**没有就绪信号**，要等首帧 | JRing 实测 |
+| 5 | 能力自描述里**混着大量非健康功能**（表盘/通知/门禁卡/隐藏开关） | JRing 96 位位图 |
+| 6 | **「设备没上报」与「值是 0」必须可区分**（SDK 里写死 0 的字段实际是设备没报） | JRing 实测 |
+| 7 | 私有协议**无版本协商**，固件升级可能改帧格式 | JRing 实测 |
+| 8 | API ≤30 上 BLE 扫描需要**精确定位**权限；只有「大致位置」⇒ 扫不到任何设备且**无提示** | 平台行为 |
+| 9 | **单主机绑定**：设备绑在别的手机上就连不上 | JRing 实测 |
+| 10 | 该固件的**充电标志位恒为 1**（厂商缺陷，官方 App 因此永远显示「充电中」） | JRing 实测 + SDK 语义 |
+
+---
+
+## 3. 领域模型
+
+> 放在 `core:wearable/domain`，**不放 `core:model`**（健康类型只有一个消费者，多建一个包反而制造两份口径）。
+> 遵循仓库约定：**枚举即协议**（`wire()` / `fromWire()` / `UNKNOWN` 兜底）、可选字段带默认值、纯 Kotlin 无 Android 依赖。
+
+### 3.1 能力（v1 只留真正有消费者的）
+
+```kotlin
+/**
+ * 健康数据能力。**只表达健康数据**，不表达手表功能（表盘/通知/门禁卡等位不映射进来）。
+ * 枚举即协议：持久化/导出用 wire()，解析用 fromWire()，未知值降级为 UNKNOWN。
+ */
+enum class HealthCapability {
+    HEART_RATE,
+    SPO2,
+    BATTERY,
+    DEVICE_INFO,
+    UNKNOWN,                       // 未知/未来能力：按 UNKNOWN 降级，不崩
+    ;
+    fun wire(): String = name
+    companion object {
+        fun fromWire(raw: String?): HealthCapability =
+            entries.firstOrNull { it.name == raw } ?: UNKNOWN
+    }
+}
+```
+
+> **候选扩展**（等有真实消费者再加进枚举）：`BLOOD_PRESSURE` `TEMPERATURE` `ECG` `SLEEP` `STEPS` `DISTANCE` `CALORIES` `CHARGING_STATE` `SIGNAL_RSSI`。
+> ⚠️ **`STEPS` / `DISTANCE` / `CALORIES` 不进 v1 枚举** —— 这三项已有权威来源（`TripStats` / `TripEntity`），
+> 引入第二个来源就是 D-37「一个指标、一个公式、一个口径」被打破（见 §11）。
+
+### 3.2 能力规格（只两件事）
+
+```kotlin
+/** 数据形态。 */
+enum class Delivery { STREAM, SNAPSHOT }
+
+/**
+ * 能力的采集规格（只有两个字段；单位放 UI 层，见 §9）。
+ * 测量窗口秒数是**驱动元数据**，不进领域模型。
+ */
+data class HealthCapabilitySpec(
+    val capability: HealthCapability,
+    val delivery: Delivery,
+    /** 是否需要先「开测量」再等首帧（如心率/血氧/ECG）。 */
+    val requiresMeasurementWindow: Boolean = false,
+)
+```
+
+### 3.3 样本
+
+```kotlin
+/** 一条指标样本。 */
+data class HealthSample(
+    val capability: HealthCapability,
+    /** ⭐ 可空：null = 设备未上报（≠ 值是 0）。 */
+    val value: Double?,
+    /** 设备侧时间；**设备无时钟时为 null**，此时只能用 receivedAtMs。 */
+    val measuredAtMs: Long?,
+    /** 手机侧接收时间 —— 新鲜度判定一律用它（不受设备时钟偏差影响）。 */
+    val receivedAtMs: Long,
+    /** 来源：设备实时 / 设备快照。 */
+    val origin: SampleOrigin,
+)
+
+enum class SampleOrigin { DEVICE_STREAM, DEVICE_SNAPSHOT }
+```
+
+### 3.4 设备
+
+```kotlin
+/** 一台已配对的设备。 */
+data class HealthDevice(
+    /** ⭐ 本地生成的稳定 UUID。**不用 MAC**（Android 10+ 会随机化地址，且 MAC 属设备标识不得导出）。 */
+    val deviceId: String,
+    val vendorId: String,          // "jring" / "generic"…
+    val modelName: String,          // 设备自述型号，如 "Smart_Ring_01_18"
+    /** 设备身份信息（MAC/序列号）。**仅本地留存，永不导出**（PRD §9.5）。 */
+    val identity: DeviceIdentity?,
+    val firmwareVersion: Int?,
+    val capabilities: Set<HealthCapability>,
+    val connection: DeviceConnectionState,
+)
+
+data class DeviceIdentity(
+    val address: String?,           // 设备自述 MAC（可能随机）
+    val serial: String?,
+    val vendorCode: String?,
+    val productCode: String?,
+)
+```
+
+### 3.5 连接状态
+
+```kotlin
+enum class DeviceConnectionState {
+    IDLE,
+    DISCOVERING,
+    CONNECTING,
+    SYNCING_CLOCK,      // ⭐ 已连上，正在同步/校验设备时钟
+    READY,
+    RECONNECTING,
+    UNAVAILABLE,        // 不可用（原因见 GhError）
+}
+```
+
+> **`SYNCING_CLOCK` 是独立状态**：「连上了但时钟没同步」与「完全没连上」是两种故障，
+> 前者会**静默产出错误数据**（教训 1）。UI 的可用性判定必须包含它。
+
+### 3.6 不可用原因（进 `GhError`，不新建类型）
+
+> 仓库约定（DEV §1.6）：**core 层不放面向用户的文案**，错误走 `GhResult` / `GhError` → `ErrorTextMapper` → `strings_error.xml`。
+
+```kotlin
+// core/common 的 GhError 增加：
+GhError.DeviceUnavailable(val reason: DeviceReason)
+
+/** 设备不可用的原因（枚举，文案在 UI 层映射）。 */
+enum class DeviceReason {
+    PERMISSION_MISSING,       // 运行时权限未授予
+    ADAPTER_OFF,              // 蓝牙关闭
+    NOT_DISCOVERABLE,         // 扫不到（可能在充电/不在佩戴/已被占用）
+    NOT_PAIRED,               // 未配对/未绑定
+    NOT_BOUND_TO_THIS_PHONE,  // 绑定在别的手机上（单主机绑定）
+    HOST_OCCUPIED,            // 被其它 App 占用
+    DEVICE_NOT_POWERED,       // 设备当前没有工作（未开机 / 故障）
+    UNSUPPORTED,              // 协议/固件版本不受支持
+    UNKNOWN,
+}
+```
+
+---
+
+## 4. 模块与依赖
+
+```
+feature/recording   feature/settings
+        │                 │
+        ▼                 ▼
+core:wearable  ────────────────────────────────┐
+  ├─ domain/     能力模型、状态机、纯策略        │
+  ├─ driver/     驱动实现                       │
+  │   ├─ standard/   标准 BLE 服务（HRS/电池/设备信息）│
+  │   └─ jring/      JRing 私有协议（本次逆向成果）    │
+  ├─ session/    连接生命周期、保活、时间同步      │
+  └─ di/         Hilt 绑定                       │
+        │                                          │
+        ▼                                          │
+core:data  ─────────────────────────────────────────┘
+  （唯一做跨模块编排的实现层；DEV §2.1 / D-59）
+        │
+        ▼
+core:common（GhResult / GhError / Formatters）
+```
+
+| 规则 | 说明 |
+| --- | --- |
+| `core:wearable` **不得依赖 `core:location`** | `core:location` 带 `amap.combined` + `play.services.location`（D-15/D-17 重复类地雷） |
+| `core:data → core:wearable` | 编排边：记录会话消费设备数据。**这条边必须画在依赖图里**（v1.0 漏了，导致设计不可实现） |
+| `core:wearable` **不依赖 `core:database`** | v1 不落库（见 §8） |
+| `core:wearable` **不依赖 `core:model`** | 健康类型只有一个消费者，放本模块 `domain/` |
+| 依赖方向 | `feature → core:data / core:wearable`；`core:wearable → core:common` |
+
+### 4.1 落位清单
+
+| 变更 | 内容 |
+| --- | --- |
+| `settings.gradle.kts` | 新增 `include(":core:wearable")`（`:core:*` 组内按字母序，排在 `:core:resources` 之后） |
+| `core/wearable/build.gradle.kts` | 以 `core/elevation/build.gradle.kts` 为模板；依赖 `core:common` + coroutines + hilt + ksp + timber + junit4 + coroutines-test；**不引 amap / play-services / core:database / core:location** |
+| `core/wearable/di/` | Hilt 绑定（参考 `core/elevation/di/ElevationModule.kt`） |
+| `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_SCAN`(+`neverForLocation`) / `BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
+| `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
+| `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
+| `feature/settings` | 「健康设备」管理页（配对/解绑/能力明细） |
+
+---
+
+## 5. 驱动 SPI（扩展点）
+
+> 保持最小：**新增一个品牌 = 新增一个实现类**。协议字节布局是**驱动私有类**，不做通用编解码 SPI
+> （私有协议各家差异极大，提前抽象只会得到一个谁都不合适的中间层；标准 BLE 驱动则根本不需要编解码器）。
+
+```kotlin
+/** 厂商驱动。 */
+interface HealthDriver {
+    val vendorId: String
+
+    /**
+     * 设备发现。**两种来源都要支持**：
+     * - 扫描发现（戒指/手环等可广播设备）
+     * - 已配对设备枚举（标准 BLE 手表往往不可发现，只能从 bond 列表拿）
+     */
+    suspend fun discover(): DeviceDiscoveryResult
+
+    /** 建立会话。实现必须自己完成：连接 → 服务/能力发现 → **时间同步与校验** → 能力复核。 */
+    suspend fun connect(device: HealthDevice): DeviceSession
+}
+
+data class DeviceDiscoveryResult(
+    val devices: List<HealthDevice>,
+    val failure: GhError.DeviceUnavailable?,   // 扫不到时给出原因，不抛异常
+)
+
+/** 一次会话。 */
+interface DeviceSession : AutoCloseable {
+    val device: HealthDevice
+
+    /** 实时流 + 快照都走这一个流（快照 = 只出一条的一次性样本）。 */
+    fun samples(): Flow<HealthSample>
+
+    /** 主动开启某能力的测量（需要测量窗口的能力在开流前调用）。 */
+    suspend fun startMeasurement(capability: HealthCapability): Boolean
+}
+```
+
+> v1 **不做**：`HealthRecord`（睡眠/分段历史 = 独立域，见 §12 M7）、通用 `FrameCodec` SPI、`IntegrationPath` 枚举、
+> `CapabilityDescriptor` 单元数据。
+
+---
+
+## 6. 连接与时间同步
+
+### 6.1 时间同步（强制，不可跳过）
+
+```kotlin
+/** 时钟同步策略（纯逻辑，可 JVM 单测）。 */
+object ClockSyncPolicy {
+    const val SKEW_THRESHOLD_MS = 60_000L          // 偏差超过 1 分钟 ⇒ 必须同步
+    const val MAX_ACCEPTABLE_SKEW_MS = 5 * 60_000L  // 超过 5 分钟 ⇒ 该设备的时间轴不可信
+
+    fun needsSync(deviceTimeMs: Long?, phoneTimeMs: Long): Boolean =
+        deviceTimeMs != null && abs(deviceTimeMs - phoneTimeMs) > SKEW_THRESHOLD_MS
+
+    /** 设备无时钟（标准 BLE HRS）⇒ 恒为可信，measuredAtMs 用手机接收时间。 */
+    fun isTrustworthy(deviceTimeMs: Long?, phoneTimeMs: Long): Boolean =
+        deviceTimeMs == null || abs(deviceTimeMs - phoneTimeMs) <= MAX_ACCEPTABLE_SKEW_THRESHOLD_MS
+}
+```
+
+固定流程：**连接 → 服务/能力发现 → 读设备时间 → 偏差判定 → 必要时写同步命令 → 复读确认**。
+- 写入 ≠ 生效 ⇒ **以复读确认**为准
+- 设备**无时钟** ⇒ 跳过同步，`measuredAtMs = null`，只用 `receivedAtMs`
+- 同步后所有样本的 `measuredAtMs` 以设备时间轴为准，同时保留 `receivedAtMs`
+- **重连后必须重新做同步**（设备可能重启 ⇒ 时钟回默认值）
+
+### 6.2 保活与重连
+
+- 指数退避：1s / 2s / 4s / 8s / 15s / 30s 封顶
+- 断链期间：UI 显示「重连中」，**指标显示「—」**（不是冻结值）+ 独立状态行
+- 重连成功后**复核能力**（固件可能 OTA，能力集会变）
+
+### 6.3 连接前置条件
+
+`DeviceReason` 覆盖：未授权 / 蓝牙关 / 扫不到 / 未配对 / 绑在别的手机 / 被占用 / **设备当前没有工作（未开机或故障）** / 协议版本不支持。
+- 驱动尽量在 `discover()` 阶段判定并返回原因
+- UI 显示**原因**，不是「连接失败」
+- **不承诺做不到的事**：若某型号实测只有插线才在线，其能力集就不提供 `STREAM` 形态
+
+---
+
+## 7. 数据流与新鲜度
+
+### 7.1 形态
+
+| 形态 | 何时用 |
+| --- | --- |
+| `STREAM` | 设备主动推（标准 HRS 通知流；JRing 的心率帧约 1 Hz） |
+| `SNAPSHOT` | 按需查询（电量、固件、型号） |
+
+### 7.2 新鲜度
+
+```kotlin
+/** 指标新鲜度（纯逻辑）。判定一律用 receivedAtMs（不受设备时钟偏差影响）。 */
+object FreshnessPolicy {
+    fun isFresh(sample: HealthSample?, nowMs: Long, maxAgeMs: Long): Boolean =
+        sample != null && sample.value != null && nowMs - sample.receivedAtMs <= maxAgeMs
+}
+```
+
+- **过期窗口按能力区分**：心率 5–10 s；电量等快照不按 10 s 过期（另设策略），睡眠分段不过期
+- 断链 / 停止测量 ⇒ 立即过期 ⇒ UI 显示「—」，**绝不显示冻结的数字**（与 PRD「绝不编造」一致）
+- 样本的 `measuredAtMs` 未经 `ClockSyncPolicy.isTrustworthy` 判定 ⇒ **不渲染**
+
+### 7.3 与记录流程的合流
+
+- 设备指标**不进 `SessionState.Active`**（那是 GPS 定位点驱动的热路径，两个时钟会打架）
+- 由 `core:data` 暴露独立 `StateFlow<HealthSnapshot?>`，**UI 侧 combine**（沿用 DEV D-45 的三源合并做法）
+- **v1 不落库**（见 §8）、**不进 `TripStats`/`TripEntity`**（见 §11）
+
+---
+
+## 8. 持久化：v1 不进 Room
+
+**决定：v1 健康数据不落库、不导出。**
+
+理由：
+- 新增表 ⇒ Room 版本迁移 ⇒ `MigrationTest` 是**仪器化测试且 CI 默认禁用**（D-38 留过「真机复测待做」的尾巴）⇒ **不可验证的迁移会发到用户手上**
+- 健康数据一旦入库，就会进导出 ZIP/JSON ⇒ 牵动 PRD §7.1/§7.3/§7.5 与 `IoModels`/`ImportEngine`/`BackupBuilder` 一整套
+
+⇒ v1 的健康数据是**只读展示**：连接时看，不落库、不导出。
+⇒ PRD §9.5 必须写明「v1 健康数据不落库即不导出」。
+⇒ 若后续要落库：**把所有待改 schema 合并进一次迁移**，并**在 CI 启用插桩 `MigrationTest`**（与 D-67 覆盖率门禁一起做）。
+
+---
+
+## 9. 界面设计（可穿戴健康设备）
+
+> 本节面向 **Android Compose 实施**：每个屏给出目的/入口、布局区块树、组件清单、状态矩阵、文案表（中文 + English）、交互要点、ASCII 线框。
+> 视觉基线取自 `prototype/`（P-01~P-21）+ `core/designsystem`（`GhTheme` / `GhTypography`）+ `feature/recording/RecordingScreen.kt` + `feature/settings/SettingsScreen.kt`。**不新增视觉语言。**
+
+### 9.0 全局约定
+
+#### 9.0.1 硬约束
+
+| # | 约束 | 落地位置 |
+| --- | --- | --- |
+| 1 | 记录页「设备指标」卡：心率（大字）+ 血氧（次要）+ 电量 + 连接状态。**没有设备就不画这张卡** | §9.1；采集开关关闭同样不画 |
+| 2 | 断链 → 指标显示「—」+ 独立状态行「重连中」，**不显示冻结值** | §9.1 状态矩阵；§9.0.4 占位符规则 |
+| 3 | 时钟未同步 → 指标显示「—」+ 状态行「正在同步设备时间」 | §9.1 状态矩阵 |
+| 4 | 指标过期 → 显示「—」 | §9.0.4（心率 10 s / 血氧 30 s / 电量走快照策略） |
+| 5 | 设置 → 健康设备：设备列表、配对/解绑、**能力明细（只列已映射的健康能力，显示「已支持 N 项」）** | §9.2 / §9.4 |
+| 6 | 设置 → 隐私：健康数据采集开关、保留与导出说明 | §9.6 |
+| 7 | **无空状态卡**；设备没连上时页面照常工作 | §9.0.5 离线优先 |
+| 8 | **不用设备自述的「充电中」当事实**（该字段在某些固件上恒为错） | 本功能**不展示充电状态**；将来要展示必须标「不可靠」 |
+| 9 | 单位在 UI 层由枚举映射（core 不放 `"bpm"` 这类字符串） | §9.4「单位映射」 |
+| 10 | 文案进 `core/resources` 现有两份 `strings.xml`（en + `values-zh-rCN`），三段式 `wear_*` | §9.0.6 文案总表 |
+| 11 | 离线优先 | §9.0.5 |
+| 12 | 不用颜色表达「好/坏」以外的意义；低电量/未同步用**文字 + 图标** | §9.0.3 色彩纪律 |
+| 13 | 遵守 DEV §1.6：**core 层不放文案** | §9.0.7 映射落位 |
+
+#### 9.0.2 视觉基线（只复用既有体系）
+
+| 元素 | 取值 | 来源 |
+| --- | --- | --- |
+| 卡片 | `Surface`，`RoundedCornerShape(12.dp)`，`color = colorScheme.surface`，水平外边距 **12dp**，卡间垂直间距 **8dp** | `RecordingScreen.kt` 的 `recstats` 卡 |
+| 设置页分组卡 | `Surface` + `BorderStroke(1.dp, outlineVariant)` + 12dp 圆角；组标题 13sp Medium `onSurfaceVariant`；行标题 15sp `onSurface`；行高 ≥ 48dp；行间 `HorizontalDivider(outlineVariant)` | `SettingsScreen.kt` 的 `SettingsGroupCard` |
+| 主色 / 危险 / 警告 | `primary #2F80ED` / `error #E24B4A` / `tertiary #639922`（低电量用 `tertiaryContainer`） | `GhColors` |
+| 中性 | `surface / surfaceVariant / onSurface / onSurfaceVariant / outline / outlineVariant` | `GhTheme` |
+| 圆角 | 卡片/按钮 12dp，小标签 10dp，状态胶囊 6dp，大胶囊 999dp | `--r-card / --r-btn` |
+| 字号阶梯 | 心率数值 **32sp ExtraBold**；血氧/电量数值 **20sp SemiBold**；单位 **11–12sp Normal onSurfaceVariant**；指标标签 **11sp onSurfaceVariant**；设备名 **14sp Medium**；状态行 **12sp onSurfaceVariant**；状态胶囊 **11sp SemiBold** | 对齐 `RecordingScreen` 的 `BigStat`(32/24) / `SmallStat`(16/10) 与原型 `.recstats .big` |
+| 数字 | 数值用**等宽数字**（`fontFeatureSettings = "tnum"`），避免每秒跳动时宽度抖动 | 原型 `.recstats .big` 同理 |
+
+**深色主题纪律（重要）**
+
+- 一律用 `MaterialTheme.colorScheme.*`，**禁止**在新代码里写 `GhColors.TagOrangeBg` / `GhColors.TagOrangeFg`。
+  `GhColors.*` 是**编译期浅色常量**（`GhTheme.kt` 注释已写明），深色下不会变。仓库里 `RecordingScreen.StatusBanner` 就是这么写的 —— **新代码不要照抄这个坑**。
+- 低电量用 `tertiaryContainer / onTertiaryContainer`；不可用用 `errorContainer / onErrorContainer`；已连接用 `primaryContainer / onPrimaryContainer`；其余一律中性。
+
+#### 9.0.3 状态词汇表（**唯一口径**，三屏共用）
+
+> 记录页状态行、设备列表行副标题、设备详情页状态行，三处**必须**用同一批 key、同一批图标。
+> 实现上只允许有一份映射函数（§9.0.7）。
+
+| 领域枚举 | 中文（状态行整句） | English | 图标 | 语气色 |
+| --- | --- | --- | --- | --- |
+| `READY` | 已连接，数值实时更新 | Connected, values are live | `Icons.Filled.BluetoothConnected` | 中性 |
+| `IDLE` | 未连接，指标暂不可用 | Not connected, metrics unavailable | `Icons.Filled.BluetoothDisabled` | 中性 |
+| `DISCOVERING` | 正在搜索设备… | Searching for devices… | `Icons.Filled.BluetoothSearching` | 中性 |
+| `CONNECTING` | 正在连接… | Connecting… | `Icons.Filled.Bluetooth` | 中性 |
+| `SYNCING_CLOCK` | 正在同步设备时间，完成前不显示数值 | Syncing device time, values appear once it is synced | `Icons.Filled.Schedule` | 中性 |
+| `RECONNECTING` | 重连中，指标暂不可用 | Reconnecting, metrics unavailable | `Icons.Filled.Sync` | 中性 |
+| `UNAVAILABLE` | 不可用：{原因} | Unavailable: {reason} | `Icons.Filled.ErrorOutline` | `error` |
+
+**不可用原因 → 短句 + 行动句**（原因由驱动判定，UI 只负责映射；行动句 = 用户下一步该做什么）
+
+| `DeviceReason` | 短句 | 行动句 | 图标 |
+| --- | --- | --- | --- |
+| `PERMISSION_MISSING` | 没有蓝牙权限 | 在系统设置里允许「附近设备」 | `Icons.Filled.Lock` |
+| `ADAPTER_OFF` | 蓝牙已关闭 | 打开手机蓝牙后再试 | `Icons.Filled.BluetoothDisabled` |
+| `NOT_DISCOVERABLE` | 扫不到设备 | 让设备靠近手机，并确认它已经开机 | `Icons.Filled.SearchOff` |
+| `NOT_PAIRED` | 设备还没有配对 | 先在设备的官方 App 里完成配对 | `Icons.Filled.LinkOff` |
+| `NOT_BOUND_TO_THIS_PHONE` | 设备绑在另一台手机上 | 先在原来那台手机上解绑 | `Icons.Filled.PhoneAndroid` |
+| `HOST_OCCUPIED` | 设备正被其他应用占用 | 关掉占用它的应用后再试 | `Icons.Filled.Apps` |
+| `DEVICE_NOT_POWERED` | 设备当前没有在工作 | 确认设备已开机并连接；仍不可用可能是设备故障 | `Icons.Filled.PowerOff` |
+| `UNSUPPORTED` | 这个固件版本还不支持 | 在设备的官方 App 里升级固件后再试 | `Icons.Filled.ReportProblem` |
+| `UNKNOWN` | 暂时用不了 | 稍后再试，或换一台设备 | `Icons.Filled.HelpOutline` |
+
+**设备侧提示（与连接状态并列，不改连接状态）**
+
+| 提示 | 中文 | English | 图标 | 语气 |
+| --- | --- | --- | --- | --- |
+| 低电量（≤ 20%） | 电量偏低，只剩 {n}% | Low battery, only {n}% left | `Icons.Filled.BatteryAlert` | `tertiary` |
+| 未佩戴 | 设备没有佩戴，戴好后会自动恢复 | Device not being worn, it resumes once you put it on | `Icons.Filled.WatchOff`（无则自绘） | `tertiary` |
+
+> 图标若当前 `material-icons-extended` 版本没有，按 `feature/recording/RecordingMarkerIcons.kt` 的既有做法自绘 `ImageVector`（该文件就是自绘图标），**不要用 emoji 或文字符号代替**。
+
+#### 9.0.4 数值占位符规则（硬规则）
+
+| 规则 | 说明 |
+| --- | --- |
+| 任何**不可信 / 过期 / 未上报 / 未同步**的数值，一律显示 `—` | 键：`wear_metric_placeholder` = `—` |
+| **绝不**显示冻结的旧值、绝不显示估算值、绝不显示 0 代替缺失 | 领域侧 `HealthSample.value` 可空；UI 侧 `null → —` |
+| 占位符 `—` 用 `onSurfaceVariant` 着色，**字重与字号不变** | 让「没有值」与「有值」一眼可分，且不靠颜色单独传达 |
+| 与既有 `common_stat_unknown`（`--`）**分开** | 既有 `--` 用于步数等历史指标；本功能统一用单个破折号 `—`，避免同屏两种占位符 |
+| 新鲜度窗口 | 心率 **10 s**、血氧 **30 s**、电量走**快照策略**（§9.2）；断链 / 停止测量 / 时钟未同步 ⇒ **立即过期** |
+| 电量在记录页 | 与其它指标同规则：**未连接 / 重连中 / 时钟未同步 ⇒ 电量也显示 `—`**（旧电量是冻结值） |
+
+#### 9.0.5 离线优先
+
+- 设备没连上、没配对、没权限，**记录页与设置页的其余部分完全照常工作**。
+- BLE 扫描/连接**不得**阻塞 UI 线程，不得让记录页出现 loading 遮罩。
+- 连接会话与记录会话**解耦**（§7.3）：健康数据走独立 `StateFlow<HealthSnapshot?>`，UI 侧 `combine`。
+- 记录页的设备卡**纯展示，无操作按钮** —— 徒步中不该把人引到设置页。
+
+#### 9.0.6 文案键总表（`wear_*` 三段式）
+
+> 命名 `<域>_<对象>_<用途>`，域固定 `wear`。**中文是默认 UI，English 是 fallback**；
+> 两份 `strings.xml` 必须同一次提交（`checkStringKeys` 门禁 F-I18N-09 强制键集合一致）。
+
+| 组 | 键前缀 | 用在 |
+| --- | --- | --- |
+| 页面标题 | `wear_device_page_title` `wear_device_detail_title` `wear_device_pair_title` | 各屏 appbar |
+| 连接状态 | `wear_status_*`（7 个） | §9.0.3 状态表 |
+| 不可用原因 | `wear_reason_*` / `wear_reason_*_fix`（9×2） | §9.0.3 原因表 |
+| 设备提示 | `wear_notice_low_battery` `wear_notice_not_worn` | §9.0.3 提示表 |
+| 指标 | `wear_metric_heart_rate` `wear_metric_spo2` `wear_metric_battery` `wear_unit_bpm` `wear_unit_percent` `wear_metric_placeholder` | §9.1 / §9.4 |
+| 设备管理 | `wear_device_*` | §9.2 / §9.4 |
+| 配对 | `wear_pair_*` | §9.3 |
+| 隐私 | `wear_privacy_*` | §9.6 |
+
+#### 9.0.7 映射落位（DEV §1.6 合规 + D-37 单一口径）
+
+```
+core:wearable/domain          DeviceConnectionState / DeviceReason / HealthCapability
+        │  ← 纯枚举，无文案、无 Android 依赖
+        ▼
+core:wearable/ui/WearLabels.kt    ← 新增：枚举 → @StringRes（只产出资源 id，不产出文案）
+        ▼
+core/designsystem/component/wear/   ← 新增：Compose 视觉件
+   WearStatusVisuals.kt    枚举 → ImageVector + tone
+   WearStatusLine.kt       状态行
+   WearStatusPill.kt       状态胶囊
+   WearMetricBlock.kt      指标数值块
+   WearCapabilityRow.kt    能力明细行
+        ▲
+ feature/recording (记录页卡)  ·  feature/settings (设备页/配对页/详情页)
+```
+
+**纪律**
+
+- **禁止**在 `core:wearable` 里写中英文面量（DEV §1.6）。`WearLabels` 只返回 `R.string.wear_*` 的 id。
+- **禁止**在 `feature:recording` 与 `feature/settings` 各写一份状态映射 —— 那是第二份口径（D-37），必须共用。
+- `feature/settings` 需新增依赖 `core:data`（拿健康数据/设备仓储）与 `core:wearable`。
+
+### 9.1 记录页 · 设备指标卡
+
+#### 目的与入口
+
+- **目的**：徒步中一眼看到设备的心率/血氧/电量，以及**这个数字现在能不能信**。
+- **入口**：无入口 —— 记录页内的常驻卡片。
+- **可见条件（三者全满足才画）**：
+  1. 至少配对了一台设备；
+  2. 「采集健康数据」开关为开；
+  3. 记录会话已开始（`SessionState.Active`）。
+
+  任一不满足 ⇒ **整张卡不画**（不留空状态占位、不留占位灰块）。
+
+#### 布局结构
+
+```
+记录页纵向栈（既有顺序不变，本卡插在第 2 与第 3 块之间）
+┌ 地图（weight 1f，浮层 appbar 胶囊 + 异常状态行 + 暂停胶囊）
+├ recstats 卡（主区 2 项 + 次区 6 宫格）        ← 既有
+┣ ★ 设备指标卡                                    ← 本次新增
+│ ┌──────────────────────────────────────────┐
+│  │ [状态图标 16dp] 设备名 14sp Medium (weight 1f) │
+│  │  ───────────────────────────────────────  │  ← 1dp outlineVariant 分隔线
+│  │  心率块        血氧块        电量块          │  ← 3 列等宽
+│  │  32sp/EB      20sp/SB       20sp/SB         │
+│  │  bpm          %             %               │
+│  │  心率          血氧          电量             │
+│  │  ───────────────────────────────────────  │  ← 分隔线（仅在有状态行时画）
+│  │  [图标 14dp] 状态行 12sp                      │  ← 永远存在
+│  └──────────────────────────────────────────┘
+├ 关联计划 / 校准海拔 / 轨迹点数 行                ← 既有
+└ recctrl 四键控制条 ← 既有
+```
+
+**关键尺寸关系（比例，不写死像素）**
+
+- 设备卡高度 ≈ recstats 卡的 **55%~70%**；三列等宽，靠 `weight(1f)` 均分。
+- 心率数值 ≈ 血氧/电量数值的 **1.6 倍**（32 : 20）；单位字号 ≈ 数值的 **0.35~0.4 倍**，与数值**基线对齐**（不是底部对齐）。
+- 设备名与状态行之间、指标行与状态行之间各一条 1px `outlineVariant` 分隔线。
+- 卡片外边距与 recstats 卡一致：水平 12dp，卡间 8dp。
+
+**状态行永远存在**（刻意设计：避免用户看到「三个破折号」却不知道为什么）。
+内容 = §9.0.3 的**整句**。例外：`READY` 时仍显示「已连接，数值实时更新」（一句话交代数据是活的）。
+
+#### 组件清单
+
+| 组件 | 位置 | 职责 | 复用/新增 |
+| --- | --- | --- | --- |
+| `WearDeviceCard` | `feature/recording` | 记录页设备指标卡 | **新增** |
+| `WearMetricBlock` | `core/designsystem/component/wear` | 指标块：数值 + 单位 + 标签；`null` 显示 `—` | **新增**（不直接复用 `RecordingScreen` 的 private `BigStat`/`SmallStat`，但**沿用其字号阶梯**） |
+| `WearStatusLine` | 同上 | 状态行：图标 + 文案 + 语气色 | **新增**（**不要**复用 `RecordingScreen.StatusBanner` —— 它写死 `GhColors.TagOrangeBg`，深色不跟随；且语义是「采集异常」而非「设备状态」） |
+| `WearStatusVisuals` | 同上 | 枚举 → 图标 + 语气 | **新增** |
+| 既有 `Surface` / `HorizontalDivider` / `Icon` / `Text` | Material3 | — | **复用** |
+| 既有 `core:data` 的 `HealthSnapshot` | `core:data` | 状态 + 最新样本来源 | **复用**（§7.3 已定） |
+
+#### 状态矩阵
+
+> **「—」= 该指标此刻不可信**。所有非 `READY` 状态 ⇒ 三个指标全部 `—`（电量的旧读数同样是冻结值）。
+
+| 状态 | 指标（心率/血氧/电量） | 状态行文案 | 图标 | 可用操作 |
+| --- | --- | --- | --- | --- |
+| 未连接 `IDLE` | `—` / `—` / `—` | 未连接，指标暂不可用 | BluetoothDisabled | 无（纯展示） |
+| 扫描中 `DISCOVERING` | `—` / `—` / `—` | 正在搜索设备… | BluetoothSearching | 无 |
+| 连接中 `CONNECTING` | `—` / `—` / `—` | 正在连接… | Bluetooth | 无 |
+| **正在同步设备时间** `SYNCING_CLOCK` | `—` / `—` / `—` | 正在同步设备时间，完成前不显示数值 | Schedule | 无 |
+| **已连接可用** `READY` | 实时值 / 实时值 / 实时值 | 已连接，数值实时更新 | BluetoothConnected | 无 |
+| **重连中** `RECONNECTING` | `—` / `—` / `—` | 重连中，指标暂不可用 | Sync | 无 |
+| 不可用（原因 R） | `—` / `—` / `—` | 不可用：{R 短句} | ErrorOutline | 无（去设置页处理） |
+| 已连接 + 低电量 | 正常值 | 状态行**下追加第二行**：电量偏低，只剩 68% | BatteryAlert | 无 |
+| 已连接 + 未佩戴 | 正常值（若设备仍在上报）／未上报则 `—` | 状态行**下追加第二行**：设备没有佩戴，戴好后会自动恢复 | WatchOff | 无 |
+| 采集开关关闭 | **整卡不画** | — | — | — |
+| 无设备 | **整卡不画** | — | — | — |
+
+> 状态行最多 **2 行**（连接状态 + 一条设备侧提示）。两条设备侧提示同时出现时，只显示更严重的一条（低电量 > 未佩戴）。
+
+#### 文案表
+
+| 键 | 中文 | English | 备注 |
+| --- | --- | --- | --- |
+| `wear_metric_heart_rate` | 心率 | Heart rate | |
+| `wear_metric_spo2` | 血氧 | Blood oxygen | 不用 SpO₂，避免术语 |
+| `wear_metric_battery` | 电量 | Battery | |
+| `wear_unit_bpm` | bpm | bpm | |
+| `wear_unit_percent` | % | % | |
+| `wear_metric_placeholder` | — | — | 占位符（**不是** `--`） |
+| `wear_status_ready` | 已连接，数值实时更新 | Connected, values are live | |
+| `wear_status_idle` | 未连接，指标暂不可用 | Not connected, metrics unavailable | |
+| `wear_status_discovering` | 正在搜索设备… | Searching for devices… | |
+| `wear_status_connecting` | 正在连接… | Connecting… | |
+| `wear_status_syncing_clock` | 正在同步设备时间，完成前不显示数值 | Syncing device time, values appear once it is synced | |
+| `wear_status_reconnecting` | 重连中，指标暂不可用 | Reconnecting, metrics unavailable | |
+| `wear_status_unavailable` | 不可用：%1$s | Unavailable: %1$s | %1$s = 原因短句 |
+| `wear_notice_low_battery` | 电量偏低，只剩 %1$d%% | Low battery, only %1$d%% left | 阈值 ≤20% |
+| `wear_notice_not_worn` | 设备没有佩戴，戴好后会自动恢复 | Device not being worn, it resumes once you put it on | |
+
+#### 交互要点
+
+- **卡片整体不可点**。徒步中不把用户引到设置页。
+- 数值随流刷新（心率约 1 Hz），刷新**不得**引起卡片高度跳动（等宽数字 + `maxLines=1`）。
+- 状态切换时**只换文案与图标**，不重排布局（状态行预留 1 行 + 可选第 2 行）。
+- 用户停止记录 ⇒ 卡片随会话消失，不残留。
+- 设备在记录中途断开 ⇒ 立刻切到 `RECONNECTING`，三个指标**同时**变 `—`（不允许心率还停在那里）。
+
+#### ASCII 线框
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ ╭──────────────────────────────────────────────────────╮ │
+│ │  地图（红色轨迹 / POI / 定位按钮）                     │ │
+│ │  ╭────────╮  线路名 03/04              提醒: 开      │ │
+│ │  │ 🔍    │                                         │ │
+│ │  ╰────────╯  ⚠ 正在搜索 GPS 信号…                   │ │
+│ ╰──────────────────────────────────────────────────────╯ │
+│ ╭──────────────────────────────────────────────────────╮ │
+│ │  3.24                  01:12:05                       │ │
+│ │  距离(km)               运动时长                        │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │  +820     96     112     2.4 12:40    8.1        │ │
+│ │  累计爬升  海拔   速度    配率    轨迹点    坡度         │ │
+│ ╰──────────────────────────────────────────────────────╯ │
+│ ╭──────────────────────────────────────────────────────╮ │
+│ │  ⌚  智能手环 A5                                         │ │  ★ 设备指标卡
+│ │ ──────────────────────────────────────────────────── │ │
+│ │      72            97            68                   │ │
+│ │      bpm           %             %                     │ │
+│ │      心率          血氧          电量                   │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │  ⟳  重连中，指标暂不可用                                │ │
+│ ╰──────────────────────────────────────────────────────╯ │
+│  关联计划线路   校准海拔                      轨迹点 142   │
+│ ╭─────────┬─────────┬─────────┬─────────╮               │
+│ │  打点   │  暂停   │  登顶   │  停止   │               │
+│ ╰─────────┴─────────┴─────────┴─────────╯               │
+└──────────────────────────────────────────────────────────┘
+
+没配对设备 / 采集开关关闭 → 上面这张卡整块不存在（地图直接接 recstats）
+```
+
+### 9.2 设置 → 健康设备（设备管理列表）
+
+#### 目的与入口
+
+- **目的**：管理已配对的设备：看状态、加设备、进详情、解绑。
+- **入口**：设置页新增分组「健康设备」→ 分组卡内一行「健康设备」→ 进本页。返回回设置页。
+
+#### 布局结构
+
+```
+appbar：‹ 返回 ｜ 标题「健康设备」
+├ [采集关闭提示条]（仅当「采集健康数据」为关时出现；一行说明 + 「去开启」）
+├ 设备列表卡（每台设备一个列表行；无设备时整块换成空状态）
+│   └ 设备行（对齐原型 .list-item）
+│       ┌ 图标块 46dp 圆角 10dp（surfaceVariant 底 + 通用设备图标）
+│       ├ 主区（weight 1）
+│       │   ├ 设备名 15sp SemiBold（maxLines 1）
+│       │   ├ 状态行 12sp（图标14dp + §9.0.3 整句）      ← 与记录页同一句
+│       │   └ 摘要行 12sp onSurfaceVariant：「型号 X · 固件 1.8 · 电量 68%」
+│       └ 右箭头 18dp onSurfaceVariant
+├ 空状态块（仅当无设备时替换上面的列表卡）
+│   └ 图标 64dp ｜ 标题 16sp SemiBold ｜ 说明 13sp ｜ 两个按钮
+└ 底部操作区（.acts 两列等宽网格；有设备时出现）
+    「添加设备」(pri，整行)
+```
+
+**关键尺寸关系**
+
+- 设备行高 ≥ **64dp**（比设置页普通行高，因为有三行文字）；行内左右内边距 13–14dp，行间距 12dp。
+- 状态行字号 12sp —— 与摘要行同字号，靠**图标 + 文字**区分，不靠颜色。
+- 摘要行最多 3 个字段，超出用 `·` 分隔并允许换行。
+
+#### 组件清单
+
+| 组件 | 位置 | 职责 | 复用/新增 |
+| --- | --- | --- | --- |
+| `SettingsGroupCard` / `GroupDivider` | `feature/settings/SettingsScreen.kt` | 分组卡骨架 | **复用**（需把 `private` 提升为 `internal`） |
+| `SettingsActionRow` | 同上 | 「带右箭头的行动行」 | **复用**（提升为 `internal`） |
+| `WearDeviceListItem` | `feature/settings` | 设备列表行 | **新增** |
+| `WearStatusLine` | `core/designsystem/component/wear` | 状态行（**与记录页同一件**） | **复用** |
+| `WearStatusPill` | 同上 | 状态胶囊（列表行右侧用胶囊版；记录页用整句版） | **新增** |
+| 既有 `Surface` / `Icon` / `Text` / `KeyboardArrowRight` | Material3 | — | **复用** |
+
+#### 状态矩阵
+
+| 页面状态 | 呈现 | 文案 | 可用操作 |
+| --- | --- | --- | --- |
+| **没有任何设备** | 空状态块（图标 + 标题 + 说明 + 一个按钮）；底部操作区**不出现** | 见文案表 | 添加设备 |
+| 有设备，全部正常 | 列表卡；每行状态行 = 「已连接，数值实时更新」 | — | 点行进详情 |
+| 有设备，某台不可用 | 该行状态行 = 「不可用：{原因}」+ 行动句作为第二行（12sp onSurfaceVariant） | — | 点行进详情 |
+| 有设备，某台重连中 | 该行状态行 = 「重连中，指标暂不可用」 | — | 点行进详情 |
+| **采集开关关闭** | 顶部提示条 + 列表照常显示（配对 ≠ 采集）；行内摘要不显示电量 | 「健康数据采集已关闭」 | 去开启（跳隐私分组） |
+| 电量从未读到过 | 摘要行「电量 —」 | — | 点行进详情 |
+| 电量是旧读数 | 摘要行「电量 68%」+ 末尾「· 读取于 14:32」 | — | — |
+| **没有任何可用能力** | 列表照常显示该设备；摘要行「已支持 0 项」；详情页显示能力空状态 | — | 点行进详情 |
+
+> **电量在列表页的特殊规则**：列表页显示的是「**最近一次读到**的电量」，与记录页的实时口径不同。
+> 因此必须**带读取时间**（`· 读取于 14:32`），超过快照有效期（建议 **30 分钟**）或从未读到 ⇒ 显示 `—`。
+> 这样才不违反「不显示冻结的数字」：它不是伪装成实时值，而是**带时间戳的历史读数**。
+
+#### 文案表
+
+| 键 | 中文 | English |
+| --- | --- | --- |
+| `wear_settings_group` | 健康设备 | Health devices |
+| `wear_settings_entry` | 健康设备 | Health devices |
+| `wear_settings_entry_desc` | 配对手环、戒指或手表，把心率和血氧带进记录 | Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes |
+| `wear_device_page_title` | 健康设备 | Health devices |
+| `wear_device_list_empty_title` | 还没有配对的设备 | No device paired yet |
+| `wear_device_list_empty_desc` | 配对手环、戒指或手表，把心率和血氧带进记录。 | Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes. |
+| `wear_device_pair` | 添加设备 | Add device |
+| `wear_device_add` | 添加设备 | Add device |
+| `wear_device_model` | 型号 | Model |
+| `wear_device_firmware` | 固件版本 | Firmware |
+| `wear_device_battery` | 电量 | Battery |
+| `wear_device_connection` | 连接状态 | Connection |
+| `wear_battery_read_at` | 读取于 %1$s | Read at %1$s |
+| `wear_capability_count` | 已支持 %1$d 项 | %1$d supported |
+| `wear_privacy_off_notice` | 健康数据采集已关闭 | Health data collection is off |
+| `wear_privacy_off_notice_action` | 去开启 | Turn on |
+
+#### 交互要点
+
+- 点设备行 → 进**设备详情页**（§9.4）；点右箭头同效。
+- 「添加设备」→ 进**配对流程页**（§9.3）。
+- 空状态下只有一个按钮「添加设备」(pri, 实心)。文案不写营销词（「一键连接」之类一律不用）。
+- 采集关闭提示条：点「去开启」→ 跳隐私分组并把开关滚进视野。
+- **长按**设备行**不做任何事**（避免误触解绑）。解绑只在详情页，且要二次确认。
+
+#### ASCII 线框
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ ‹   健康设备                                              │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ ⓘ 健康数据采集已关闭                        [ 去开启 ] │ │  ← 仅关闭时出现
+│ └──────────────────────────────────────────────────────┘ │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ ┌────┐  智能手环 A5                        已连接   › │ │
+│ │ │ ⌚  │  ✓ 已连接，数值实时更新                        │ │
+│ │ └────┘  型号 Smart Ring 01 · 固件 1.8 · 电量 68%      │ │
+│ │         ♥ 血氧 电量                       已支持 3 项  │ │
+│ ├──────────────────────────────────────────────────────┤ │
+│ │ ┌────┐  运动手环                           不可用   › │ │
+│ │ │ ⌚  │  ⚠ 不可用：设备绑在另一台手机上                │ │
+│ │ └────┘  先在原来那台手机上解绑                        │ │
+│ │         型号 Band 3 · 固件 2.1 · 电量 —   已支持 2 项 │ │
+│ └──────────────────────────────────────────────────────┘ │
+│                                                          │
+│              （无设备时的空状态）                         │
+│                     [ 表带图标 64dp ]                    │
+│                  还没有配对的设备                         │
+│      配对手环、戒指或手表，把心率和血氧带进记录。          │
+│                 [ ＋ 添加设备 ]                           │
+│                                                          │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │                    ＋ 添加设备                        │ │  ← 有设备时出现
+│ └──────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 9.3 配对流程
+
+#### 目的与入口
+
+- **目的**：把一台手环/戒指/手表认领到本机，并在**说不清为什么失败**的时候说清原因。
+- **入口**：健康设备页 → 「添加设备」。
+- **形态**：**整页**（不是对话框）。扫描可能要几十秒、可能要跳系统设置，Dialog 装不下。
+
+#### 布局结构（四个子态，同一页按状态切换内容）
+
+```
+【A 权限态】
+  居中块：图标 64dp ｜ 标题 16sp SemiBold ｜ 说明 13sp ｜ 说明2 12sp
+  操作区：[ 允许扫描 ](pri, 整行) / [ 去系统设置 ](ghost, 整行)
+
+【B 扫描中】
+  居中块：转圈 32dp ｜ 标题 15sp ｜ 提示 12sp
+  已发现列表（每行：图标 40dp + 名称 15sp + 信号 12sp + 「配对」按钮）
+  底部：[停止搜索 ](gray, 整行)
+
+【C 配对中】
+  居中块：转圈 32dp ｜ 「正在配对…」15sp ｜ 设备名 13sp ｜ 提示 12sp
+  （无按钮；返回键 = 取消配对）
+
+【D 配对失败】
+  居中块：⚠ 64dp ｜ 标题「配对失败」16sp ｜ 原因 13sp ｜ 行动句 12sp
+  操作区：[ 重试 ](pri) / [ 返回 ](gray)
+```
+
+**关键尺寸关系**
+
+- 居中块上下留白 ≥ 48dp；图标 64dp 与标题间距 16dp；标题与说明间距 8dp。
+- 按钮区用原型 `.acts` 的两列等宽网格；只有一个按钮时独占整行。
+- 扫描列表项高度 ≥ 56dp（比设置行高，因为右侧有按钮）。
+
+#### 组件清单
+
+| 组件 | 位置 | 职责 | 复用/新增 |
+| --- | --- | --- | --- |
+| `WearPairingScreen` | `feature/settings` | 配对流程页（四个子态） | **新增** |
+| `WearPairingViewModel` | `feature/settings` | 状态机：权限 → 扫描 → 配对 → 成功/失败 | **新增** |
+| `WearStatusLine` / `WearStatusPill` | `core/designsystem/component/wear` | 扫描中/配对中复用同一套图标语义 | **复用** |
+| 既有 `CircularProgressIndicator` / `Button` / `OutlinedButton` / `TextButton` | Material3 | — | **复用** |
+| 既有 `common_action_cancel` / `common_action_retry` / `common_action_grant` / `common_action_settings` | `core/resources` | 取消 / 重试 / 去授权 / 去设置 | **复用**（不要新造同义 key） |
+
+#### 状态矩阵
+
+| 子态 | 呈现 | 文案 | 可用操作 |
+| --- | --- | --- | --- |
+| **权限请求**（`BLUETOOTH_SCAN`/`CONNECT` 未授予） | A 权限态 | 「需要蓝牙权限」+ 说明 + Android ≤30 的精确位置提示 | 允许扫描 / 去系统设置 |
+| 权限被永久拒绝 | A 权限态，主按钮变成「去系统设置」 | 同上 | 去系统设置 / 返回 |
+| **扫描中** | B：转圈 + 已发现列表（实时追加） | 「正在搜索附近的设备…」+「请戴上设备，并让它靠近手机。」 | 停止搜索 / 点某台设备配对 |
+| **扫不到**（超时或用户停止） | B 空列表 → 空态块（图标 64 + 标题 + 说明） | 「没找到设备」+「确认设备已开机、没有被其他应用占用，然后重新搜索。」 | 重新搜索 / 返回 |
+| 找到设备 | B 列表追加行 | 「找到 N 台设备」 | 点行 = 开始配对 |
+| **配对中** | C | 「正在配对…」+设备名 +「如果设备有提示，请在它上面确认配对。」 | 返回 = 取消 |
+| **配对失败** | D | 「配对失败」+ 原因 + 行动句 | 重试 / 返回 |
+| 配对成功 | 自动返回健康设备页 + Toast「配对成功」 | — | — |
+| 蓝牙关闭（扫描前检测到） | 复用 A 权限态骨架，标题换成「蓝牙已关闭」 | 「打开手机蓝牙后再试」 | 去设置（跳系统蓝牙设置）/ 返回 |
+
+> **权限请求顺序**：Android 12+ 先弹 `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` 系统框；
+> Android ≤11 还需要「精确位置」—— 教训 8（只有大致位置 ⇒ 扫不到任何设备且**无提示**）。
+> 所以 A 态**必须**把这条写出来，否则用户会以为自己没操作对。
+
+#### 文案表
+
+| 键 | 中文 | English |
+| --- | --- | --- |
+| `wear_device_pair_title` | 添加设备 | Add device |
+| `wear_device_pair` | 添加设备 | Add device |
+| `wear_pair_permission_title` | 需要蓝牙权限 | Bluetooth permission needed |
+| `wear_pair_permission_desc` | 搜索手环、戒指和手表需要「附近设备」权限。 | Searching for a band, ring or watch needs the "Nearby devices" permission. |
+| `wear_pair_permission_location_hint` | 在 Android 11 及更早的系统上，定位权限要改成「精确位置」，否则扫不到任何设备。 | On Android 11 and earlier, location must be set to "Precise", or no device can be found. |
+| `wear_pair_permission_allow` | 允许扫描 | Allow scanning |
+| `wear_pair_permission_open_settings` | 去系统设置 | Open settings |
+| `wear_pair_scanning_title` | 正在搜索附近的设备… | Searching for nearby devices… |
+| `wear_pair_scanning_hint` | 请戴上设备，并让它靠近手机。 | Put the device on and keep it close to your phone. |
+| `wear_pair_found_count` | 找到 %1$d 台设备 | Found %1$d device(s) |
+| `wear_pair_signal` | 信号 %1$d | Signal %1$d |
+| `wear_pair_stop` | 停止搜索 | Stop search |
+| `wear_pair_pairing` | 正在配对… | Pairing… |
+| `wear_pair_pairing_hint` | 如果设备有提示，请在它上面确认配对。 | If the device asks, confirm the pairing on it. |
+| `wear_pair_failed_title` | 配对失败 | Pairing failed |
+| `wear_pair_failed_hint` | 设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成配对。 | The device may be taken by another phone, or it may need to be paired in its own app first. |
+| `wear_pair_empty_title` | 没找到设备 | No device found |
+| `wear_pair_empty_desc` | 确认设备已开机、没有被其他应用占用，然后重新搜索。 | Make sure the device is on and not used by another app, then search again. |
+| `wear_pair_success` | 配对成功 | Paired |
+
+#### 交互要点
+
+- 进入页面**先检查权限**，再开始扫描 —— 不做「扫了半天才弹权限」。
+- 扫描到设备**实时追加**到列表，不做「扫完再一次性显示」（用户要看到进展）。
+- 点设备行 ⇒ 进入「配对中」；若设备需要官方 App 确认，提示句说明这一点。
+- 返回键：扫描中 ⇒ 停止扫描并回上一页；配对中 ⇒ 取消配对并回上一页。
+- 配对成功 ⇒ Toast「配对成功」+ 自动回健康设备页。
+- **不承诺做不到的事**：设备没开机 / 没佩戴 / 有故障时扫不到是正常的；扫不到时按 `DEVICE_NOT_POWERED` 行动句提示，不臆测原因。
+
+#### ASCII 线框
+
+```
+【A 权限态】
+┌──────────────────────────────────────────────────────────┐
+│ ‹   添加设备                                              │
+│                       [ 🔒 64dp ]                        │
+│                    需要蓝牙权限                           │
+│        搜索手环、戒指和手表需要「附近设备」权限。          │
+│   在 Android 11 及更早的系统上，定位权限要改成             │
+│   「精确位置」，否则扫不到任何设备。                       │
+│            ┌────────────────────────────┐              │
+│            │        允许扫描             │              │
+│            └────────────────────────────┘              │
+│                  去系统设置                              │
+└──────────────────────────────────────────────────────────┘
+
+【B 扫描中】
+┌──────────────────────────────────────────────────────────┐
+│ ‹   添加设备                                              │
+│                      [ ⟳ 32dp ]                          │
+│              正在搜索附近的设备…                          │
+│            请戴上设备，并让它靠近手机。                    │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ ┌────┐  智能手环 A5          信号 -58 [ 配对 ]  │ │
+│ │ └────┘                                             │ │
+│ └──────────────────────────────────────────────────────┘ │
+│            ┌────────────────────────────┐              │
+│            │        停止搜索             │              │
+│            └────────────────────────────┘              │
+└──────────────────────────────────────────────────────────┘
+
+【D 配对失败】
+┌──────────────────────────────────────────────────────────┐
+│ ‹   添加设备                                              │
+│                       [ ⚠ 64dp ]                         │
+│                      配对失败                             │
+│      设备可能已经被另一台手机占用，或需要你先在它的        │
+│                 官方 App 里完成配对。                     │
+│      ┌────────────────┬────────────────┐                │
+│      │      返回      │      重试      │                │
+│      └────────────────┴────────────────┘                │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 9.4 设备详情页
+
+#### 目的与入口
+
+- **目的**：看清这台设备是什么、能读什么、现在什么状态；以及**解绑**。
+- **入口**：健康设备页 → 点设备行（或右箭头）。
+
+#### 布局结构
+
+```
+appbar：‹ 返回 ｜ 标题「设备详情」
+├ 头部卡（Surface，12dp）
+│ 设备名 16sp Medium ｜ 右侧状态胶囊（11sp）
+│   状态行 12sp（图标 + §9.0.3 整句）      ← 与记录页同一句
+│   （不可用时追加一行 12sp 行动句）
+├ 设备信息卡（SettingsGroupCard 形态）
+│   型号            Smart Ring 01
+│   固件版本        1.8
+│   连接状态        已连接
+│   设备标识        只留在本机，不导出
+├ 可用指标卡（SettingsGroupCard 形态）
+│   标题行：可用指标                已支持 3 项
+│   ├ ♥ 心率          72 bpm        实时
+│   ├ 🫁 血氧          97 %          实时
+│   └ 🔋 电量          68 %          按需读取 · 读取于 14:32
+│   说明行（12sp onSurfaceVariant）：没有列出的指标，这台设备不支持。
+└ 底部操作区：[ 解绑设备 ](error, 整行)
+```
+
+**关键尺寸关系**
+
+- 「可用指标 N 项」与组标题**同一行**（标题左、计数右），计数 12sp `onSurfaceVariant`。
+- 能力行：图标 16dp ｜ 名称 15sp（weight 1）｜ 当前值 15sp SemiBold ｜ 形态 12sp `onSurfaceVariant`。行高 ≥ 48dp。
+- **电量不在设备信息卡里重复出现**（同一数值只出现一处）；它在「可用指标」的电量行里，带读取时间。
+
+#### 组件清单
+
+| 组件 | 位置 | 职责 | 复用/新增 |
+| --- | --- | --- | --- |
+| `WearDeviceDetailScreen` | `feature/settings` | 详情页 | **新增** |
+| `WearCapabilityRow` | `core/designsystem/component/wear` | 能力明细行（图标 + 名称 + 值 + 形态） | **新增** |
+| `WearStatusLine` / `WearStatusPill` | 同上 | 与记录页同一件 | **复用** |
+| `WearMetricBlock` | 同上 | 若能力行要复用数值块样式则复用 | **复用** |
+| `SettingsGroupCard` / `GroupDivider` | `feature/settings` | 分组卡骨架（提升为 `internal`） | **复用** |
+| 既有 `AlertDialog` | Material3 | 解绑二次确认 | **复用** |
+| 既有 `Formatters.timeText` | `core/common` | 读取时间格式化 | **复用** |
+
+#### 状态矩阵
+
+| 状态 | 设备信息卡 | 可用指标卡 | 底部 |
+| --- | --- | --- | --- |
+| 已连接可用 | 型号/固件/连接状态=已连接/设备标识 | 每项显示实时值 + 形态 | 解绑设备 |
+| 未连接 | 连接状态=未连接 | 值全部 `—`，形态照常 | 解绑设备 |
+| 重连中 | 连接状态=重连中 | 值全部 `—` | 解绑设备 |
+| 正在同步设备时间 | 连接状态=正在同步设备时间 | 值全部 `—` | 解绑设备 |
+| 不可用 | 连接状态=不可用 + **行动句行** | 值全部 `—` | 解绑设备 |
+| **没有任何可用能力** | 正常 | **能力空状态**：图标 40dp + 「这台设备没有可用的健康指标」+「它能连上，但没有能读懂的健康数据。」；标题行计数写「已支持 0 项」 | 解绑设备 |
+| 采集开关关闭 | 顶部追加提示条「健康数据采集已关闭」+「去开启」 | 值全部 `—` | 解绑设备 |
+| 电量从未读到 | — | 电量行显示 `—`，形态「按需读取」 | 解绑设备 |
+| 固件未知 | 固件版本 = `—` | — | 解绑设备 |
+| 型号未知 | 型号 = `—` | — | 解绑设备 |
+| 解绑确认中 | 弹窗覆盖 | — | — |
+
+> **能力明细只列「已映射的健康能力」**（`HealthCapability` 里的 HEART_RATE / SPO2 / BATTERY / DEVICE_INFO）。
+> 没列出来的能力**不是坏了，是不支持** —— 所以必须有「已支持 N 项」和那句说明。
+> **表盘 / 通知 / 门禁卡等非健康能力位永远不列**（§3.1 已定）。
+
+#### 文案表
+
+| 键 | 中文 | English |
+| --- | --- | --- |
+| `wear_device_detail_title` | 设备详情 | Device details |
+| `wear_device_info_section` | 设备信息 | Device information |
+| `wear_device_model` | 型号 | Model |
+| `wear_device_firmware` | 固件版本 | Firmware |
+| `wear_device_battery` | 电量 | Battery |
+| `wear_device_connection` | 连接状态 | Connection |
+| `wear_device_identifier` | 设备标识 | Device identifiers |
+| `wear_device_identifier_desc` | MAC、序列号等标识只留在本机，不导出也不上传。 | MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded. |
+| `wear_capability_section` | 可用指标 | Available metrics |
+| `wear_capability_count` | 已支持 %1$d 项 | %1$d supported |
+| `wear_capability_none_title` | 这台设备没有可用的健康指标 | This device has no health metrics |
+| `wear_capability_none_desc` | 它能连上，但没有能读懂的健康数据。 | It connects, but there is no health data we can read. |
+| `wear_capability_unlisted_hint` | 没有列出的指标，这台设备不支持。 | Metrics that are not listed are not supported by this device. |
+| `wear_capability_delivery_stream` | 实时 | Live |
+| `wear_capability_delivery_snapshot` | 按需读取 | Read on demand |
+| `wear_device_unbind` | 解绑设备 | Unbind device |
+| `wear_device_unbind_confirm_title` | 解绑这台设备？ | Unbind this device? |
+| `wear_device_unbind_confirm_body` | 解绑后 GoHiking 不再连接它，也不会再读到它的数据。 | GoHiking will stop connecting to it and stop reading its data. |
+| `wear_device_unbind_done` | 已解绑 | Device unbound |
+
+#### 交互要点
+
+- **解绑是破坏性操作**，必须二次确认：`AlertDialog`，标题「解绑这台设备？」+ 说明正文（说清后果：不再连接、不再读到它的数据），确认按钮用 `error` 色「解绑设备」，取消用 `common_action_cancel`。
+- 解绑成功 ⇒ Toast「已解绑」+ 回健康设备页，该设备行消失。
+- 页面其它地方**不放**「解绑」快捷入口（列表行长按也不解绑）。
+- 采集开关关闭时，页面上的「当前值」都变 `—`，但**能力明细照常列出**（能力是设备属性，与采不采集无关）。
+
+#### ASCII 线框
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ ‹   设备详情                                              │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ ⌚  智能手环 A5                              已连接   │ │
+│ │ ✓ 已连接，数值实时更新                                │ │
+│ └──────────────────────────────────────────────────────┘ │
+│                                                          │
+│ 设备信息                                                  │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ 型号              Smart Ring 01                      │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 固件版本          1.8                                │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 连接状态          已连接                              │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 设备标识          只留在本机，不导出                  │ │
+│ └──────────────────────────────────────────────────────┘ │
+│                                                          │
+│ 可用指标                                    已支持 3 项  │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ ♥  心率                     72 bpm          实时      │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 🫁  血氧                     97 %            实时      │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 🔋  电量                     68 %   按需读取·读取于14:32│ │
+│ │ 没有列出的指标，这台设备不支持。                        │ │
+│ └──────────────────────────────────────────────────────┘ │
+│                                                          │
+│ ┌────────────────────────────┐                          │
+│ │        解绑设备（红）        │                          │
+│ └────────────────────────────┘                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 9.6 隐私开关（健康数据采集）
+
+#### 目的与入口
+
+- **目的**：让用户能**一键关掉**健康数据采集，并且看得懂「关了之后会怎样」「数据存在哪」。
+- **入口**：设置页新增分组「隐私」。**不放在健康设备页** —— 隐私归隐私、设备归设备，避免一页两种心智。
+- 联动：健康设备页在开关关闭时显示顶部提示条「健康数据采集已关闭」+「去开启」。
+
+#### 布局结构
+
+```
+设置页新增分组（放在「数据」之后、「其他」之前）
+隐私
+┌──────────────────────────────────────────────────────┐
+│ 采集健康数据                          [ 开关 Switch ]  │  ← 15sp + M3 Switch
+│ 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。  │  ← 12sp onSurfaceVariant，紧贴开关行下方
+│ ──────────────────────────────────────────────────── │
+│ 保留与导出                                            │  ← 15sp
+│ 当前版本不保存健康数据：退出 App 就没了，               │  ← 12sp onSurfaceVariant
+│ 导出备份里也不会有。                                  │
+│ ──────────────────────────────────────────────────── │
+│ 设备标识                                              │  ← 15sp
+│ MAC、序列号等标识只留在本机，不导出也不上传。            │  ← 12sp onSurfaceVariant
+└──────────────────────────────────────────────────────┘
+```
+
+**关键尺寸关系**
+
+- 开关行沿用设置页的 `SwitchRow`（标题 15sp + `Switch`），**说明行紧贴在开关行下方**（`start 13dp / end 13dp / bottom 10dp`），与既有 `io_gpx` 说明行的写法一致。
+- 三个说明块行高 ≥ 48dp；说明文字 12sp，行距 1.5。
+- **开关默认开**（尚未配对设备时不采集任何数据；采集必然发生在用户主动配对之后）。
+
+#### 组件清单
+
+| 组件 | 位置 | 职责 | 复用/新增 |
+| --- | --- | --- | --- |
+| 设置分组「隐私」 | `feature/settings/SettingsViewModel.buildGroups` | 新增分组 | **新增分组**，用既有 `SwitchRow` + 既有说明行写法 |
+| `SwitchRow` | `feature/settings/SettingsScreen.kt` | 开关行 | **复用**（提升为 `internal`） |
+| 说明行 | 同上（既有 `io_gpx` 说明行写法） | 纯文字块 | **复用写法** |
+| `SettingItemUi.Switch` + `repository.setHealthCollectEnabled()` | `core/datastore` | 持久化开关 | **新增**（`AppSettings` 加 `healthCollectEnabled`，默认 true） |
+| 健康设备页提示条 | `feature/settings` | 关闭时的提示 + 「去开启」 | **新增** |
+
+#### 状态矩阵
+
+| 开关 | 记录页 | 健康设备页 | 设备详情页 | 说明行 |
+| --- | --- | --- | --- | --- |
+| **开** | 有设备 ⇒ 画设备指标卡 | 正常显示 | 正常显示实时值 | 三段说明常驻 |
+| **关** | **不画**设备指标卡 | 顶部提示条 +「去开启」 | 顶部提示条；所有当前值 `—`；能力明细照常列出 | 三段说明常驻（第一段加一句「当前已关闭」） |
+| 从开→关 | 立刻断开连接、立刻停止采集 | 立即刷新 | 立即刷新 | — |
+| 从关→开 | 若有设备，下一次记录开始时自动连接 | 提示条消失 | 恢复实时值 | — |
+
+#### 文案表
+
+| 键 | 中文 | English |
+| --- | --- | --- |
+| `wear_privacy_group` | 隐私 | Privacy |
+| `wear_privacy_collect` | 采集健康数据 | Collect health data |
+| `wear_privacy_collect_desc` | 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。 | When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen. |
+| `wear_privacy_collect_desc_off` | 当前已关闭，不会连接任何设备。 | Currently off. No device is connected. |
+| `wear_privacy_retention` | 保留与导出 | Storage and export |
+| `wear_privacy_retention_desc` | 当前版本不保存健康数据：退出 App 就没了，导出备份里也不会有。 | This version does not store health data. It is gone when you close the app, and it is not included in your exports or backups. |
+| `wear_privacy_identifier` | 设备标识 | Device identifiers |
+| `wear_privacy_identifier_desc` | MAC、序列号等标识只留在本机，不导出也不上传。 | MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded. |
+| `wear_privacy_off_notice` | 健康数据采集已关闭 | Health data collection is off |
+| `wear_privacy_off_notice_action` | 去开启 | Turn on |
+
+#### 交互要点
+
+- 开关**即时生效**（写 DataStore + 立刻断连），不搞「下次启动生效」。
+- 关闭开关**不弹二次确认**（这是让用户少收集数据的开关，不是危险操作）。
+- **打开**开关不弹窗（说明就在旁边）。
+- 隐私说明文案写在设置页上，**可被 PRD §9.5 的隐私披露条款直接引用**（同一批 key，不另写一份）。
+- 「设备标识」这段要写清：MAC / 序列号 **本地留存、永不导出**（对应领域模型 `DeviceIdentity` 的约定）。
+
+#### ASCII 线框
+
+```
+设置页（在「数据」组之后）
+┌──────────────────────────────────────────────────────────┐
+│ 隐私                                                      │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ 采集健康数据                              [  ●─── ] │ │
+│ │ 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。 │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 保留与导出                                            │ │
+│ │ 当前版本不保存健康数据：退出 App 就没了，               │ │
+│ │ 导出备份里也不会有。                                  │ │
+│ │ ──────────────────────────────────────────────────── │ │
+│ │ 设备标识                                              │ │
+│ │ MAC、序列号等标识只留在本机，不导出也不上传。            │ │
+│ └──────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 9.7 跨屏一致性与无障碍
+
+#### 9.7.1 同一状态，措辞与图标必须完全一致
+
+| 出现位置 | 呈现形式 | 来源 |
+| --- | --- | --- |
+| 记录页设备指标卡 | 状态行：图标 + §9.0.3 整句 | `WearStatusLine` |
+| 健康设备页 · 设备行副行 | 图标 + **同一个整句** | `WearStatusLine` |
+| 设备详情页 · 头部卡 | 图标 + **同一个整句**（+行动句） | `WearStatusLine` |
+| 配对页 · 扫描中/配对中 | 图标 + 配对专用短句 | `WearStatusLine` |
+
+- **同一 key、同一图标、同一句式**。记录页写「重连中」，设备页就不能写「正在重新连接」。
+- 不可用原因：状态句里嵌**短句**；行动句只出现在**设备详情页**与**配对失败面板**（列表行放不下两行时只放短句）。
+- 新增状态时，**先改 §9.0.3 的表，再改实现**；不允许在某个屏里临时造词。
+
+#### 9.7.2 深色主题
+
+- 一律用 `MaterialTheme.colorScheme.*`；**禁止**新代码引用 `GhColors.*`（浅色编译期常量，深色不跟随）。
+- 卡片底色用 `surface` / `surfaceVariant`，描边用 `outlineVariant`；不要写「白卡 + 深色字」这种深色下会翻车的组合。
+- 低电量/未佩戴用 `tertiaryContainer`；不可用用 `errorContainer`；已连接用 `primaryContainer`。
+- 设备图标块底色用 `surfaceVariant`，不要用固定浅灰。
+- **必须验收**：深浅两套下逐屏走一遍，重点看状态行、能力行、空态说明。
+
+#### 9.7.3 无障碍
+
+| 项 | 规则 |
+| --- | --- |
+| 最小点击区 | 所有可点元素 ≥ **48dp**（列表行、设备行、能力行、按钮、空态按钮）。图标可小，命中区必须够。 |
+| 图标语义 | 状态图标 `contentDescription = null`（装饰性，信息由旁边文字承担）；独立图标按钮必须有 `contentDescription`。 |
+| 朗读顺序 | 设备卡：设备名 → 心率 → 血氧 → 电量 → 状态。指标块 `contentDescription` 形如「心率 72 bpm」/「心率 无数据」。 |
+| 状态合并朗读 | 状态行的 `contentDescription` 合并为一句：「重连中，指标暂不可用」，避免图标被单独念出来。 |
+| **数值不靠颜色单独传达** | 每个状态由「文字 + 图标」共同表达；「—」表示无值且有状态行说明原因。低电量 = 橙色图标 **+ 文字**，不是只把数字变橙。 |
+| 颜色只表达好/坏 | 好 = 已连接（primaryContainer）；警告 = 低电量/未佩戴（tertiaryContainer）；坏 = 不可用（errorContainer）；其余中性。 |
+| 字体放大 | 系统字号 1.3× 时：数值不截断（`maxLines=1` + 数值区可换行到 2 行）；标签允许换行；状态行允许 3 行；卡片高度随之增长。 |
+| 窄屏 / 横屏 | 宽度 < 360dp：心率数值 32sp → 28sp，**仍保持 3 列等宽**。横屏记录页：设备卡改为 2 行（心率独占第一行，血氧 + 电量第二行）。 |
+| 对比度 | 12sp `onSurfaceVariant` 在 `surface` 上要达 4.5:1；不足则改 `onSurface`。 |
+| 动效 | 扫描/配对中的转圈用 M3 `CircularProgressIndicator`；**不做无限旋转的自绘动画**（无障碍「减弱动效」下要能停）。 |
+| 无障碍动作 | 「解绑」这类破坏性操作必须可被 TalkBack 触发，不能只有长按路径。 |
+
+#### 9.7.4 口径一致性（跨模块）
+
+| 口径 | 唯一来源 | 其它屏 |
+| --- | --- | --- |
+| 设备状态 → 文案 | `WearLabels` + `WearStatusVisuals` | 全部复用 |
+| 指标名称 / 单位 | `HealthCapability.labelRes()` / `.unitRes()`（bpm / %） | 全部复用；**单位不在 core 写死** |
+| 能力集合 | 领域模型 `HealthCapability`（只 4 个健康能力） | 记录页不列能力；设备页只列这 4 个 |
+| 电量口径 | 记录页 = 实时（未连接即 `—`）；设备页 = 快照 + 读取时间 | 两处规则不同但**都在文案里说清**，不得混用 |
+| 步数 / 距离 / 爬升 | **仍然只来自既有计步链**（§11） | 健康设备**不显示**这三项 |
+
+#### 9.7.5 本节新增的产出项（回填清单补充）
+
+- `core/resources`：`values/strings.xml` + `values-zh-rCN/strings.xml` **同一次提交**补齐全部 `wear_*` 键（§9.0.6 索引）。
+- `core/designsystem`：新增 `component/wear/`（`WearStatusVisuals` / `WearStatusLine` / `WearStatusPill` / `WearMetricBlock` / `WearCapabilityRow`）。
+- `core/wearable`：新增 `ui/WearLabels.kt`（枚举 → `@StringRes`）。
+- `feature/recording`：新增 `WearDeviceCard`；`RecordingScreen` 插入卡片。
+- `feature/settings`：新增 `WearDeviceListItem` / `WearPairingScreen` / `WearDeviceDetailScreen`；`SettingsScreen` 加「健康设备」入口；`SettingsViewModel` 加「隐私」分组。
+- `feature/io`：新增 `WearImportPreviewDialog` / `WearImportReportDialog`。
+- `app`：装配 `onImportHealthFile()` 回调（与既有 `IoActions` 同构）。
+- `prototype/app.js`：同步新增健康设备页；`PROTOTYPE-ALIGNMENT.md` 登记新页面行。
+
+## 10. 不做的路（记录，避免以后又被加回来）
+
+- **不做「导入厂商导出文件」**（所有者 2026-11-16 裁定）⇒ 接入**只有直连一条路**。
+- **不新建第二条不可信输入管线** —— 即使将来要支持导入，也必须复用既有 `F-IO` 的安全模型（ZIP Slip / Zip Bomb / 流式处理 / 事务 / 校验和 / schema 版本，PRD §6.8 / F-IO-60…65 / §7.5），不得旁路。
+- **不做逆向第三方 App 作为产品前提**（协议还原是可选路径，不是唯一路径）。
+
+---
+
+## 11. 步数与既有计步链的冲突（D-37 / F-REC-70 / F-REC-75）
+
+- **v1 明确不做步数接入**：`HealthCapability` 的 v1 枚举里**没有 `STEPS`**，`HealthSample` 也不产出步数
+- 理由：`TripStats`/`TripEntity` 已有权威的步数/距离/卡路里；再引入设备步数 = **一个指标两个口径**（D-37 修过一次的坑）
+- 且 PRD `F-REC-75`（P0）写着「不引入第三方数据源」，`F-REC-70`（P0）把计步链钉成四级 ⇒ 接入设备步数需要**一次 PRD 改版**
+- **终局（已定，见 BLE-RING-INTEGRATION §6）**：戒指步数成为**现有计步链的最高层**（`stepSource` 增加 wire 值 `RING`，列形状不变，来源在会话开始时冻结），**一次 PRD 批次**改：§4.5.3 四级表 / `F-REC-70` / `F-REC-74` / §7.1 `stepSource` / §7.3 导出 / `core:model.StepSource` / `BackupBuilder` README
+- 本层届时只提供「设备步数」这一条数据源，**不接管计步链的判定逻辑**
+
+---
+
+## 12. 标准 BLE 手表：第二个品牌会立刻撞到的差异
+
+> 这一节是「支持其他品牌」的真问题。以下每条都会让 v1.0 的模型**跑不起来**。
+
+| # | 差异 | 模型必须怎么容纳 |
+| --- | --- | --- |
+| 1 | **没有设备时钟**：标准 HRS 不带时间戳 | `measuredAtMs` 可空；`ClockSyncPolicy` 支持「设备无时钟 ⇒ 跳过同步」 |
+| 2 | **没有能力位图**：能力 = GATT 服务/特征值清单 | 能力来源可插拔（位图 / 服务清单 / 文件字段），统一归一成 `HealthCapability` |
+| 3 | **电量 0x2A19 = 255 表示「未知」** | `value` 可空（教训 6 的另一种表现） |
+| 4 | **皮肤接触检测 0x2A38**：手表会报「未接触」 | 「未接触」≠「心率 0」⇒ 不可信的样本不渲染 |
+| 5 | **没有 ACK 回显** | ACK 规则是**厂商私有**，留在 JRing 驱动内部，不进通用层 |
+| 6 | **发现方式不同**：手表往往不可发现，只能从 bond 列表枚举 | `discover()` 同时支持扫描与 bond 枚举 |
+| 7 | **MAC 随机化**（Android 10+） | `deviceId` = 本地 UUID（§3.4）；`identity` 单列且不导出 |
+| 8 | **连接是机会性的**（GATT connect-on-demand），不是持续广播 | 状态机要允许「长时间无连接」 |
+| 9 | **历史数据不在 BLE 上**（在厂商 App/云里） | 「历史」能力对多数厂商为空 ⇒ 不要在通用层承诺历史能力 |
+| 10 | **单位可能是 °F** | 归一化在**驱动内**完成，UI 只认一种单位 |
+| 11 | **固件版本没有语义化**（只有数字修订号） | 私有协议的「版本 → 解码器」表是**驱动私有**的；标准 BLE 不需要 |
+| 12 | **测量间隔 0x2A34 是配置项**（可写），不是能力 | 能力只描述「能不能测」，配置属于驱动内部 |
+| 13 | 其它指标类型（`0x1816` 骑行功率、`0x1814` RSC…） | 枚举要么容得下，要么明确排除（v1 只留 4 个） |
+
+---
+
+## 13. 实测陷阱清单（v1 必须防住）
+
+见 §2 的 10 条。补充两条通用项：
+
+| # | 陷阱 | 对策 |
+| --- | --- | --- |
+| 11 | **私有协议无版本协商**，固件升级改帧格式 ⇒ 静默解析错 | 驱动持有「版本 → 解码器」表；未知版本 ⇒ 降级为 `DeviceReason.UNSUPPORTED` + **用户可见提示**，不崩 |
+| 12 | **ACK 与业务数据同首字节** | 厂商私有规则（按「与上次写内容相同」区分），**留在驱动内部** |
+
+---
+
+## 14. 里程碑
+
+> 评审建议的排序：**先做没有硬件也能交付的东西**，把厂商驱动放到后面。
+
+| 阶段 | 内容 | 依赖硬件 |
+| --- | --- | --- |
+| **M0** | 只改文档：本文 + `DEV-DESIGN §9.3` 登记 **D-75~D-79** | 无 |
+| **M1** | 领域模型（短枚举 + `HealthSample` + `DeviceConnectionState`）+ `ClockSyncPolicy` + `FreshnessPolicy` + `FakeHealthDriver`/`FakeHealthSession`（**main 源集**，D-29）+ JVM 单测 | 无 |
+| **M2** | **`StandardBleHealthDriver`**（HRS `0x180D` / 电池 `0x180F` / 设备信息 `0x180A`） | 需要一块**标准 BLE 手表**（可买可借） |
+| **M3** | 记录页指标卡 + 设置页设备管理（配对/解绑/能力明细） | M2 产出真实数据后 |
+| **M4** | **JRing 驱动**（本次逆向成果落地） | G-F 判定通过 + **换用正常硬件**（原测机件判为个体硬件故障） |
+| **M5** | 设备步数 → 既有计步链最高层 | 步数语义证明 → 一次 PRD 批次（§11） |
+| **M6** | 睡眠/历史独立域（表 + 仓库 + 页面） | 睡眠语义 + 产品决策 → 一次 Room 迁移 + CI 启用插桩 `MigrationTest` |
+
+> **M1/M2/M4 不依赖 JRing**：即使 JRing 直连最终判死，通用层与标准 BLE 驱动仍然成立 ⇒
+> **架构不会因单一硬件的失败而作废** —— 这正是把「通用层」和「厂商驱动」分开的意义。
+
+---
+
+## 15. 回填清单（实施时必须同批次完成）
+
+**PRD**
+- [ ] §4.6 项目结构（`core/wearable`）
+- [ ] §5 功能架构（新增功能域 ⇒ 「共 11 个功能域」→ 12）
+- [ ] §7.1 / §7.3：v1 不落库不导出 ⇒ 写明
+- [ ] §9.5 隐私：健康数据采集开关 + **「v1 健康数据不落库即不导出」** + 健康数据披露条款
+- [ ] §10 权限清单：BLE 三条 + `uses-feature`
+- [ ] §13 编号索引重算
+
+**DEV-DESIGN**
+- [ ] §2.1 模块图（加 `core:wearable`，**含 `core:data → core:wearable` 边**）
+- [ ] §2.2 接口表
+- [x] §9.3 决策登记：**D-75 ~ D-79**（本文拥有）—— **2026-11-16 已登记**（DEV-DESIGN 同步升至 v1.29）；BLE-RING-INTEGRATION 从 **D-80** 起（不重复）
+
+**CHANGELOG**：`[Unreleased]` 补条目
+
+**i18n**：`core/resources` 现有两份 `strings.xml` 加 `wear_*` 三段式键（en + `values-zh-rCN` 同时）
+
+---
+
+## 16. 变更记录
+
+### V2.3 (2026-11-16)
+
+- **变更类型**：修改（砍掉一条设计线）
+- **变更内容**：**所有者 2026-11-16 裁定「不用设计导入这种方式」** ⇒ **删除「导入厂商导出文件」整条线**：
+  ① 删除 §9.5「导入官方导出文件」屏（预览/进度/结果三段对话框）与相关文案键（`wear_import_*`）、
+     健康设备页的「导入官方导出文件」入口（空状态次按钮 + 底部操作区第二格 + 线框）；
+  ② §10 改为「**不做的路（记录）**」—— 接入**只有直连一条路**；并留一条约束：
+     即便将来要支持导入，也**必须复用 `F-IO` 的安全模型**，不得旁路新开不可信输入口；
+  ③ `SampleOrigin` 去掉 `IMPORTED_FILE`，只剩 `DEVICE_STREAM` / `DEVICE_SNAPSHOT`；
+  ④ 里程碑删除 M4「文件导入」，M4 起顺延为 M4=JRing 驱动 / M5=步数 / M6=睡眠历史；
+  ⑤ 解绑确认文案去掉「已导入的记录不受影响」（v1 不落库，没有这类记录）。
+
+### V2.2 (2026-11-16)
+
+- **变更类型**：修改（口径改写）
+- **变更内容**：**所有者 2026-11-16 裁定 ——「不用再测电池了，应该是硬件问题；设计时按正常硬件来，不考虑这个出问题的硬件」**：
+  ① §2 教训 #2 由「设备只有插线才开 BLE」改写为「**实测那枚机件的个体硬件故障**，不作为协议结论、也不作为品类通例；
+     本设计按**正常可穿戴硬件**（戴着、不充电、可连续工作与测量）设计」；
+  ② `DeviceReason.DEVICE_NOT_POWERED` 的语义由「仅充电时上电的型号」改为通用的「**设备当前没有工作（未开机 / 故障）**」，
+     对应文案同步改为通用表述；
+  ③ 配对页「不承诺做不到的事」改为通用口径（不臆测原因）；
+  ④ §14 里程碑 M5 的门禁由「双重门禁（含电池结论）」改为「G-F 判定通过 + **换用正常硬件**」，
+     产品形态按**正常可穿戴**设计（连续连接 + 实时流 + 测量会话），§10 的设计线**全部保留**。
+
+### V2.1 (2026-11-16)
+
+- **变更类型**：修改（并入界面设计）
+- **变更内容**：§9 由原来的「UI 契约」表替换为完整的**界面设计规格**（@designer 出稿）：
+  ① §9.0 全局约定（13 条硬约束落地表、视觉基线与深色主题纪律、**跨屏统一的状态词汇表**、
+     9 种不可用原因 × 短句/行动句、数值占位符规则、离线优先、wear_* 文案键索引、映射落位与单一口径纪律）；
+  ② §9.1 记录页设备指标卡（区块树、比例约束、组件清单、**12 行状态矩阵**、中英文案表、交互要点、线框）；
+  ③ §9.2 设置→健康设备列表（设备行三行结构、**电量快照带读取时间**的特殊规则、空状态、线框）；
+  ④ §9.3 配对流程（四子态：权限/扫描/配对中/失败，含 **Android ≤30 精确位置提示**，线框）；
+  ⑤ §9.4 设备详情（设备信息 + 能力明细「已支持 N 项」+ 解绑二次确认，线框）；
+  ⑥ §9.5 导入官方导出文件（**复用 F-IO 的对话框体系**，预览/进度/结果三段，含「不挂行程」告知，线框）；
+  ⑦ §9.6 隐私开关（采集开关 + 保留与导出说明 + 设备标识不导出说明，线框）；
+  ⑧ §9.7 跨屏一致性、无障碍（最小点击区 48dp、朗读顺序、字号放大 1.3×、窄屏/横屏、深色验收）、口径一致性表；
+  ⑨ §9.7.5 本节新增的产出项（文案键、designsystem 组件、各 feature 屏、app 装配回调、prototype 同步）。
+
+### V2.0 (2026-11-16)
+
+- **变更类型**：修改（架构评审后的重构）
+- **变更内容**：
+  ① **删掉约两层推测性抽象** —— 去掉通用 `FrameCodec` SPI、`IntegrationPath` 四层枚举、
+     `CapabilityDescriptor`（降为 `HealthCapabilitySpec` 两字段）、`Prerequisite`/`UnavailableReason`
+     （并入 `GhError.DeviceUnavailable` + `DeviceReason` 枚举）、`HealthRecord`（推迟到 M7）、`core/model/health` 新包；
+  ② **v1 不进 Room、不导出健康数据**（不可验证的迁移不能发到用户手上）；
+  ③ **文件导入并入 `F-IO` 的来源类型**，不新开不可信输入口，复用 F-IO-60…65 的安全模型；
+  ④ **首个驱动改为标准 BLE 手表**（唯一今天可交付的），JRing 驱动排到 M5 并加双重门禁；
+  ⑤ 修 3 处内部矛盾（冻结值 vs「—」、unit 放 core、`value` 非空导致无法表达「未上报」）；
+  ⑥ 补 §12「标准 BLE 手表的 14 条差异」并让模型容纳（无设备时钟/能力来源可插拔/发现方式/MAC 随机化等）；
+  ⑦ 按 DEV §1.6 把面向用户的文案移出 core（`GhError` + `ErrorTextMapper`）；
+  ⑧ 枚举补 `wire()`/`fromWire()`/`UNKNOWN`（DEV §3.3）；`deviceId` 改本地 UUID 且 `identity` 永不导出（PRD §9.5）；
+  ⑨ 步数不进 v1 枚举，终局改为「并入既有计步链最高层」并对齐 BLE 文档 §6；
+  ⑩ 依赖图补 `core:data → core:wearable`（DEV §2.1 / D-59）；
+  ⑪ 里程碑重排 M0~M7；D 编号与 BLE 文档去重（本文 D-75~D-79，BLE 从 D-80 起）；
+  ⑫ BLE 清单与 `uses-feature` 统一放 `app` 清单（保持 `core:data` 是唯一有模块清单的模块）。
+
+### V1.0 (2026-11-16)
+
+- **变更类型**：新增
+- **变更内容**：初版。基于 JRing `Smart_Ring_01_18` 的协议逆向与实机验证（L3），提出厂商无关的可穿戴健康设备接入层：
+  领域模型与能力模型、驱动 SPI、连接状态机与强制时间同步、能力自描述与降级链、权限合规、UI 契约、
+  12 条实测陷阱、新品牌接入 checklist、五阶段里程碑。

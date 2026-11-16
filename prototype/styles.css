@@ -30,6 +30,17 @@
   --r-btn:  12px;
   --r-float: 12px;
 
+  /* 语气色（tag / 状态行共用；统一走变量，将来加深色主题只改这一处） */
+  --info:     #1B4F9C;
+  --info-bg:  #E8F1FE;
+  --ok-fg:    #4A7318;
+  --ok-bg:    #EDF6E6;
+  --warn:     #A36A12;
+  --warn-bg:  #FDF1DF;
+  --danger-fg:#B23A39;
+  --danger-bg:#FBEAEA;
+  --sw-off:   #D8DBE0;
+
   --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
           "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC",
           "Segoe UI", Roboto, sans-serif;
@@ -194,9 +205,11 @@ button.btn svg { width: 18px; height: 18px; }
 
 /* 开关 */
 .sw {
-  width: 48px; height: 29px; border-radius: 15px; background: #D8DBE0;
+  width: 48px; height: 29px; border-radius: 15px; background: var(--sw-off);
   position: relative; cursor: pointer; flex: none; transition: background .18s;
 }
+/* 可点区补到 48px（视觉不变）：§9.7.3 最小点击区 */
+.sw::after { content: ''; position: absolute; left: 0; right: 0; top: -10px; bottom: -10px; }
 .sw i {
   position: absolute; top: 2.5px; left: 2.5px; width: 24px; height: 24px;
   border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.22);
@@ -234,10 +247,10 @@ textarea.inp { resize: none; min-height: 76px; line-height: 1.5; }
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600;
 }
-.tag.b { background: #E8F1FE; color: #1B4F9C; }
-.tag.g { background: #EDF6E6; color: #4A7318; }
-.tag.o { background: #FDF1DF; color: #A36A12; }
-.tag.r { background: #FBEAEA; color: #B23A39; }
+.tag.b { background: var(--info-bg); color: var(--info); }
+.tag.g { background: var(--ok-bg); color: var(--ok-fg); }
+.tag.o { background: var(--warn-bg); color: var(--warn); }
+.tag.r { background: var(--danger-bg); color: var(--danger-fg); }
 .tag.n { background: var(--surface-2); color: var(--text-2); }
 
 /* ---------- 地图 ---------- */
@@ -578,5 +591,115 @@ textarea.inp { resize: none; min-height: 76px; line-height: 1.5; }
   font-family: inherit; font-size: 12.5px; cursor: pointer; color: #374151; text-align: left;
 }
 .side .ctl button:hover { background: #F3F4F6; }
+
+/* ============================================================
+   健康设备（可穿戴接入层 · §9 界面设计）
+   全部走 CSS 变量，浅色/深色只换 :root 一处
+   ============================================================ */
+
+/* ---------- 记录页 · 设备指标卡（§9.1） ---------- */
+.wearcard { flex: none; margin: 0 12px 8px; background: var(--surface); border-radius: var(--r-card); overflow: hidden; }
+.wearcard .w-head { display: flex; align-items: center; gap: 8px; padding: 11px 14px 9px; }
+.wearcard .w-head .ic { width: 16px; height: 16px; flex: none; color: var(--text-2); }
+.wearcard .w-head .nm { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wearcard .w-line { height: 1px; background: var(--line-2); }
+.wearcard .w-metrics { display: flex; padding: 12px 14px 10px; }
+.wearcard .w-metrics .m { flex: 1; min-width: 0; text-align: center; }
+.wearcard .w-metrics .v { font-size: 20px; font-weight: 600; color: var(--text); line-height: 1.15;
+  font-variant-numeric: tabular-nums; }
+.wearcard .w-metrics .m:first-child .v { font-size: 32px; font-weight: 700; }
+.wearcard .w-metrics .v .u { font-size: 12px; font-weight: 400; color: var(--text-2); margin-left: 2px; }
+.wearcard .w-metrics .v.none { color: var(--text-3); font-weight: 400; }
+.wearcard .w-metrics .k { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+.wearcard .w-status { display: flex; align-items: center; gap: 8px; padding: 9px 14px; font-size: 12px; color: var(--text-2); }
+.wearcard .w-status:last-child { padding-bottom: 11px; }
+.wearcard .w-status .ic { width: 14px; height: 14px; flex: none; }
+.wearcard .w-status.bad { color: var(--danger-fg); }
+.wearcard .w-status.warn { color: var(--warn); }
+
+/* ---------- 原型演示条（走查用，不属于产品界面） ---------- */
+.demo { flex: none; margin: 0 12px 8px; padding: 7px 10px; border: 1px dashed var(--line);
+  border-radius: 10px; background: var(--surface-2); display: flex; align-items: center; gap: 8px; }
+.demo .lb { font-size: 11px; color: var(--text-3); flex: none; }
+.demo select { flex: 1; min-width: 0; font-family: inherit; font-size: 12px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 6px; min-height: 32px; }
+.demo .btn.ghost.sm { margin-left: auto; min-height: 32px; }
+.demo .btn.ghost.sm + .btn.ghost.sm { margin-left: 0; }
+
+/* ---------- 健康设备页（§9.2） ---------- */
+.notice { display: flex; align-items: center; gap: 10px; margin: 0 12px 12px; padding: 8px 12px;
+  border-radius: var(--r-card); background: var(--info-bg); color: var(--info); font-size: 12px; }
+.notice .ic { width: 16px; height: 16px; flex: none; }
+.notice .tx { flex: 1; min-width: 0; }
+.notice .act { background: transparent; border: 0; font-family: inherit; font-size: 13px; font-weight: 600;
+  color: var(--info); cursor: pointer; min-height: 48px; padding: 0 4px; flex: none; }
+
+.wdev { display: flex; gap: 12px; align-items: center; padding: 13px 14px; cursor: pointer; min-height: 64px; }
+.wdev + .wdev { border-top: 1px solid var(--line-2); }
+.wdev:active { background: var(--surface-2); }
+.wdev .w-ico { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--surface-2);
+  border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+.wdev .w-ico svg { width: 24px; height: 24px; }
+.wdev .main { flex: 1; min-width: 0; }
+.wdev .nm { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.wdev .st { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.wdev .st .ic { width: 14px; height: 14px; flex: none; }
+.wdev .st.bad { color: var(--danger-fg); }
+.wdev .capi { display: inline-flex; align-items: center; gap: 4px; }
+.wdev .capi svg { width: 14px; height: 14px; color: var(--text-2); }
+
+/* ---------- 配对流程（§9.3） ---------- */
+.pairwrap { padding: 36px 24px 20px; text-align: center; }
+.pairwrap .ic { width: 64px; height: 64px; margin: 0 auto 16px; color: var(--text-3); }
+.pairwrap .ic svg { width: 100%; height: 100%; }
+.pairwrap .t { font-size: 16px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+.pairwrap .d { font-size: 13px; line-height: 1.65; color: var(--text-2); }
+.pairwrap .d2 { font-size: 12px; line-height: 1.6; color: var(--text-3); margin-top: 14px; }
+.spin { width: 32px; height: 32px; margin: 0 auto 16px; border-radius: 50%;
+  border: 2.5px solid var(--line-2); border-top-color: var(--primary); animation: wsp 1s linear infinite; }
+@keyframes wsp { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+.found { display: flex; align-items: center; gap: 12px; padding: 11px 14px; min-height: 56px; }
+.found .f-ico { width: 40px; height: 40px; border-radius: 10px; flex: none; background: var(--surface-2);
+  border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+.found .f-ico svg { width: 20px; height: 20px; }
+.found .f-main { flex: 1; min-width: 0; }
+.found .f-nm { font-size: 15px; font-weight: 500; }
+.found .f-sg { font-size: 12px; color: var(--text-2); margin-top: 3px; }
+.found .f-btn { flex: none; min-height: 40px; font-size: 13px; padding: 0 14px; border-radius: 10px;
+  background: var(--primary); color: #fff; border: 0; font-family: inherit; font-weight: 600; cursor: pointer; }
+
+/* ---------- 设备详情（§9.4） ---------- */
+.whead { display: flex; align-items: center; gap: 10px; padding: 14px; }
+.whead .w-ico { width: 44px; height: 44px; border-radius: 12px; flex: none; background: var(--surface-2);
+  border: 1px solid var(--line-2); display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+.whead .w-ico svg { width: 24px; height: 24px; }
+.whead .wh-main { flex: 1; min-width: 0; }
+.whead .nm { font-size: 16px; font-weight: 600; }
+.whead .st { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); margin-top: 5px; }
+.whead .st .ic { width: 14px; height: 14px; flex: none; }
+.whead .st.bad { color: var(--danger-fg); }
+.whead .fx { font-size: 12px; color: var(--text-2); margin-top: 5px; line-height: 1.5; }
+.whead .pill { flex: none; }
+
+.sechead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding: 18px 18px 8px; font-size: 12px; font-weight: 600; color: var(--text-2); letter-spacing: .4px; }
+.sechead .cnt { font-size: 12px; font-weight: 500; color: var(--text-3); letter-spacing: 0; }
+
+.caprow { display: flex; align-items: center; gap: 10px; padding: 11px 14px; min-height: 48px; }
+.caprow + .caprow { border-top: 1px solid var(--line-2); }
+.caprow .c-ico { width: 18px; height: 18px; flex: none; color: var(--text-2); }
+.caprow .c-nm { flex: 1; min-width: 0; font-size: 15px; color: var(--text); }
+.caprow .c-v { font-size: 15px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.caprow .c-v.none { color: var(--text-3); font-weight: 400; }
+.caprow .c-d { font-size: 12px; color: var(--text-3); margin-left: 8px; flex: none; }
+.caphint { padding: 10px 14px 12px; font-size: 12px; color: var(--text-2); line-height: 1.6; }
+.capempty { padding: 22px 16px; text-align: center; }
+.capempty .ic { width: 40px; height: 40px; margin: 0 auto 10px; color: var(--text-3); }
+.capempty .ic svg { width: 100%; height: 100%; }
+.capempty .t { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.capempty .d { font-size: 12px; color: var(--text-2); line-height: 1.6; }
 
 @media (max-width: 1080px) { .side { display: none; } }
