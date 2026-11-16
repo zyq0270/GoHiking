@@ -127,6 +127,10 @@ var STR = {
     p11_max:'最高海拔', p11_min:'最低海拔', p11_avgspd:'平均速度', p11_pace:'平均配速',
     p11_cal:'卡路里', p11_splits:'分段（每公里）', p11_nomk:'暂无标记',
     p11_src_alt:'海拔来源', p11_src_step:'步数来源',
+    p11_health:'健康数据', p11_hr_avg:'心率 · 平均', p11_hr_max:'心率 · 最高',
+    p11_hr_min:'心率 · 最低', p11_spo2_avg:'血氧 · 平均', p11_spo2_min:'血氧 · 最低',
+    p11_health_src:'数据来源', p11_health_peak:'峰值 %1$d bpm @ %2$d 分钟',
+    p11_health_min:'分钟', p11_health_demo:'原型演示 · 健康数据',
 
     p12_t:'照片地图', p12_sheet:'张照片', p12_nogps:'无位置信息',
     p12_empty_t:'没有带位置信息的照片', p12_empty_d:'授予照片权限后，手机里带 GPS 的照片会按拍摄位置聚合到这里。',
@@ -250,8 +254,10 @@ var STR = {
     w_priv_collect:'采集健康数据',
     w_priv_collect_d:'关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。',
     w_priv_collect_off:'当前已关闭，不会连接任何设备。',
-    w_priv_retain:'保留与导出',
-    w_priv_retain_d:'当前版本不保存健康数据：退出 App 就没了，导出备份里也不会有。',
+    w_priv_save:'保存到运动记录',
+    w_priv_save_d:'记录时把心率、血氧等设备数据写进这次运动记录，之后能在记录详情里查看，并随记录一起导出。关掉后只在 App 打开时显示，不保存。',
+    w_priv_save_off:'已关闭：设备数据不会写进运动记录，也不会随记录导出。',
+    w_priv_save_need:'需要先开启「采集健康数据」',
     w_priv_ident:'设备标识',
     w_priv_ident_d:'MAC、序列号等标识只留在本机，不导出也不上传。',
 
@@ -311,6 +317,10 @@ var STR = {
     p11_max:'Max altitude', p11_min:'Min altitude', p11_avgspd:'Avg speed', p11_pace:'Avg pace',
     p11_cal:'Calories', p11_splits:'Splits (per km)', p11_nomk:'No markers',
     p11_src_alt:'Altitude source', p11_src_step:'Step source',
+    p11_health:'Health data', p11_hr_avg:'Heart rate · avg', p11_hr_max:'Heart rate · max',
+    p11_hr_min:'Heart rate · min', p11_spo2_avg:'Blood oxygen · avg', p11_spo2_min:'Blood oxygen · min',
+    p11_health_src:'Data source', p11_health_peak:'Peak %1$d bpm at %2$d min',
+    p11_health_min:'min', p11_health_demo:'Prototype demo · health data',
 
     p12_t:'Photo map', p12_sheet:'photos', p12_nogps:'No location',
     p12_empty_t:'No geotagged photos', p12_empty_d:'After granting photo access, photos with GPS will be clustered here by where they were taken.',
@@ -434,8 +444,10 @@ var STR = {
     w_priv_collect:'Collect health data',
     w_priv_collect_d:'When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen.',
     w_priv_collect_off:'Currently off. No device is connected.',
-    w_priv_retain:'Storage and export',
-    w_priv_retain_d:'This version does not store health data. It is gone when you close the app, and it is not included in your exports or backups.',
+    w_priv_save:'Save to trip records',
+    w_priv_save_d:'While recording, heart rate, blood oxygen and other device data are written into this trip. You can view them in the trip details later, and they travel with the record when you export it. When off, the data is only shown while the app is open and is never saved.',
+    w_priv_save_off:'Off: device data is not written into trip records and is not included when you export.',
+    w_priv_save_need:'Turn on "Collect health data" first',
     w_priv_ident:'Device identifiers',
     w_priv_ident_d:'MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.',
 
@@ -464,6 +476,7 @@ var S = {
          markers:[], name:'梧桐山', note:'', lastD:0, lastA:0, lastDE:0 },
   cur: null,               // 当前查看的记录
   tab11: 'ov',
+  healthDemo: 'full',      // 记录详情页 · 健康数据区块的演示态：full | hr | none
   selPhoto: 0,
   sheetCluster: null,
   exp: { running:false, pct:0, done:false },
@@ -566,7 +579,8 @@ S.settings = {
   udist:'km', ualt:'m', pace:'pace',
   maptype:'std', lw:'mid', photocl:true,
   crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip',
-  wearcollect:true   /* 健康数据采集（§9.6） */
+  wearcollect:true,   /* 健康数据采集（§9.6） */
+  wearSave:true       /* 保存到运动记录（把设备数据写进行程记录） */
 };
 
 /* ---------------- 地图绘制 ---------------- */
@@ -1222,6 +1236,8 @@ pages.p11 = function () {
       ].map(function (c) {
         return '<div class="c"><div class="v">' + c[0] + '</div><div class="k">' + c[1] + '</div></div>';
       }).join('') + '</div></div>' +
+      /* 健康数据（没有健康数据 ⇒ 整块不画） */
+      healthBlock(x) +
       '<div class="sec-title">' + t('p11_out') + ' / ' + t('p11_ret') + '</div>' +
       '<div class="card"><div class="rowline"><div class="lb"><div class="t">' +
         '<span class="tag b">' + t('p11_out') + '</span></div></div>' +
@@ -1396,8 +1412,9 @@ var SETCFG = [
   { g:'g_wear', items:[
     {k:'weardev', type:'link', label:'w_group', desc:'w_entry_desc', go:'p22'} ]},
   { g:'g_privacy', items:[
-    {k:'wearcollect', type:'sw', label:'w_priv_collect', desc:'w_priv_collect_d'},
-    {k:'wearretain', type:'note', label:'w_priv_retain', desc:'w_priv_retain_d'},
+    {k:'wearcollect', type:'sw', label:'w_priv_collect', desc:'w_priv_collect_d', descOff:'w_priv_collect_off'},
+    {k:'wearSave', type:'sw', label:'w_priv_save', desc:'w_priv_save_d', descOff:'w_priv_save_off',
+     need:'wearcollect', needHint:'w_priv_save_need'},
     {k:'wearident', type:'note', label:'w_priv_ident', desc:'w_priv_ident_d'} ]},
   /* 「关于」组已迁到「我的」页（P-21，v0.6.2）；末组改「其他」，只留「恢复默认」 */
   { g:'g_other', items:[
@@ -1412,17 +1429,19 @@ pages.p14 = function () {
     grp.items.forEach(function (it) {
       /* 入口行（link）：整行可点，右侧只放箭头 */
       var rowAttr = it.type === 'link' ? ' data-go="' + it.go + '" style="cursor:pointer"' : '';
+      /* 从属开关（need）：主开关关着时，本行置灰不可点，并给出提示 */
+      var locked = !!(it.need && !S.settings[it.need]);
       html += '<div class="rowline"' + rowAttr + '><div class="lb"><div class="t">' + t(it.label) + '</div>';
       if (it.k === 'aval') html += '<div class="s">' + t('s_alert_note') + '</div>';
-      if (it.desc) html += '<div class="s">' + t(it.desc) + '</div>';
-      /* 采集开关关闭时补一句当前态（§9.6） */
-      if (it.k === 'wearcollect' && !S.settings.wearcollect) {
-        html += '<div class="s">' + t('w_priv_collect_off') + '</div>';
-      }
+      /* 说明文字：置灰时给「先开主开关」提示；否则按开关状态切「说明 / 已关闭」 */
+      var descKey = it.desc;
+      if (locked && it.needHint) descKey = it.needHint;
+      else if (it.descOff && !S.settings[it.k]) descKey = it.descOff;
+      if (descKey) html += '<div class="s">' + t(descKey) + '</div>';
       html += '</div>';
       if (it.type === 'sw') {
-        html += '<div class="sw' + (S.settings[it.k] ? ' on' : '') + '" data-act="sw" data-k="' + it.k +
-                '"><i></i></div>';
+        html += '<div class="sw' + (S.settings[it.k] ? ' on' : '') + (locked ? ' locked' : '') + '"' +
+                (locked ? '' : ' data-act="sw" data-k="' + it.k + '"') + '><i></i></div>';
       } else if (it.type === 'note') {
         /* 纯说明块：没有控件 */
       } else if (it.type === 'link') {
@@ -1891,6 +1910,87 @@ pages.p24 = function () {
   return '<div class="page">' + html + '</div>';
 };
 
+/* ============================================================
+   记录详情页 · 健康数据（§9.1 之外的第二处出口）
+   —— 指标一律由**同一份序列**算出（平均/最高/最低互相自洽），不出现估算值；
+   —— 采样：约每分钟 1 点，迷你曲线可读性上限 120 点；
+   —— 没有健康数据 ⇒ **整块不画**（不留占位、不留空块）。
+   ============================================================ */
+function healthSeries(n, kind) {
+  var out = [];
+  for (var i = 0; i < n; i++) {
+    var f = n > 1 ? i / (n - 1) : 0;
+    if (kind === 'hr') {
+      /* 随爬升上升、途中回落，叠加一点抖动 */
+      out.push(Math.round(72 + 50 * Math.sin(Math.PI * Math.pow(f, 0.88)) +
+        5 * Math.sin(f * 9.3) + 3 * Math.sin(f * 23)));
+    } else {
+      /* 血氧：随海拔略降，末端回升 */
+      out.push(Math.round(98 - 6 * Math.sin(Math.PI * Math.pow(f, 0.9)) + 1.5 * Math.sin(f * 7.7)));
+    }
+  }
+  return out;
+}
+function healthStat(series) {
+  var sum = 0, max = series[0], min = series[0];
+  series.forEach(function (v) { sum += v; if (v > max) max = v; if (v < min) min = v; });
+  return { avg: Math.round(sum / series.length), max: max, min: min };
+}
+/* 健康数据区块 + 原型演示条（演示条在区块之外 ⇒ 没有数据时也能切回来） */
+function healthBlock(trip) {
+  var mode = S.healthDemo;
+  var demo = '<div class="demo"><span class="lb">' + esc(t('p11_health_demo')) + '</span>' +
+    '<select id="wearHealthSel">' +
+    '<option value="full"' + (mode === 'full' ? ' selected' : '') + '>有完整数据 / Full</option>' +
+    '<option value="hr"' + (mode === 'hr' ? ' selected' : '') + '>只有心率 / Heart rate only</option>' +
+    '<option value="none"' + (mode === 'none' ? ' selected' : '') + '>无数据 / No data</option>' +
+    '</select></div>';
+  if (mode === 'none') return demo;          /* 无数据 ⇒ 整块不画 */
+  var n = Math.max(20, Math.min(120, Math.round(trip.dur / 60)));
+  var hr = healthSeries(n, 'hr');
+  var hs = healthStat(hr);
+  var hasSpo2 = mode === 'full';
+  var spo2 = hasSpo2 ? healthSeries(n, 'spo2') : null;
+  var ss = spo2 ? healthStat(spo2) : null;
+  var none = t('w_none');
+  var row = function (label, val) {
+    return '<div class="rowline"><div class="lb"><div class="t">' + esc(label) + '</div></div>' +
+      '<div class="vl">' + esc(val) + '</div></div>';
+  };
+  var rows = row(t('p11_hr_avg'), hs.avg + ' ' + t('w_bpm')) +
+    row(t('p11_hr_max'), hs.max + ' ' + t('w_bpm')) +
+    row(t('p11_hr_min'), hs.min + ' ' + t('w_bpm')) +
+    row(t('p11_spo2_avg'), ss ? ss.avg + ' ' + t('w_pct') : none) +
+    row(t('p11_spo2_min'), ss ? ss.min + ' ' + t('w_pct') : none) +
+    row(t('p11_health_src'), S.wear.devices.length ? S.wear.devices[0].name : '—');
+  /* 迷你心率曲线：沿用 P-11 图表 Tab 的画法（同一条渐变 + 折线 + 峰值点） */
+  var W = 340, H = 70;
+  var lo = hs.min - 4, hi = hs.max + 4, span = hi - lo || 1;
+  var pk = Math.max.apply(null, hr), pi = hr.indexOf(pk);
+  var d = hr.map(function (v, i) {
+    return (i ? 'L' : 'M') + (i / (n - 1) * W).toFixed(1) + ' ' + (H - (v - lo) / span * H).toFixed(1);
+  }).join(' ');
+  var chart =
+    '<div class="chartbox sep"><svg viewBox="0 0 ' + W + ' ' + (H + 18) + '">' +
+    '<defs><linearGradient id="hgr" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0" stop-color="#2F80ED" stop-opacity=".26"/>' +
+    '<stop offset="1" stop-color="#2F80ED" stop-opacity="0"/></linearGradient></defs>' +
+    '<path d="' + d + ' L ' + W + ' ' + H + ' L 0 ' + H + ' Z" fill="url(#hgr)"/>' +
+    '<path d="' + d + '" fill="none" stroke="#2F80ED" stroke-width="2.2" stroke-linejoin="round"/>' +
+    '<circle cx="' + (W * pi / (n - 1)).toFixed(1) + '" cy="' + (H - (pk - lo) / span * H).toFixed(1) +
+    '" r="3.6" fill="#fff" stroke="#E24B4A" stroke-width="2.4"/>' +
+    '<text x="4" y="' + (H + 14) + '" font-size="10" fill="#9CA3AF">0</text>' +
+    '<text x="' + (W - 52) + '" y="' + (H + 14) + '" font-size="10" fill="#9CA3AF">' +
+    Math.round(trip.dur / 60) + ' ' + t('p11_health_min') + '</text>' +
+    '<text x="4" y="12" font-size="10" fill="#9CA3AF">' + pk + '</text>' +
+    '</svg></div>' +
+    '<div class="chartlg"><span><i style="background:#2F80ED"></i>' + t('w_hr') + '</span>' +
+    '<span><i style="background:#E24B4A"></i>' +
+    esc(tf('p11_health_peak', pk, Math.round(pi / (n - 1) * trip.dur / 60))) + '</span></div>';
+  return '<div class="sec-title">' + esc(t('p11_health')) + '</div>' +
+    '<div class="card">' + rows + chart + '</div>' + demo;
+}
+
 /* ---------------- 渲染 ---------------- */
 var view = document.getElementById('view');
 var overlay = document.getElementById('overlay');
@@ -2205,7 +2305,7 @@ function handle(act, el, ev) {
                      aval:100, vibe:true, locmode:'high', autopause:false, screenon:true, bg:true,
                      udist:'km', ualt:'m', pace:'pace', maptype:'std', lw:'mid', photocl:true,
                      crs:'GCJ-02', gpx:'none', media:false, cksum:true, conflict:'skip',
-                     wearcollect:true };
+                     wearcollect:true, wearSave:true };
       closeDlg(); render();
       toast(L() === 'en' ? 'Settings restored' : '已恢复默认设置'); break;
 
@@ -2333,6 +2433,10 @@ document.addEventListener('change', function (ev) {
         rec.state = 'READY'; rec.reason = null; rec.advisory = extra;
       } else { rec.state = st; rec.reason = null; rec.advisory = null; }
     }
+    render();
+  }
+  if (el.id === 'wearHealthSel') {
+    S.healthDemo = el.value;
     render();
   }
 });

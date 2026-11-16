@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.3 |
+| 文档版本 | v2.4 |
 | 文档状态 | **初稿（未实施）**。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-16 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.31** |
@@ -124,6 +124,30 @@ data class HealthSample(
 )
 
 enum class SampleOrigin { DEVICE_STREAM, DEVICE_SNAPSHOT }
+
+/** 一条**落到行程上**的健康采样点（写库形态）。 */
+data class HealthPoint(
+    val tripId: String,
+    val capability: HealthCapability,
+    val timestamp: Long,     // 设备时间轴（已同步）
+    val value: Double,      // 非空：未上报的样本不进库（见 §8.3）
+)
+
+/** 一项指标的汇总（详情页消费；由查询聚合得出，**不落 `TripEntity`**）。 */
+data class MetricSummary(
+    val average: Double,
+    val max: Double,
+    val min: Double,
+    val count: Int,
+)
+
+/** 某次行程的健康数据汇总（记录详情页「健康数据」区块的数据源）。 */
+data class HealthSummary(
+    val deviceName: String?,        // 数据来源设备（可空：设备已解绑/改名）
+    val heartRate: MetricSummary?,  // 无该能力 ⇒ null（**不是**「—」）
+    val spo2: MetricSummary?,
+    val series: List<HealthPoint>,  // 画曲线用；可为空（样本太少则不画曲线）
+)
 ```
 
 ### 3.4 设备
@@ -217,7 +241,7 @@ core:common（GhResult / GhError / Formatters）
 | --- | --- |
 | `core:wearable` **不得依赖 `core:location`** | `core:location` 带 `amap.combined` + `play.services.location`（D-15/D-17 重复类地雷） |
 | `core:data → core:wearable` | 编排边：记录会话消费设备数据。**这条边必须画在依赖图里**（v1.0 漏了，导致设计不可实现） |
-| `core:wearable` **不依赖 `core:database`** | v1 不落库（见 §8） |
+| `core:wearable` 依赖 `core:database`（健康样本表的 DAO） | 健康样本落 `health_sample` 表（见 §8） |
 | `core:wearable` **不依赖 `core:model`** | 健康类型只有一个消费者，放本模块 `domain/` |
 | 依赖方向 | `feature → core:data / core:wearable`；`core:wearable → core:common` |
 
@@ -345,21 +369,83 @@ object FreshnessPolicy {
 
 - 设备指标**不进 `SessionState.Active`**（那是 GPS 定位点驱动的热路径，两个时钟会打架）
 - 由 `core:data` 暴露独立 `StateFlow<HealthSnapshot?>`，**UI 侧 combine**（沿用 DEV D-45 的三源合并做法）
-- **v1 不落库**（见 §8）、**不进 `TripStats`/`TripEntity`**（见 §11）
+- **v1 落库到独立的 `health_sample` 表**（见 §8）、**不进 `TripStats`/`TripEntity`**（见 §11）
 
 ---
 
-## 8. 持久化：v1 不进 Room
+## 8. 持久化：健康数据落到「运动记录」上
 
-**决定：v1 健康数据不落库、不导出。**
+**决定（2026-11-16 所有者要求，推翻 v2.3 的「v1 不落库」）**：健康数据**写入这次运动记录**，
+在**记录详情页**可见，并随记录一起导出/备份。用户可在「设置 → 隐私 → 保存到运动记录」里**关闭**；
+关闭时数据只在 App 运行期间用于实时展示，**不落库**。
 
-理由：
-- 新增表 ⇒ Room 版本迁移 ⇒ `MigrationTest` 是**仪器化测试且 CI 默认禁用**（D-38 留过「真机复测待做」的尾巴）⇒ **不可验证的迁移会发到用户手上**
-- 健康数据一旦入库，就会进导出 ZIP/JSON ⇒ 牵动 PRD §7.1/§7.3/§7.5 与 `IoModels`/`ImportEngine`/`BackupBuilder` 一整套
+### 8.1 只新增一张表，不动既有表结构
 
-⇒ v1 的健康数据是**只读展示**：连接时看，不落库、不导出。
-⇒ PRD §9.5 必须写明「v1 健康数据不落库即不导出」。
-⇒ 若后续要落库：**把所有待改 schema 合并进一次迁移**，并**在 CI 启用插桩 `MigrationTest`**（与 D-67 覆盖率门禁一起做）。
+照 `core/database/.../entity/BlindWalkEntity.kt:16-27` 的形态（FK → trip，CASCADE）：
+
+```kotlin
+@Entity(
+    tableName = "health_sample",
+    foreignKeys = [ForeignKey(entity = TripEntity::class,
+        parentColumns = ["id"], childColumns = ["tripId"],
+        onDelete = ForeignKey.CASCADE)],
+    indices = [Index(value = ["tripId"]), Index(value = ["tripId", "timestamp"])],
+)
+data class HealthSampleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tripId: String,
+    val capability: String,   // wire 值（HEART_RATE / SPO2…），枚举即协议
+    val timestamp: Long,      // 设备时间轴（已同步）
+    val value: Double,        // 数值（**非空**：未上报的样本不进库）
+)
+```
+
+- **`TripEntity` 不加列** ⇒ 详情页的汇总（平均/最高/最低）在**查询时聚合** ⇒ 迁移只 = `CREATE TABLE` + 两条索引
+  ⇒ 风险最低（既有 `MIGRATION_3_4` 建 `blind_walk` 表就是这个形态，`Migrations.kt:78-97`）
+- DAO 照抄 `core/database/.../dao/BlindWalkDao.kt:12-35`（`@Insert(ABORT)` + `@Query` 的 suspend/Flow 两份 + `deleteOf(tripId)`）
+- 随行程删除自动跟随（FK CASCADE；仓库层删除见 `TripRepository.kt:71-79`）
+
+### 8.2 Room 迁移（v6 → v7）
+
+- `GhDatabase.kt:49` `version = 6` → **7**；`entities = [...]`（:36-48）加新实体；加 `abstract fun healthSampleDao()`（:53-60）
+- `Migrations.kt` 加 `MIGRATION_6_7`（照 `MIGRATION_3_4` 的 `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS`），注册进 `MIGRATIONS` 数组（:136）
+- **必须先提交 `core/database/schemas/com.gohiking.core.database.GhDatabase/7.json`**（`exportSchema = true` 生成，MigrationTestHelper 需要旧版 schema 文件）
+- **必须补插桩 `MigrationTest`**：`core/database/src/androidTest/.../MigrationTest.kt:21` 加 `6 → 7` 一段
+  ⇒ ⚠️ **CI 默认禁用 instrumentation job**（D-67 缺口）⇒ **本次要把插桩 `MigrationTest` 在 CI 启用**，
+  否则这次迁移仍是不可验证的 —— v2.3 拒绝落库的理由（怕「不可验证的迁移发到用户手上」），
+  现在靠「**把它变成可验证的**」来解决，而不是靠「不落库」
+
+### 8.3 采样与降采样（纯逻辑，可 JVM 单测）
+
+设备心率约 1 Hz；逐点落库会让一次 2 小时行程产生 7000+ 行。**降采样到每 10 秒一条**
+（心率变化以分钟计，10 秒足够画曲线），落库节奏照既有批量刷（`TrackPoint` 的 10 点 / 5 秒）。
+
+```kotlin
+/** 采样落库策略（纯逻辑）。 */
+object HealthSamplingPolicy {
+    const val DEFAULT_INTERVAL_MS = 10_000L
+
+    /** 同一能力相邻两条样本的最小间隔。 */
+    fun shouldPersist(lastPersistedAtMs: Long?, nowMs: Long,
+                      intervalMs: Long = DEFAULT_INTERVAL_MS): Boolean =
+        lastPersistedAtMs == null || nowMs - lastPersistedAtMs >= intervalMs
+
+    /** 值不可信（null / 非有限）不进库 —— 领域侧 `value` 可空，库里非空。 */
+    fun isPersistable(value: Double?): Boolean = value != null && value.isFinite()
+}
+```
+
+### 8.4 导出与备份
+
+- **JSON 导出**：`IoModels.kt` 新增 `HealthJson`（照 `BlindWalkJson:158` 的形状：**独立段**，不往 trip 里塞列），
+  并在 `TripJson:175` 加可空字段 `health: HealthJson? = null`；
+  `TripJsonExporter.export(...)`（:24）多一个 `health` 参数，字段映射在 :79-106
+- **装配点**：`IoRepository.tripEnvelope()`（:357）取 `db.healthSampleDao().byTripId(tripId)` 传给 exporter（:371）
+- **ZIP 备份**：`BackupBuilder.putEntry("trips/${id}.json", TripEnvelope)`（:144-149）**自动带上**；
+  只需改 `DEFAULT_README`（:265）的说明文案 + `BackupCounts`（`IoModels.kt:234`）若要计条数
+- **GPX 不放**（无标准扩展位）
+- **导入侧**：`ImportEngine.toTripBundle()` → `RoomImportSink.putTrip()`（:42，写入点在 :53-57）补写 health_sample
+- **必须更新的测试**：`TripJsonRoundTripTest.kt:16`（导出 DTO 往返）；模板照同目录 `BlindWalkJsonRoundTripTest.kt`
 
 ---
 
@@ -379,7 +465,7 @@ object FreshnessPolicy {
 | 3 | 时钟未同步 → 指标显示「—」+ 状态行「正在同步设备时间」 | §9.1 状态矩阵 |
 | 4 | 指标过期 → 显示「—」 | §9.0.4（心率 10 s / 血氧 30 s / 电量走快照策略） |
 | 5 | 设置 → 健康设备：设备列表、配对/解绑、**能力明细（只列已映射的健康能力，显示「已支持 N 项」）** | §9.2 / §9.4 |
-| 6 | 设置 → 隐私：健康数据采集开关、保留与导出说明 | §9.6 |
+| 6 | 设置 → 隐私：健康数据采集开关 + **保存到运动记录**开关 + 设备标识说明 | §9.6 |
 | 7 | **无空状态卡**；设备没连上时页面照常工作 | §9.0.5 离线优先 |
 | 8 | **不用设备自述的「充电中」当事实**（该字段在某些固件上恒为错） | 本功能**不展示充电状态**；将来要展示必须标「不可靠」 |
 | 9 | 单位在 UI 层由枚举映射（core 不放 `"bpm"` 这类字符串） | §9.4「单位映射」 |
@@ -1037,6 +1123,61 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 └──────────────────────────────────────────────────────────┘
 ```
 
+### 9.5 记录详情 · 健康数据区块
+
+> 这是**既有页面**（P-11 记录详情）上的**新增区块**，不是新页面。
+
+#### 目的与入口
+
+- **目的**：回看这次行程当时采到的设备数据（心率、血氧），以及数据来自哪台设备。
+- **入口**：记录详情 → 概览 Tab（`feature/history/.../TripDetailScreen.kt:285` 的 `OverviewGrid(trip)` 之后）
+- **可见条件**：该行程**有健康样本** ⇒ 没有任何样本 ⇒ **整块不出现**（不留空壳、不显示「—」）
+
+#### 布局结构
+
+复用详情页既有的指标形态（`TripDetailScreen.kt:715-766` `OverviewGrid`）：
+一个 `Surface(tonalElevation = 2.dp, RoundedCornerShape(12.dp))`，内含
+
+- 标题行：「健康数据」+ 右侧「来源：{设备名}」12sp `onSurfaceVariant`
+- 指标行：每行两个（label 12sp `onSurfaceVariant` / value 14sp SemiBold），与 `OverviewGrid` 同款
+  - 心率：平均 / 最高 / 最低（bpm）
+  - 血氧：平均 / 最低（%）
+- 曲线行（有序列时）：复用 `feature/history/.../Charts.kt` 的 **Vico** 形态
+  （`AltitudeChartCard:49` 同款：`CartesianChartModelProducer` + `lineSeries` + `CartesianChartHost`，高 180.dp），
+  x = 时间，y = bpm；无数据用 `ChartEmpty()`（:161）
+
+> 汇总值由**查询时聚合**得出（AVG/MIN/MAX），`TripEntity` 不加列 ⇒ 不改动既有表结构（见 §8.1）。
+
+#### 状态矩阵
+
+| 情况 | 呈现 |
+|---|---|
+| 有心率 + 血氧 | 指标行 + 心率曲线 |
+| 只有心率 | 指标行（心率三项）+ 曲线；**血氧行不出现**（不是显示「—」） |
+| 有样本但值全不可信 | **整块不出现** |
+| 该行程记录时「保存到运动记录」是关的 | **整块不出现**（没有样本可显示） |
+| 设备后来解绑 | **不影响**已记录的数据（样本属于行程，不属于设备） |
+
+#### 文案表
+
+| 键 | 中文 | English |
+|---|---|---|
+| `wear_detail_health_title` | 健康数据 | Health data |
+| `wear_detail_health_source` | 来源：%1$s | From %1$s |
+| `wear_detail_health_hr_avg` | 平均心率 | Avg heart rate |
+| `wear_detail_health_hr_max` | 最高心率 | Max heart rate |
+| `wear_detail_health_hr_min` | 最低心率 | Min heart rate |
+| `wear_detail_health_spo2_avg` | 平均血氧 | Avg blood oxygen |
+| `wear_detail_health_spo2_min` | 最低血氧 | Min blood oxygen |
+| `wear_detail_health_chart` | 心率变化 | Heart rate over time |
+
+#### 交互要点
+
+- **纯展示，不可编辑**（健康样本是观测数据，不是用户输入）
+- 曲线随数据量自适应；样本极少（< 3 点）时**不画曲线**，只显示指标行
+- 深色主题走 `MaterialTheme.colorScheme.*`（同 §9.7.2 纪律）
+- 朗读顺序：标题 → 来源 → 各指标；指标朗读形如「平均心率 82 bpm」
+
 ### 9.6 隐私开关（健康数据采集）
 
 #### 目的与入口
@@ -1054,20 +1195,24 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 │ 采集健康数据                          [ 开关 Switch ]  │  ← 15sp + M3 Switch
 │ 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。  │  ← 12sp onSurfaceVariant，紧贴开关行下方
 │ ──────────────────────────────────────────────────── │
-│ 保留与导出                                            │  ← 15sp
-│ 当前版本不保存健康数据：退出 App 就没了，               │  ← 12sp onSurfaceVariant
-│ 导出备份里也不会有。                                  │
+│ 保存到运动记录                        [ 开关 Switch ]  │  ← 15sp + M3 Switch（默认开）
+│ 记录时把心率、血氧等设备数据写进这次运动记录，          │  ← 12sp onSurfaceVariant
+│ 之后能在记录详情里查看，并随记录一起导出。             │
+│ 关掉后只在 App 打开时显示，不保存。                   │
 │ ──────────────────────────────────────────────────── │
 │ 设备标识                                              │  ← 15sp
 │ MAC、序列号等标识只留在本机，不导出也不上传。            │  ← 12sp onSurfaceVariant
 └──────────────────────────────────────────────────────┘
 ```
 
+> ⚠️ **两个开关是两个维度**：「采集健康数据」管**连不连设备、采不采**；「保存到运动记录」管**采到的数据写不写进行程**。
+> 「采集健康数据」关闭时，「保存到运动记录」**置灰不可用**并提示「需要先开启「采集健康数据」」。
+
 **关键尺寸关系**
 
 - 开关行沿用设置页的 `SwitchRow`（标题 15sp + `Switch`），**说明行紧贴在开关行下方**（`start 13dp / end 13dp / bottom 10dp`），与既有 `io_gpx` 说明行的写法一致。
-- 三个说明块行高 ≥ 48dp；说明文字 12sp，行距 1.5。
-- **开关默认开**（尚未配对设备时不采集任何数据；采集必然发生在用户主动配对之后）。
+- 说明块行高 ≥ 48dp；说明文字 12sp，行距 1.5。
+- **两个开关都默认开**（尚未配对设备时不采集任何数据；采集必然发生在用户主动配对之后）。
 
 #### 组件清单
 
@@ -1081,12 +1226,17 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 
 #### 状态矩阵
 
-| 开关 | 记录页 | 健康设备页 | 设备详情页 | 说明行 |
-| --- | --- | --- | --- | --- |
-| **开** | 有设备 ⇒ 画设备指标卡 | 正常显示 | 正常显示实时值 | 三段说明常驻 |
-| **关** | **不画**设备指标卡 | 顶部提示条 +「去开启」 | 顶部提示条；所有当前值 `—`；能力明细照常列出 | 三段说明常驻（第一段加一句「当前已关闭」） |
-| 从开→关 | 立刻断开连接、立刻停止采集 | 立即刷新 | 立即刷新 | — |
-| 从关→开 | 若有设备，下一次记录开始时自动连接 | 提示条消失 | 恢复实时值 | — |
+| 开关 | 记录页 | 健康设备页 | 设备详情页 | 记录详情页 | 说明行 |
+| --- | --- | --- | --- | --- | --- |
+| **采集 = 开** | 有设备 ⇒ 画设备指标卡 | 正常显示 | 正常显示实时值 | — | 常驻 |
+| **采集 = 关** | **不画**设备指标卡 | 顶部提示条 +「去开启」 | 顶部提示条；所有当前值 `—`；能力明细照常列出 | — | 第一段加一句「当前已关闭」 |
+| **保存 = 开** | 同上（采集开着时） | — | — | 该行程有样本 ⇒ **显示「健康数据」区块** | 第二段常驻 |
+| **保存 = 关** | 同上（采集开着时，实时值照常显示） | — | — | 该行程**无样本** ⇒ **整块不出现** | 第二段加一句「当前已关闭，不会写进行程」 |
+| 采集 关 ⇒ 保存 | — | — | — | — | **保存开关置灰** + 「需要先开启「采集健康数据」」 |
+| 从开→关 | 立刻断开连接、立刻停止采集 | 立即刷新 | 立即刷新 | 已写入的历史**不受影响** | — |
+| 从关→开 | 若有设备，下一次记录开始时自动连接 | 提示条消失 | 恢复实时值 | 同上 | — |
+
+> ⚠️ **两个开关都只影响「今后」**：已经写进行程的健康样本**不会**因为事后关掉开关而消失（数据属于行程，不属于设备）。
 
 #### 文案表
 
@@ -1096,8 +1246,8 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 | `wear_privacy_collect` | 采集健康数据 | Collect health data |
 | `wear_privacy_collect_desc` | 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。 | When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen. |
 | `wear_privacy_collect_desc_off` | 当前已关闭，不会连接任何设备。 | Currently off. No device is connected. |
-| `wear_privacy_retention` | 保留与导出 | Storage and export |
-| `wear_privacy_retention_desc` | 当前版本不保存健康数据：退出 App 就没了，导出备份里也不会有。 | This version does not store health data. It is gone when you close the app, and it is not included in your exports or backups. |
+| `wear_privacy_retention` | 保存到运动记录 | Save to hike |
+| `wear_privacy_retention_desc` | 记录时把心率、血氧等设备数据写进这次运动记录，之后能在记录详情里查看，并随记录一起导出。关掉后只在 App 打开时显示，不保存。 | While recording, write heart rate, blood oxygen and other device data into this hike so you can review it in the trip details and export it with the trip. Turn this off to see the data only while the app is open, without saving it. |
 | `wear_privacy_identifier` | 设备标识 | Device identifiers |
 | `wear_privacy_identifier_desc` | MAC、序列号等标识只留在本机，不导出也不上传。 | MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded. |
 | `wear_privacy_off_notice` | 健康数据采集已关闭 | Health data collection is off |
@@ -1110,6 +1260,7 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 - **打开**开关不弹窗（说明就在旁边）。
 - 隐私说明文案写在设置页上，**可被 PRD §9.5 的隐私披露条款直接引用**（同一批 key，不另写一份）。
 - 「设备标识」这段要写清：MAC / 序列号 **本地留存、永不导出**（对应领域模型 `DeviceIdentity` 的约定）。
+- 「保存到运动记录」关闭时**立即停止写入**，但**不删除**已经写进历史行程的样本（数据属于行程）。
 
 #### ASCII 线框
 
@@ -1121,14 +1272,17 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 │ │ 采集健康数据                              [  ●─── ] │ │
 │ │ 关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。 │ │
 │ │ ──────────────────────────────────────────────────── │ │
-│ │ 保留与导出                                            │ │
-│ │ 当前版本不保存健康数据：退出 App 就没了，               │ │
-│ │ 导出备份里也不会有。                                  │ │
+│ │ 保存到运动记录                        [  ●─── ] │ │
+│ │ 记录时把心率、血氧等设备数据写进这次运动记录，          │ │
+│ │ 之后能在记录详情里查看，并随记录一起导出。             │ │
+│ │ 关掉后只在 App 打开时显示，不保存。                   │ │
 │ │ ──────────────────────────────────────────────────── │ │
 │ │ 设备标识                                              │ │
 │ │ MAC、序列号等标识只留在本机，不导出也不上传。            │ │
 │ └──────────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────┘
+
+（采集 = 关 时，「保存到运动记录」这一行置灰并显示「需要先开启「采集健康数据」」）
 ```
 
 ### 9.7 跨屏一致性与无障碍
@@ -1248,13 +1402,14 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 
 | 阶段 | 内容 | 依赖硬件 |
 | --- | --- | --- |
-| **M0** | 只改文档：本文 + `DEV-DESIGN §9.3` 登记 **D-75~D-79** | 无 |
-| **M1** | 领域模型（短枚举 + `HealthSample` + `DeviceConnectionState`）+ `ClockSyncPolicy` + `FreshnessPolicy` + `FakeHealthDriver`/`FakeHealthSession`（**main 源集**，D-29）+ JVM 单测 | 无 |
+| **M0** | 只改文档：本文 + `DEV-DESIGN §9.3` 登记 **D-75~D-80** | 无 |
+| **M1** | 领域模型（短枚举 + `HealthSample` + `DeviceConnectionState`）+ `ClockSyncPolicy` + `FreshnessPolicy` + `HealthSamplingPolicy` + `FakeHealthDriver`/`FakeHealthSession`（**main 源集**，D-29）+ JVM 单测 | 无 |
 | **M2** | **`StandardBleHealthDriver`**（HRS `0x180D` / 电池 `0x180F` / 设备信息 `0x180A`） | 需要一块**标准 BLE 手表**（可买可借） |
-| **M3** | 记录页指标卡 + 设置页设备管理（配对/解绑/能力明细） | M2 产出真实数据后 |
-| **M4** | **JRing 驱动**（本次逆向成果落地） | G-F 判定通过 + **换用正常硬件**（原测机件判为个体硬件故障） |
-| **M5** | 设备步数 → 既有计步链最高层 | 步数语义证明 → 一次 PRD 批次（§11） |
-| **M6** | 睡眠/历史独立域（表 + 仓库 + 页面） | 睡眠语义 + 产品决策 → 一次 Room 迁移 + CI 启用插桩 `MigrationTest` |
+| **M3** | 记录页指标卡 + 设置页设备管理（配对/解绑/能力明细）+ 隐私组两个开关 | M2 产出真实数据后 |
+| **M4** | **健康数据落库 + 记录详情「健康数据」区块 + 随记录导出**（Room v6→v7、`health_sample` 表、`HealthJson` 导出段、详情页区块） | M2/M3；⚠️ **必须同时在 CI 启用插桩 `MigrationTest`**（否则迁移不可验证） |
+| **M5** | **JRing 驱动**（本次逆向成果落地） | G-F 判定通过 + **换用正常硬件**（原测机件判为个体硬件故障） |
+| **M6** | 设备步数 → 既有计步链最高层 | 步数语义证明 → 一次 PRD 批次（§11） |
+| **M7** | 睡眠/历史独立域（表 + 仓库 + 页面） | 睡眠语义 + 产品决策 → 一次 Room 迁移 + CI 启用插桩 `MigrationTest` |
 
 > **M1/M2/M4 不依赖 JRing**：即使 JRing 直连最终判死，通用层与标准 BLE 驱动仍然成立 ⇒
 > **架构不会因单一硬件的失败而作废** —— 这正是把「通用层」和「厂商驱动」分开的意义。
@@ -1266,8 +1421,9 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 **PRD**
 - [ ] §4.6 项目结构（`core/wearable`）
 - [ ] §5 功能架构（新增功能域 ⇒ 「共 11 个功能域」→ 12）
-- [ ] §7.1 / §7.3：v1 不落库不导出 ⇒ 写明
-- [ ] §9.5 隐私：健康数据采集开关 + **「v1 健康数据不落库即不导出」** + 健康数据披露条款
+- [ ] §7.1 / §7.3：v1 **落库**（`health_sample` 表 + 导出 JSON 增 `health` 段）
+- [ ] §7.5 导入兼容规则：`health` 段可缺省（老备份没有它）；有则写回 `health_sample`
+- [ ] §9.5 隐私：健康数据采集开关 + **「保存到运动记录」开关** + 健康数据披露条款
 - [ ] §10 权限清单：BLE 三条 + `uses-feature`
 - [ ] §13 编号索引重算
 
@@ -1283,6 +1439,24 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 16. 变更记录
+
+### V2.4 (2026-11-16)
+
+- **变更类型**：修改（所有者要求：健康数据要能记录到运动记录里，并在记录详情里看得见）
+- **变更内容**：**推翻 v2.3 的「v1 不落库不导出」**：
+  ① §8 重写为「**健康数据落到运动记录上**」—— 新增 `health_sample` 表（FK → trip CASCADE，**只加表不加列**）、
+     Room v6→v7 迁移（含 `schemas/7.json` + 插桩 `MigrationTest`），**并要求在 CI 启用插桩测试**
+     （用「把它变成可验证的」来解决 v2.3 担心的问题，而不是靠「不落库」）；
+  ② 新增 §8.3 **采样降采样策略**（设备 1 Hz → 每 10 秒一条，纯逻辑可单测）；
+  ③ 新增 §8.4 **导出与备份**（`HealthJson` 独立段 + `TripJson.health` 可空字段 + `BackupBuilder` 自动带上 +
+     `TripJsonRoundTripTest` 同步；GPX 不放 —— 无标准扩展位）；
+  ④ 新增 §9.5「**记录详情 · 健康数据区块**」（既有 P-11 页上的新增区块，复用 `OverviewGrid` 指标形态 +
+     Vico 曲线；无样本 ⇒ 整块不出现）；
+  ⑤ §9.6 隐私组：「保留与导出」说明块 ⇒ **「保存到运动记录」开关**（默认开）；与「采集健康数据」是**两个维度**
+     （前者管连不连，后者管数据去哪），后者关闭时前者**置灰**；两个开关都只影响「今后」，
+     已写进行程的样本不删除；
+  ⑥ §14 里程碑新增 **M4「健康数据落库 + 记录详情区块 + 导出」**，M5 起顺延；
+  ⑦ §15 回填清单更新（PRD §7.1/§7.3/§7.5/§9.5、DEV-DESIGN §9.3 D-80）。
 
 ### V2.3 (2026-11-16)
 

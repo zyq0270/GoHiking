@@ -210,6 +210,8 @@ button.btn svg { width: 18px; height: 18px; }
 }
 /* 可点区补到 48px（视觉不变）：§9.7.3 最小点击区 */
 .sw::after { content: ''; position: absolute; left: 0; right: 0; top: -10px; bottom: -10px; }
+/* 从属开关被主开关锁住：置灰且不可点 */
+.sw.locked { opacity: .42; }
 .sw i {
   position: absolute; top: 2.5px; left: 2.5px; width: 24px; height: 24px;
   border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.22);
@@ -453,6 +455,8 @@ textarea.inp { resize: none; min-height: 76px; line-height: 1.5; }
 .statgrid .c .k { font-size: 10px; color: var(--text-2); margin-top: 3px; line-height: 1.3; }
 
 .chartbox { padding: 12px 14px 4px; }
+/* 迷你曲线跟在指标行后面时补一条分隔线 */
+.chartbox.sep { border-top: 1px solid var(--line-2); }
 .chartbox svg { width: 100%; height: auto; display: block; }
 .chartlg { display: flex; gap: 14px; font-size: 11px; color: var(--text-2); padding: 6px 4px 10px; }
 .chartlg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
