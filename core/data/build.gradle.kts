@@ -32,6 +32,12 @@ dependencies {
     implementation(project(":core:datastore"))
     implementation(project(":core:location"))
     implementation(project(":core:resources")) // 通知文案（DEV 决策 8：字符串集中）
+    // 可穿戴健康设备接入层（DEV §9.3 D-78/D-82）。
+    // 用 api 而非 implementation：HealthRepository 的**公开签名**暴露了
+    // DeviceConnectionState / DeviceReason / HealthDevice / HealthSummary 等类型，
+    // 用 implementation 会让消费方（feature/*）在编译期看不到这些类型 ⇒ 踩坑。
+    // core:wearable 自身只依赖 core:common，不依赖 core:database ⇒ 无循环依赖。
+    api(project(":core:wearable"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.exifinterface)

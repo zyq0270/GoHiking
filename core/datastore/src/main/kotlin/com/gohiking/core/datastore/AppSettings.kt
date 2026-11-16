@@ -50,6 +50,19 @@ data class AppSettings(
     val blindShowMap: Boolean = false, // 行走页是否显示底图（默认关闭 = 真盲步）
     // 个人信息（P-21 / F-PROF-01）：本机昵称，仅存本机，无账号体系
     val profileNickname: String = "", // 空串 = 未设置，界面显示默认文案
+    // 可穿戴健康设备 · 隐私（F-WEAR-12/13；DEV §9.3 D-82）
+    // ⚠ 两个开关是**两个维度**，不是同一个：
+    //   wearCollectEnabled = 连不连设备、采不采（主开关）
+    //   wearSaveEnabled    = 采到的数据写不写进行程（**从属开关**：主开关关时置灰不可用）
+    val wearCollectEnabled: Boolean = true, // 「采集健康数据」，默认开
+    val wearSaveEnabled: Boolean = true, // 「保存到运动记录」，默认开
+    // 可穿戴健康设备 · 绑定登记（D-82：v1 只绑定一台）
+    // ⚠ 设备标识（MAC / 序列号）**本地留存、永不导出**：SettingsBackupMapper 是
+    //   显式白名单，这几个键不在其中 ⇒ 不会进 settings.json / ZIP 备份。
+    val wearDeviceId: String = "", // 空串 = 未绑定
+    val wearDeviceVendor: String = "", // 驱动标识（如 "jring"）
+    val wearDeviceName: String = "", // 显示名（记录详情「数据来源」用）
+    val wearDeviceIdentity: String = "", // 身份标识（MAC / 序列号等）—— 本地留存、不导出
 ) {
     companion object {
         const val LANGUAGE_SYSTEM = "system"
@@ -137,4 +150,12 @@ object SettingsKeys {
     const val BLIND_SHOW_MAP = "blind_show_map"
     // 个人信息（P-21 / F-PROF-01）
     const val PROFILE_NICKNAME = "profile_nickname"
+    // 可穿戴健康设备（F-WEAR-12/13；D-82）
+    const val WEAR_COLLECT_ENABLED = "wear_collect_enabled"
+    const val WEAR_SAVE_ENABLED = "wear_save_enabled"
+    // 绑定登记（设备绑定到本机 ⇒ 不进备份、不跨机）
+    const val WEAR_DEVICE_ID = "wear_device_id"
+    const val WEAR_DEVICE_VENDOR = "wear_device_vendor"
+    const val WEAR_DEVICE_NAME = "wear_device_name"
+    const val WEAR_DEVICE_IDENTITY = "wear_device_identity"
 }

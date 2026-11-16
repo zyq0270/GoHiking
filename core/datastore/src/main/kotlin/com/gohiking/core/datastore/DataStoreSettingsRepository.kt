@@ -70,6 +70,13 @@ interface SettingsRepository {
     suspend fun setBlindShowMap(v: Boolean)
     // 个人信息（P-21 / F-PROF-01）
     suspend fun setProfileNickname(v: String)
+    // 可穿戴健康设备（F-WEAR-12/13；D-82）
+    suspend fun setWearCollectEnabled(v: Boolean)
+    suspend fun setWearSaveEnabled(v: Boolean)
+    /** 写入绑定登记（一次写全，四个字段同属一条记录）。 */
+    suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String)
+    /** 清空绑定登记（解绑）。已写入行程的健康样本不受影响（F-WEAR-19）。 */
+    suspend fun clearWearDevice()
     suspend fun resetToDefault() // F-SET-03
 }
 
@@ -129,6 +136,15 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             blindShowMap = this[booleanPreferencesKey(k.BLIND_SHOW_MAP)] ?: AppSettings().blindShowMap,
             // 个人信息（P-21 / F-PROF-01）
             profileNickname = this[stringPreferencesKey(k.PROFILE_NICKNAME)] ?: AppSettings().profileNickname,
+            // 可穿戴健康设备（F-WEAR-12/13；D-82）
+            wearCollectEnabled = this[booleanPreferencesKey(k.WEAR_COLLECT_ENABLED)]
+                ?: AppSettings().wearCollectEnabled,
+            wearSaveEnabled = this[booleanPreferencesKey(k.WEAR_SAVE_ENABLED)]
+                ?: AppSettings().wearSaveEnabled,
+            wearDeviceId = this[stringPreferencesKey(k.WEAR_DEVICE_ID)] ?: "",
+            wearDeviceVendor = this[stringPreferencesKey(k.WEAR_DEVICE_VENDOR)] ?: "",
+            wearDeviceName = this[stringPreferencesKey(k.WEAR_DEVICE_NAME)] ?: "",
+            wearDeviceIdentity = this[stringPreferencesKey(k.WEAR_DEVICE_IDENTITY)] ?: "",
         )
     }
 
@@ -239,6 +255,30 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
     override suspend fun setProfileNickname(v: String) = edit {
         it[stringPreferencesKey(SettingsKeys.PROFILE_NICKNAME)] = normalizeNickname(v)
+    }
+
+    // —— 可穿戴健康设备（F-WEAR-12/13；D-82）——
+
+    override suspend fun setWearCollectEnabled(v: Boolean) = edit {
+        it[booleanPreferencesKey(SettingsKeys.WEAR_COLLECT_ENABLED)] = v
+    }
+
+    override suspend fun setWearSaveEnabled(v: Boolean) = edit {
+        it[booleanPreferencesKey(SettingsKeys.WEAR_SAVE_ENABLED)] = v
+    }
+
+    override suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String) = edit {
+        it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)] = id
+        it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_VENDOR)] = vendor
+        it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME)] = name
+        it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_IDENTITY)] = identity
+    }
+
+    override suspend fun clearWearDevice() = edit {
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID))
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_VENDOR))
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME))
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_IDENTITY))
     }
 
     /**

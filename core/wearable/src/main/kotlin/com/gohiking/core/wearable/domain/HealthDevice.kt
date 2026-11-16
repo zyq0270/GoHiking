@@ -1,0 +1,40 @@
+package com.gohiking.core.wearable.domain
+
+/**
+ * 一台健康设备（docs/WEARABLE-HEALTH-DEVICE.md §3.4）。
+ *
+ * @property deviceId ⭐ **本地生成的稳定 UUID**：不用 MAC（Android 10+ 会随机化地址，
+ *   且 MAC 属设备标识不得导出，PRD §9.5）。
+ * @property vendorId 驱动标识（"jring" / "generic"…）。
+ * @property modelName 设备自述型号（如 "Smart_Ring_01_18"）。
+ * @property identity 设备身份信息（MAC / 序列号）：**仅本地留存，永不导出**。
+ * @property firmwareVersion 固件版本；未知时为 null。
+ * @property capabilities 该设备**已映射的健康能力**（表盘 / 通知 / 门禁卡类位不映射，§3.1）。
+ * @property connection 当前连接状态。
+ */
+data class HealthDevice(
+    val deviceId: String,
+    val vendorId: String,
+    val modelName: String,
+    val identity: DeviceIdentity?,
+    val firmwareVersion: Int?,
+    val capabilities: Set<HealthCapability>,
+    val connection: DeviceConnectionState,
+)
+
+/**
+ * 设备身份信息（§3.4）。
+ *
+ * ⚠ **仅本地留存，永不导出 / 不上传**（PRD §9.5 隐私披露条款）。
+ * 各字段都可空：不同厂商能提供的身份信息不一样。
+ */
+data class DeviceIdentity(
+    /** 设备自述 MAC（可能随机）。 */
+    val address: String?,
+    /** 序列号（部分厂商没有）。 */
+    val serial: String?,
+    /** 厂商码（JRing `0x0C` 回包 b9..b10）。 */
+    val vendorCode: String?,
+    /** 产品码（JRing `0x0C` 回包 b11..b12）。 */
+    val productCode: String?,
+)

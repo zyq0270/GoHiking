@@ -1,0 +1,312 @@
+package com.gohiking.core.wearable.driver.jring
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothStatusCodes
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import timber.log.Timber
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+
+/**
+ * 真实 BLE 传输层实现（`BluetoothGatt`）。
+ *
+ * ## 三个必须记住的坑（§10 / BLE-RING-INTEGRATION §4.2「已知的实现陷阱」）
+ * 1. **`BluetoothGatt` 在 `disconnect()` 后不可复用** ⇒ 每次连接都新建实例（本类只在
+ *    [connect] 里 `connectGatt`，断开时 `close()` 掉）。
+ * 2. **权限被撤销时抛 `SecurityException`，且发生在 connect / write 运行时** ⇒ 每个 BLE 入口都兜。
+ * 3. **回调落在 binder 线程** ⇒ 解析与状态迁移必须切到协程（解析在 session 侧用 `flowOn`）。
+ *
+ * @property context 应用上下文（只用来拿 [BluetoothManager] 与建 GATT 连接）。
+ * @property device 目标设备。
+ */
+@SuppressLint("MissingPermission")
+class AndroidBleRingTransport(
+    context: Context,
+    private val device: BluetoothDevice,
+) : RingTransport {
+
+    private val appContext: Context = context.applicationContext
+
+    /** 设备 → 手机的帧流（热流，多收集者共享）。 */
+    private val frames = MutableSharedFlow<ByteArray>(
+        replay = 0,
+        extraBufferCapacity = FRAME_BUFFER_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    private val gattRef = AtomicReference<BluetoothGatt?>(null)
+    private val writeCharacteristicRef = AtomicReference<BluetoothGattCharacteristic?>(null)
+    private val notifyCharacteristicRef = AtomicReference<BluetoothGattCharacteristic?>(null)
+    private val pendingConnect = AtomicReference<CancellableContinuation<Boolean>?>(null)
+    private val pendingWrite = AtomicReference<CancellableContinuation<Boolean>?>(null)
+
+    override suspend fun connect(): Boolean {
+        val adapter = bluetoothAdapter() ?: return false
+        if (!adapter.isEnabled) return false
+        return try {
+            connectGatt()
+        } catch (e: SecurityException) {
+            // 权限在运行时被撤销（Android 12+ 的「附近设备」权限）
+            Timber.w(e, "BLE 连接被拒：权限可能已被撤销")
+            false
+        }
+    }
+
+    override suspend fun write(frame: ByteArray): Boolean {
+        val gatt = gattRef.get() ?: return false
+        val characteristic = writeCharacteristicRef.get() ?: return false
+        return try {
+            suspendCancellableCoroutine { continuation ->
+                pendingWrite.set(continuation)
+                val accepted = writeFrame(gatt, characteristic, frame)
+                if (!accepted) {
+                    pendingWrite.compareAndSet(continuation, null)
+                    continuation.resume(false)
+                }
+                continuation.invokeOnCancellation {
+                    pendingWrite.compareAndSet(continuation, null)
+                }
+            }
+        } catch (e: SecurityException) {
+            Timber.w(e, "写特征值被拒：权限可能已被撤销")
+            false
+        }
+    }
+
+    /**
+     * 写特征值（**按 API 分支**：Android 13 起返回值从 boolean 变成状态码 int）。
+     *
+     * ⚠ Android 13（API 33）把 `writeCharacteristic(char, byte[], int)` 的返回类型
+     * 从 `boolean` 改成了 `int`（状态码）⇒ 同一个方法描述符在旧系统上不存在 ⇒
+     * **API 33 以下必须走旧的 1 参重载**，否则 `NoSuchMethodError`。
+     */
+    private fun writeFrame(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        frame: ByteArray,
+    ): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt.writeCharacteristic(
+            characteristic,
+            frame,
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+        ) == BluetoothStatusCodes.SUCCESS
+    } else {
+        writeFrameLegacy(gatt, characteristic, frame)
+    }
+
+    /** Android 12 及以下：先把值塞进特征值，再调 1 参重载（都是已废弃 API，仅旧系统可用）。 */
+    @Suppress("DEPRECATION")
+    @SuppressLint("Deprecated")
+    private fun writeFrameLegacy(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        frame: ByteArray,
+    ): Boolean {
+        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        characteristic.setValue(frame)
+        return gatt.writeCharacteristic(characteristic)
+    }
+
+    override fun incoming(): Flow<ByteArray> = frames.asSharedFlow()
+
+    override fun disconnect() {
+        val gatt = gattRef.getAndSet(null)
+        writeCharacteristicRef.set(null)
+        notifyCharacteristicRef.set(null)
+        closeGatt(gatt)
+    }
+
+    private suspend fun connectGatt(): Boolean = suspendCancellableCoroutine { continuation ->
+        val gatt = try {
+            device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) {
+            Timber.w(e, "connectGatt 被拒：权限可能已被撤销")
+            continuation.resume(false)
+            return@suspendCancellableCoroutine
+        }
+        gattRef.set(gatt)
+        pendingConnect.set(continuation)
+        continuation.invokeOnCancellation {
+            pendingConnect.compareAndSet(continuation, null)
+            closeGatt(gatt)
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothGatt.STATE_CONNECTED) {
+                try {
+                    gatt.discoverServices()
+                } catch (e: SecurityException) {
+                    Timber.w(e, "服务发现被拒：权限可能已被撤销")
+                    resumeConnect(false)
+                }
+            } else {
+                // 断链（实测手机侧连接会被周期性断开 ⇒ 由上层做退避重连，§6.2）
+                Timber.w("BLE 连接断开：status=$status newState=$newState")
+                resumeConnect(false)
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                resumeConnect(false)
+                return
+            }
+            val service = gatt.getService(RingGattAttributes.SERVICE_UUID)
+            val writeCharacteristic = service?.getCharacteristic(RingGattAttributes.WRITE_UUID)
+            val notifyCharacteristic = service?.getCharacteristic(RingGattAttributes.NOTIFY_UUID)
+            if (writeCharacteristic == null || notifyCharacteristic == null) {
+                Timber.w("厂商服务里找不到读写特征值")
+                resumeConnect(false)
+                return
+            }
+            writeCharacteristicRef.set(writeCharacteristic)
+            notifyCharacteristicRef.set(notifyCharacteristic)
+            resumeConnect(subscribeNotifications(gatt, notifyCharacteristic))
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            val continuation = pendingWrite.getAndSet(null) ?: return
+            continuation.resume(status == BluetoothGatt.GATT_SUCCESS)
+        }
+
+        /** Android 13（API 33）起：通知字节随回调给出（内存安全）。 */
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            emit(value)
+        }
+
+        /** Android 12 及以下：字节只能从已废弃的 getter 取（见 [readLegacyValue]）。 */
+        @Suppress("DEPRECATION")
+        @SuppressLint("Deprecated")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            readLegacyValue(characteristic)?.let { emit(it) }
+        }
+    }
+
+    /** 订阅通知：开本地通知 + 写 CCC 描述符（`01 00`）。 */
+    private fun subscribeNotifications(
+        gatt: BluetoothGatt,
+        notifyCharacteristic: BluetoothGattCharacteristic,
+    ): Boolean = try {
+        gatt.setCharacteristicNotification(notifyCharacteristic, true)
+        val ccc = notifyCharacteristic.getDescriptor(RingGattAttributes.CCC_UUID)
+        if (ccc == null) {
+            Timber.w("找不到 CCC 描述符")
+            false
+        } else {
+            writeCccDescriptor(gatt, ccc)
+        }
+    } catch (e: SecurityException) {
+        Timber.w(e, "订阅通知被拒：权限可能已被撤销")
+        false
+    }
+
+    /**
+     * 写 CCC 描述符（开通知）。
+     *
+     * ⚠ Android 13（API 33）把描述符值从**十六进制字符串**改成 **byte[]**
+     * （`setValue(String)` 被删、`ENABLE_NOTIFICATION_VALUE` 从 String 变成 byte[]）
+     * ⇒ 旧系统的字符串 setter 在新 SDK 里**已不存在**，只能用反射调。
+     */
+    private fun writeCccDescriptor(gatt: BluetoothGatt, ccc: BluetoothGattDescriptor): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(ccc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
+                BluetoothStatusCodes.SUCCESS
+        } else {
+            writeCccDescriptorLegacy(gatt, ccc)
+        }
+
+    /** Android 12 及以下：描述符值是十六进制字符串（`"0100"`）。 */
+    @Suppress("DEPRECATION")
+    @SuppressLint("Deprecated")
+    private fun writeCccDescriptorLegacy(gatt: BluetoothGatt, ccc: BluetoothGattDescriptor): Boolean = try {
+        val setter = ccc.javaClass.getMethod("setValue", String::class.java)
+        (setter.invoke(ccc, CCC_ENABLE_NOTIFICATION_HEX) as? Boolean) == true &&
+            gatt.writeDescriptor(ccc)
+    } catch (e: ReflectiveOperationException) {
+        Timber.w(e, "旧系统上找不到描述符的字符串 setter")
+        false
+    }
+
+    /**
+     * Android 12 及以下取通知字节的**唯一无损办法**。
+     *
+     * `BluetoothGattCharacteristic.getValue()` 在 API 33 改了返回类型（`String` → `byte[]`），
+     * 且旧实现是「按默认字符集解码」⇒ 二进制帧会失真；而 `getIntValue(FORMAT_UINT8, i)`
+     * 读的是底层字节数组 ⇒ 用「返回 null 即越界」探测长度，逐字节取。
+     */
+    @Suppress("DEPRECATION")
+    @SuppressLint("Deprecated")
+    private fun readLegacyValue(characteristic: BluetoothGattCharacteristic): ByteArray? {
+        val bytes = ArrayList<Byte>(RingFrameCodec.FRAME_LENGTH)
+        var offset = 0
+        while (offset < MAX_LEGACY_FRAME_BYTES) {
+            val value = characteristic.getIntValue(
+                BluetoothGattCharacteristic.FORMAT_UINT8,
+                offset,
+            ) ?: break
+            bytes += value.toByte()
+            offset++
+        }
+        return if (bytes.isEmpty()) null else bytes.toByteArray()
+    }
+
+    private fun emit(frame: ByteArray) {
+        frames.tryEmit(frame.copyOf())
+    }
+
+    private fun resumeConnect(success: Boolean) {
+        val continuation = pendingConnect.getAndSet(null) ?: return
+        continuation.resume(success)
+    }
+
+    private fun closeGatt(gatt: BluetoothGatt?) {
+        if (gatt == null) return
+        try {
+            gatt.disconnect()
+            gatt.close()
+        } catch (e: SecurityException) {
+            Timber.w(e, "断开 BLE 被拒：权限可能已被撤销")
+        }
+    }
+
+    private fun bluetoothAdapter() =
+        appContext.getSystemService(BluetoothManager::class.java)?.adapter
+
+    private companion object {
+        /** 帧缓冲条数（1 Hz 心率 + 快照 ⇒ 64 条足够）。 */
+        const val FRAME_BUFFER_CAPACITY: Int = 64
+
+        /** 旧版 API 逐字节读取时的长度上限（兜底：设备不会发超过 512 字节的帧）。 */
+        const val MAX_LEGACY_FRAME_BYTES: Int = 512
+
+        /** 旧系统上 CCC 描述符的十六进制值（开通知）。 */
+        const val CCC_ENABLE_NOTIFICATION_HEX: String = "0100"
+    }
+}

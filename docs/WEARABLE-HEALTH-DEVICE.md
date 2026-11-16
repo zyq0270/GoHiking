@@ -435,6 +435,27 @@ object HealthSamplingPolicy {
 }
 ```
 
+### 8.3.1 落库时机（⚠️ 硬约束，不是风格选择）
+
+**`trip` 行在记录进行中并不存在** —— `RecordingSession.save()`（`core/data/recording/RecordingSession.kt:679-694`）
+是在**停止时**才 `insert(trip)`（这正是 `track_point` **故意不建外键**的原因：记录期 trip 行尚未创建）。
+而 Room 会自动开 `PRAGMA foreign_keys` ⇒ **记录期直接写 `health_sample` 必然 `FOREIGN KEY constraint failed`**。
+
+⇒ **落库时机（DEV §9.3 D-83）**：
+
+1. 记录期：样本进**内存缓冲**（已按 10 秒降采样 ⇒ 2 小时约 720 条、≈29 KB）；
+2. `RecordingSession.save()`：与 `trip` / `markers` / `blindWalk` **同事务批量 insert**；
+3. `RecordingSession.discard()`：丢弃缓冲（不落库）。
+
+**为什么这么选**：保留 `health_sample` 的 **FK → trip CASCADE**（删除行程自动清理，
+不必在 `TripRepository.deleteById` 与 `RecordingSession.discard` 两处手动补删）、
+复用 `save()` 的既有事务（不会出现「trip 已存但样本没存」的半截状态）、
+写入量比「每 10 秒一次 insert」更小（一次批量）。
+
+⚠️ **已知限制（必须知情）**：**记录过程中进程被杀 ⇒ 该段健康样本丢失**
+（**轨迹点不丢** —— 它们本来就分批落库）。健康数据是**辅助指标**而非记录主体，
+这个取舍可接受；但**不要把它当成「健康数据是崩溃安全的」**。
+
 ### 8.4 导出与备份
 
 - **JSON 导出**：`IoModels.kt` 新增 `HealthJson`（照 `BlindWalkJson:158` 的形状：**独立段**，不往 trip 里塞列），
