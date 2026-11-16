@@ -47,6 +47,8 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
                 db.mediaDao().deleteRefsOf(bundle.trip.id)
                 // 盲步信息随行程一起删（外键 CASCADE 也会兜底，显式删除避免遗留）
                 db.blindWalkDao().deleteOf(bundle.trip.id)
+                // 健康样本随行程一起删（可穿戴健康设备落到运动记录；D-78）
+                db.healthSampleDao().deleteOf(bundle.trip.id)
                 db.tripDao().deleteById(bundle.trip.id)
             }
             db.tripDao().insert(bundle.trip)
@@ -55,6 +57,10 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
             bundle.media.forEach { db.mediaDao().insertRef(it) }
             // 盲步信息与行程同事务（盲步 F-BLIND-16）
             bundle.blindWalk?.let { db.blindWalkDao().insert(it) }
+            // 健康样本与行程同事务（D-78）：**覆盖写**（先删后插），且必须排在行程插入之后
+            // —— health_sample 的外键指向 trip(id)，行程行不在库里插样本会被外键拒绝。
+            db.healthSampleDao().deleteOf(bundle.trip.id)
+            if (bundle.health.isNotEmpty()) db.healthSampleDao().insertAll(bundle.health)
         }
     }
 

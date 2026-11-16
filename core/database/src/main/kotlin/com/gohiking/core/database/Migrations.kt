@@ -74,6 +74,10 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
  *
  * ⚠ 迁移只做「加列 + 建表 + 加索引」，不动任何既有列的类型与可空性。
  * ⚠ 加列带 DEFAULT 'NORMAL'，既有记录迁移后一律为普通记录。
+ * ⚠ 2026-11-16 补：`blind_walk` 的索引此前**漏建**（只建了表），
+ *   而 Room 的迁移校验（runMigrationsAndValidate / 运行时 onValidateSchema）会**逐项比对索引** ⇒
+ *   从 v3 升级上来的库在 v4 校验时抛 "Migration didn't properly handle"（升级即崩溃）。
+ *   这里补上（IF NOT EXISTS 幂等，对已升级的老库无副作用）。
  */
 val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -92,6 +96,9 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_trip_walkType_startTime` ON `trip` (`walkType`, `startTime`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_blind_walk_tripId` ON `blind_walk` (`tripId`)",
         )
     }
 }
@@ -133,10 +140,40 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+/**
+ * 健康数据落到「运动记录」（MIGRATION_6_7，Room v6 → v7；DEV §9.3 D-78）：
+ * - 新建 health_sample 表：一条样本一行（FK → trip，CASCADE ⇒ 行程删除样本自动跟随）；
+ * - 建两条索引：按行程取样本（tripId）与按时间轴排序（tripId + timestamp）。
+ *
+ * ⚠ trip 表**不加列** ⇒ 详情页的汇总（平均/最高/最低）在**查询时聚合**（HealthSampleDao.summaryOf）。
+ * ⚠ 迁移只做「建表 + 建索引」，不动任何既有表；旧记录迁移后没有健康样本（详情页整块不显示）。
+ * ⚠ 列名/类型/外键必须与 Room 生成的 7.json 逐字一致，否则运行时抛
+ *   "Migration didn't properly handle ..."（tools/db-verify/verify_room_migrations.py 会复现这条校验）。
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `health_sample` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`tripId` TEXT NOT NULL, `capability` TEXT NOT NULL, " +
+                "`timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, " +
+                "FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId` ON `health_sample` (`tripId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_timestamp` " +
+                "ON `health_sample` (`tripId`, `timestamp`)",
+        )
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
     MIGRATION_3_4,
     MIGRATION_4_5,
     MIGRATION_5_6,
+    MIGRATION_6_7,
 )

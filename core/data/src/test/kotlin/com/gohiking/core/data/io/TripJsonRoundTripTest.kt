@@ -1,5 +1,6 @@
 package com.gohiking.core.data.io
 
+import com.gohiking.core.database.entity.HealthSampleEntity
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.TrackPointEntity
 import com.gohiking.core.database.entity.TripEntity
@@ -176,5 +177,42 @@ class TripJsonRoundTripTest {
         val obj = IoCodecs.json.parseToJsonElement(export("GCJ-02")).jsonObject
         assertEquals("gohiking.trip", (obj["schema"] as JsonPrimitive).content)
         assertEquals("1.0", (obj["schemaVersion"] as JsonPrimitive).content)
+    }
+
+    /**
+     * D-78：健康数据随记录导出（独立 health 段），往返一致。
+     * 详细用例见同目录 HealthJsonRoundTripTest；这里只锁住「导出 → 解析 → 实体重建」这条链路。
+     */
+    @Test
+    fun `health section roundtrips with the trip`() {
+        val health = listOf(
+            HealthSampleEntity(
+                id = 0,
+                tripId = trip.id,
+                capability = "HEART_RATE",
+                timestamp = 1_758_240_723_000,
+                value = 82.0,
+            ),
+        )
+        val envelope = TripJsonExporter.export(
+            trip = trip,
+            points = points,
+            markers = emptyList(),
+            media = emptyList(),
+            crs = "GCJ-02",
+            health = health,
+        )
+        val bundle = ImportEngine(FakeSink()).toTripBundle(envelope)
+        assertEquals(1, bundle.health.size)
+        assertEquals("HEART_RATE", bundle.health[0].capability)
+        assertEquals(1_758_240_723_000, bundle.health[0].timestamp)
+        assertEquals(82.0, bundle.health[0].value, 1e-9)
+    }
+
+    /** D-78：没有健康数据的记录，健康段为 null（老备份的形态；不是空数组） */
+    @Test
+    fun `health section is null when the trip has no samples`() {
+        val envelope = TripJsonExporter.export(trip, points, emptyList(), emptyList(), crs = "GCJ-02")
+        assertNull(envelope.trip.health)
     }
 }

@@ -1,6 +1,7 @@
 package com.gohiking.core.data.io
 
 import com.gohiking.core.database.entity.BlindWalkEntity
+import com.gohiking.core.database.entity.HealthSampleEntity
 import com.gohiking.core.database.entity.MarkerEntity
 import com.gohiking.core.database.entity.MediaRefEntity
 import com.gohiking.core.database.entity.PlannedLegEntity
@@ -36,6 +37,11 @@ object TripJsonExporter {
         exportedAtMs: Long = System.currentTimeMillis(),
         /** 盲步信息（盲步 F-BLIND-16）；普通记录为 null */
         blindWalk: BlindWalkEntity? = null,
+        /**
+         * 健康样本（可穿戴健康设备落到运动记录；DEV §9.3 D-78）。
+         * 空 / null ⇒ 整段输出 `null`（不输出空数组），与老备份的形态一致。
+         */
+        health: List<HealthSampleEntity>? = null,
     ): TripEnvelope {
         val convert: (Double, Double) -> Pair<Double, Double> = when (crs) {
             "WGS-84" -> { lat, lng -> CoordinateConverter.gcj02ToWgs84(lat, lng) }
@@ -101,6 +107,7 @@ object TripJsonExporter {
                 alertSettings = alertSettings,
                 plannedRoute = plannedRoute?.toJson(plannedLegs, plannedWaypoints, convert),
                 blindWalk = blindWalk?.toBlindWalkJson(convert),
+                health = health?.takeIf { it.isNotEmpty() }?.toHealthJson(),
                 media = media.map { it.toMediaJson(convert) },
                 splits = splits,
             ),
@@ -219,6 +226,24 @@ object TripJsonExporter {
             revealedAt = revealedAt,
         )
     }
+
+    /**
+     * 健康样本 → JSON 独立段（D-78）。
+     *
+     * 样本按设备时间轴升序输出；`capability` 存 wire 值、`t` = timestamp（epoch 毫秒）、`v` = value。
+     * 设备名暂不落库（设备可能已解绑/改名，设备标识也不得导出，PRD 9.5）。
+     */
+    private fun List<HealthSampleEntity>.toHealthJson(): HealthJson = HealthJson(
+        schema = HealthJson.SCHEMA,
+        deviceName = null,
+        samples = sortedBy { it.timestamp }.map { s ->
+            HealthSampleJson(
+                capability = s.capability,
+                t = s.timestamp,
+                v = s.value,
+            )
+        },
+    )
 
     private fun PlannedRouteEntity.toJson(
         legs: List<PlannedLegEntity>,

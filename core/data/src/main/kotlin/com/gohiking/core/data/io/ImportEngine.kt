@@ -415,7 +415,26 @@ class ImportEngine(private val sink: ImportSink) {
                 sizeBytes = null,
             )
         }
-        return TripBundle(tripEntity, points, markers, media, blindWalkEntity)
+        // 健康样本（可穿戴健康设备落到运动记录；D-78）：
+        // 时间轴与坐标系无关，原样搬运；样本值在库里就是非空的（导出端已保证）。
+        val health = t.health?.samples.orEmpty().map { s ->
+            com.gohiking.core.database.entity.HealthSampleEntity(
+                id = 0, // 自增主键由 Room 生成
+                tripId = t.id,
+                capability = s.capability,
+                timestamp = s.t,
+                value = s.v,
+            )
+        }
+
+        return TripBundle(
+            trip = tripEntity,
+            points = points,
+            markers = markers,
+            media = media,
+            blindWalk = blindWalkEntity,
+            health = health,
+        )
     }
 
     private fun TripBundle.reid(newId: String): TripBundle = TripBundle(
@@ -425,6 +444,8 @@ class ImportEngine(private val sink: ImportSink) {
         media = media.map { it.copy(id = UUID.randomUUID().toString(), tripId = newId) },
         // 盲步信息随行程一起换 id（否则外键指向不存在的行程）
         blindWalk = blindWalk?.copy(tripId = newId),
+        // 健康样本同理（外键指向 trip(id)；D-78）
+        health = health.map { it.copy(id = 0, tripId = newId) },
     )
 
     internal fun toRouteBundle(envelope: PlannedRouteEnvelope): PlannedRouteBundle {

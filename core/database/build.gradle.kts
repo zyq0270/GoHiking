@@ -17,6 +17,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // 迁移测试的 schema JSON 必须进 androidTest 的 assets：
+    // MigrationTestHelper 从 `<assets>/<数据库全名>/<版本>.json` 读 Room 导出的 schema，
+    // 读不到就直接抛 "Cannot find the schema file in the assets folder"。
+    // 本仓库未接入 Room Gradle 插件（schema 由 KSP 的 room.schemaLocation 导出到 schemas/），
+    // 因此这里手工把 schemas 目录挂进 androidTest 的 assets。
+    sourceSets {
+        getByName("androidTest") {
+            assets.srcDir("$projectDir/schemas")
+        }
+    }
 }
 
 kotlin {

@@ -6,6 +6,7 @@ import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.MIGRATIONS
 import com.gohiking.core.database.dao.BlindWalkDao
 import com.gohiking.core.database.dao.ElevationCacheDao
+import com.gohiking.core.database.dao.HealthSampleDao
 import com.gohiking.core.database.dao.MarkerDao
 import com.gohiking.core.database.dao.MediaDao
 import com.gohiking.core.database.dao.PlannedRouteDao
@@ -46,4 +47,7 @@ object DatabaseModule {
     @Provides fun elevationCacheDao(db: GhDatabase): ElevationCacheDao = db.elevationCacheDao()
 
     @Provides fun blindWalkDao(db: GhDatabase): BlindWalkDao = db.blindWalkDao()
+
+    /** 健康样本（可穿戴健康设备落到运动记录；DEV §9.3 D-78） */
+    @Provides fun healthSampleDao(db: GhDatabase): HealthSampleDao = db.healthSampleDao()
 }

@@ -168,6 +168,8 @@ object BackupBuilder {
                 trips = trips.size,
                 plannedRoutes = routes.size,
                 mediaFiles = mediaWritten,
+                // 健康样本条数（可穿戴健康设备落到运动记录；D-78）
+                healthSamples = trips.sumOf { it.trip.health?.samples?.size ?: 0 },
             ),
             options = BackupOptions(
                 containsMedia = mediaWritten > 0,
@@ -272,6 +274,7 @@ object BackupBuilder {
         |- settings.json   应用设置备份（导入时默认不生效）
         |- manifest.json   备份元信息与逐文件 SHA-256 校验和
         |
+        |健康数据：trips/<id>.json 里含 health 段（设备健康数据，可缺省）。
         |坐标系：所有坐标为 GCJ-02（高德坐标系）。GPX 互操作导出恒为 WGS-84，与本包无关。
         |轨迹点编码：trackPoints.fields 数组与 values 每行的列一一对应（紧凑数组编码）。
         |海拔/步数来源枚举：altitudeSource（BAROMETER_FUSED / GPS_ONLY / MANUAL_CALIBRATED）、

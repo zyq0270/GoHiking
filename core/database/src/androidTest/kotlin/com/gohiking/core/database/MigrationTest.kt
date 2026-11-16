@@ -14,8 +14,11 @@ import org.junit.runner.RunWith
 /**
  * Room 迁移测试（DEV §3.1 红线：每次加表/字段必须 +1 版本、写 Migration、配本测试）。
  *
- * 用 v3 / v4 的 schema JSON 建库 → 执行迁移 → 断言数据未丢 + 新列默认值正确。
+ * 用旧版本的 schema JSON 建库 → 执行迁移 → 断言数据未丢 + 新列默认值正确 + 新表/索引齐全。
  * 需要真机/模拟器（`connectedAndroidTest`），CI 与发布前跑。
+ *
+ * ⚠ schema JSON 必须进 androidTest 的 assets（core/database/build.gradle.kts 的 sourceSets 已配），
+ * 否则 MigrationTestHelper 读不到 schema 直接抛 "Cannot find the schema file in the assets folder"。
  */
 @RunWith(AndroidJUnit4::class)
 class MigrationTest {
@@ -188,5 +191,111 @@ class MigrationTest {
                 assertEquals(0, c.getInt(3))
             }
         db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：新建 health_sample 表（健康数据落到「运动记录」；DEV §9.3 D-78）。
+     *
+     * 迁移只做「建表 + 两条索引」，trip 表不动 ⇒ 既有行程必须原样保留。
+     */
+    @Test
+    fun `迁移6到7_既有行程数据保留`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.query("SELECT id, name, walkType FROM trip").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("t6", c.getString(0))
+            assertEquals("徒步6", c.getString(1))
+            assertEquals("NORMAL", c.getString(2))
+        }
+        db.close()
+    }
+
+    /** MIGRATION_6_7：health_sample 表可写（外键生效，样本能落到行程上） */
+    @Test
+    fun `迁移6到7_健康样本表可写`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                "VALUES ('t6','HEART_RATE',1000,72.0)",
+        )
+        db.query("SELECT capability, timestamp, value FROM health_sample").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("HEART_RATE", c.getString(0))
+            assertEquals(1000L, c.getLong(1))
+            assertEquals(72.0, c.getDouble(2), 0.001)
+        }
+        db.close()
+    }
+
+    /** MIGRATION_6_7：两条索引都在（tripId 与 tripId+timestamp；Room 命名规则敏感） */
+    @Test
+    fun `迁移6到7_健康样本索引齐全`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='health_sample' " +
+                "ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf("index_health_sample_tripId", "index_health_sample_tripId_timestamp"),
+            names,
+        )
+        db.close()
+    }
+
+    /** MIGRATION_6_7：删行程 ⇒ 健康样本级联删除（外键 CASCADE） */
+    @Test
+    fun `迁移6到7_删除行程级联删除样本`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        // SQLite 默认关闭外键约束，测试里显式打开（否则级联行为测不出来）
+        db.execSQL("PRAGMA foreign_keys=ON")
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                "VALUES ('t6','SPO2',2000,97.0)",
+        )
+        db.execSQL("DELETE FROM trip WHERE id='t6'")
+
+        db.query("SELECT COUNT(*) FROM health_sample").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0, c.getInt(0))
+        }
+        db.close()
+    }
+
+    private companion object {
+        /** v6 的 trip 表列（v6 = v3 列 + walkType + media_index.scanTrusted 无关） */
+        const val TRIP_INSERT_V6 =
+            "INSERT INTO trip (id, name, note, plannedRouteId, startTime, endTime, durationSec, " +
+                "movingDurationSec, pausedDurationSec, distanceM, totalAscentM, totalDescentM, " +
+                "maxAltitudeM, minAltitudeM, avgSpeedMps, avgPaceSecPerKm, maxSpeedMps, steps, " +
+                "stepSource, caloriesKcal, altitudeSource, hasBarometer, status, createdAt, walkType) " +
+                "VALUES ('t6','徒步6',NULL,NULL,1000,2000,10,10,0,1000.0,10.0,5.0,NULL,NULL,NULL,NULL," +
+                "NULL,-1,'UNAVAILABLE',NULL,'GPS_ONLY',0,'FINISHED',1000,'NORMAL')"
     }
 }

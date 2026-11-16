@@ -33,6 +33,14 @@
 - **DEV-DESIGN §2.1 / §2.2 回填**：`:core:wearable` 写进模块清单与依赖方向图（core 模块 10 → 11 个），新增 **§2.1.3** 模块说明（**只依赖 `:core:common`**，**不依赖 `:core:database`** —— 健康样本落库由 `:core:data` 编排，与 D-59 一致），§2.2 公开接口表补 `:core:wearable` 一行
 - **JRing 驱动实测档案**：新增 `docs/BLE-RING-INTEGRATION.md`（v1.4）—— 20 字节私有帧、60+ 命令码与参数布局、回包解析（含厂商 CRC-32 自校验）、96 位能力画像。目标：支持"用户自带硬件"，单一直连失败不作废整体架构
 
+### Changed
+- **健康数据落库与导出（`:core:database` / `:core:data`）**：新增 `health_sample` 表（FK → `trip` CASCADE，两条索引）+ `HealthSampleDao`（含 `GROUP BY capability` 的聚合投影，**汇总在查询时聚合 ⇒ `trip` 主表不加列**）；Room **v6 → v7**（`MIGRATION_6_7` 只做「建表 + 建索引」），提交 `schemas/7.json`；导出 / 导入新增 **`HealthJson` 独立段**（`TripJson.health` 可空字段，**无数据时整段为 `null` 而不是空数组**），`BackupBuilder` 的 ZIP 自动带上并计入 `counts.healthSamples`；**GPX 不承载**健康数据（无标准扩展位）
+- **CI 启用 Room 迁移的插桩验证**：新增 `room-migration-test` job（模拟器只跑 `:core:database:connectedDebugAndroidTest`，**不动**既有 `instrumentation` job —— 它挂着 app 侧缺失依赖的 `:app:connectedDebugAndroidTest`）—— **push 到 main/develop 阻断、PR 只报告不阻断**（共享 runner 模拟器有 flaky 风险）
+
+### Fixed
+- **`MIGRATION_3_4` 漏建索引**（既有 bug，会导致用户升级即崩溃）：该迁移建了 `blind_walk` 表却漏建 `index_blind_walk_tripId`，而 `schemas/4.json` 声明了该索引 ⇒ Room 的迁移校验（`TableInfo` 逐项比对 indices）判定不通过 ⇒ **v3 库升级即抛 "Migration didn't properly handle"**；同时 CI 的 `room-migrations` 校验 job（比对 index 集合）**本来就是红的**。补一条**幂等** `CREATE INDEX IF NOT EXISTS` 后两者均转绿
+- **插桩迁移测试从 assets 读不到 schema**：`core/database/build.gradle.kts` 补 `androidTest` 的 `assets.srcDir(schemas)` —— 仓库未接 Room Gradle 插件，`MigrationTestHelper` 从 assets 读 schema，不挂这行**既有的**插桩测试从来就跑不起来（不是只有新增的那条）
+
 ## [v0.7.0] - 2026-11-14
 
 > **本节含 2026-11-15 的补充**（设置页分块 `F-SET-09`、8 处「有开关没功能」补齐、深色主题适配、**深色主题下的地图夜间样式与底色/弹层跟随主题**）。

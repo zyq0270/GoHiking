@@ -389,6 +389,8 @@ class IoRepository @Inject constructor(
             generator = generator,
             // 盲步信息（盲步 F-BLIND-16）：普通记录为 null
             blindWalk = db.blindWalkDao().byTripId(tripId),
+            // 健康样本（可穿戴健康设备落到运动记录；D-78）：没有样本时整段为 null
+            health = db.healthSampleDao().byTripId(tripId).takeIf { it.isNotEmpty() },
         )
     }
 

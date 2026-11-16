@@ -170,6 +170,38 @@ data class BlindWalkJson(
     val revealedAt: Long? = null, // null = 未揭晓
 )
 
+/**
+ * 健康数据段（可穿戴健康设备落到「运动记录」；DEV §9.3 D-78 / PRD 7.3）。
+ *
+ * 独立段而非往 trip 里塞列：健康数据只对「戴设备记录的行程」有意义，老备份里根本没有这一段
+ * ⇒ [TripJson.health] 可空；**没有健康数据时整段为 null，不输出空数组**。
+ */
+@Serializable
+data class HealthJson(
+    val schema: String = SCHEMA,
+    /** 数据来源设备名（可空：设备已解绑/改名）；仅展示用，不做设备标识 */
+    val deviceName: String? = null,
+    val samples: List<HealthSampleJson> = emptyList(),
+) {
+    companion object {
+        const val SCHEMA = "gohiking.health"
+    }
+}
+
+/**
+ * 一条健康采样点。
+ *
+ * - [capability]：wire 值（HEART_RATE / SPO2…），枚举即协议，未知值原样保留（解析端不崩）；
+ * - [t]：**设备时间轴**（已同步，epoch 毫秒）—— 与坐标系无关，原样搬运；
+ * - [v]：数值（非空：设备没上报的样本不进库）。
+ */
+@Serializable
+data class HealthSampleJson(
+    val capability: String,
+    val t: Long,
+    val v: Double,
+)
+
 /** splits 为计算型字段透传（F-IO-09 默认全含；导入不落库，冻结决策 14） */
 @Serializable
 data class TripJson(
@@ -195,6 +227,8 @@ data class TripJson(
     val alertSettings: AlertSettingsJson? = null,
     val plannedRoute: PlannedRouteJson? = null,
     val blindWalk: BlindWalkJson? = null,
+    /** 健康数据段（可穿戴健康设备落到运动记录；D-78）；老备份没有这一段 ⇒ null */
+    val health: HealthJson? = null,
     val media: List<MediaJson> = emptyList(),
     val splits: JsonElement? = null,
 )
@@ -231,7 +265,13 @@ data class PlannedRouteEnvelope(
 }
 
 @Serializable
-data class BackupCounts(val trips: Int = 0, val plannedRoutes: Int = 0, val mediaFiles: Int = 0)
+data class BackupCounts(
+    val trips: Int = 0,
+    val plannedRoutes: Int = 0,
+    val mediaFiles: Int = 0,
+    /** 备份里携带的健康样本条数（可穿戴健康设备落到运动记录；D-78） */
+    val healthSamples: Int = 0,
+)
 
 @Serializable
 data class BackupOptions(
@@ -285,6 +325,8 @@ data class TripBundle(
     val media: List<com.gohiking.core.database.entity.MediaRefEntity>,
     /** 盲步信息（盲步 F-BLIND-16）；普通记录为 null */
     val blindWalk: com.gohiking.core.database.entity.BlindWalkEntity? = null,
+    /** 健康样本（可穿戴健康设备落到运动记录；D-78）；没有健康数据的记录为空 */
+    val health: List<com.gohiking.core.database.entity.HealthSampleEntity> = emptyList(),
 )
 
 data class PlannedRouteBundle(
