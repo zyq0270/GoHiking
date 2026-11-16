@@ -53,6 +53,26 @@
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
+    <!-- 可穿戴健康设备（戒指 / 手环 / 手表，BLE 直连；PRD §10、DEV §9.3 D-75）。
+         权限统一放 app 清单 —— core:wearable 不建自己的模块清单（DEV §2.1）。
+         ⚠ 按需申请：进「健康设备」页或配对页时才申请，不在首启引导页索取（PRD §10 的索取原则）。 -->
+    <!-- Android 12+（API 31+）：扫描 + 连接 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Android 11 及以下（API ≤ 30）：旧式蓝牙权限（运行时不再需要） -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <!-- 蓝牙 LE 硬件：required=false —— 没有 BLE 的设备仍可安装（只是健康设备功能不可用） -->
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+
     <application
         android:name=".GhApplication"
         android:allowBackup="false"

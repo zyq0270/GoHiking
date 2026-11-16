@@ -3,8 +3,10 @@ package com.gohiking.core.data.repository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
+import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -48,8 +50,26 @@ interface HealthRepository {
      */
     val boundDevice: StateFlow<BoundHealthDevice?>
 
+    /**
+     * **原始样本流**（未聚合、未降采样）。
+     *
+     * [snapshot] 是给界面看的**聚合值**（每个能力一个当前值）；这个流是给
+     * **落库**用的 —— 记录期要按 10 秒降采样后写进行程（§8.3）。
+     *
+     * ⚠ 未连接时没有数据（不是空流报错，而是干脆不发）。
+     */
+    val samples: Flow<HealthSample>
+
     /** 扫描附近设备；扫不到时**不抛异常**，在结果的 `failure` 里给原因。 */
     suspend fun discover(): DeviceDiscoveryResult
+
+    /**
+     * **重连已登记的设备**（App 冷启动 / 记录开始时用）。
+     *
+     * 登记里有设备的 MAC（`wearDeviceIdentity`），驱动据此直接连 —— 不必重新扫描。
+     * 未登记设备 ⇒ 返回 [HealthResult.Failure] 且原因 `NOT_PAIRED`。
+     */
+    suspend fun connectBound(): HealthResult
 
     /**
      * 连接并绑定设备（连接 → 服务发现 → **时钟同步** → 能力复核，由驱动内部完成）。

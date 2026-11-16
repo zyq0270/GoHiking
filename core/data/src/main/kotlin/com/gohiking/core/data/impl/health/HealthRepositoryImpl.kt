@@ -28,10 +28,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,6 +69,10 @@ class HealthRepositoryImpl @Inject constructor(
     private val _boundDevice = MutableStateFlow<BoundHealthDevice?>(null)
     override val boundDevice: StateFlow<BoundHealthDevice?> = _boundDevice.asStateFlow()
 
+    /** 原始样本流（落库用；[snapshot] 是给界面看的聚合值）。 */
+    private val _samples = MutableSharedFlow<HealthSample>(extraBufferCapacity = 64)
+    override val samples: Flow<HealthSample> = _samples.asSharedFlow()
+
     /** 当前会话；null = 未连接。 */
     private var session: DeviceSession? = null
     private var collectJob: Job? = null
@@ -94,6 +102,29 @@ class HealthRepositoryImpl @Inject constructor(
 
     override suspend fun discover(): DeviceDiscoveryResult = withContext(Dispatchers.IO) {
         driver.discover()
+    }
+
+    /**
+     * 重连已登记的设备（App 冷启动 / 记录开始时用）。
+     *
+     * 登记里有设备 MAC（`wearDeviceIdentity`），驱动据此直接连（`getRemoteDevice(address)`），
+     * 不必重新扫描 —— 型号与能力在连接阶段由驱动重新读取与复核。
+     */
+    override suspend fun connectBound(): HealthResult = withContext(Dispatchers.IO) {
+        val current = settings.settings.first()
+        if (current.wearDeviceId.isEmpty()) {
+            return@withContext HealthResult.Failure(DeviceReason.NOT_PAIRED)
+        }
+        val device = HealthDevice(
+            deviceId = current.wearDeviceId,
+            vendorId = current.wearDeviceVendor,
+            modelName = current.wearDeviceName,
+            identity = decodeIdentity(current.wearDeviceIdentity),
+            firmwareVersion = null,
+            capabilities = emptySet(), // 连接阶段由驱动复核
+            connection = DeviceConnectionState.IDLE,
+        )
+        connectAndBind(device)
     }
 
     override suspend fun connectAndBind(device: HealthDevice): HealthResult = withContext(Dispatchers.IO) {
@@ -192,7 +223,11 @@ class HealthRepositoryImpl @Inject constructor(
     private fun startCollecting(opened: DeviceSession) {
         collectJob?.cancel()
         collectJob = scope.launch {
-            opened.samples().collect { sample -> onSample(sample) }
+            opened.samples().collect { sample ->
+                // 原始样本先外发（落库侧按 10 秒降采样），再更新界面快照
+                _samples.emit(sample)
+                onSample(sample)
+            }
         }
         startFreshnessWatch()
     }
@@ -265,6 +300,24 @@ class HealthRepositoryImpl @Inject constructor(
             identity.vendorCode.orEmpty(),
             identity.productCode.orEmpty(),
         ).joinToString("|")
+    }
+
+    /** [encodeIdentity] 的逆操作（重连时用它还原地址）。 */
+    private fun decodeIdentity(encoded: String): DeviceIdentity? {
+        if (encoded.isBlank()) return null
+        val parts = encoded.split("|")
+        fun part(i: Int): String? = parts.getOrNull(i)?.takeIf { it.isNotEmpty() }
+        val address = part(0)
+        val serial = part(1)
+        val vendorCode = part(2)
+        val productCode = part(3)
+        if (address == null && serial == null && vendorCode == null && productCode == null) return null
+        return DeviceIdentity(
+            address = address,
+            serial = serial,
+            vendorCode = vendorCode,
+            productCode = productCode,
+        )
     }
 
     private companion object {
