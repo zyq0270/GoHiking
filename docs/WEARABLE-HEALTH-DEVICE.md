@@ -241,7 +241,7 @@ core:common（GhResult / GhError / Formatters）
 | --- | --- |
 | `core:wearable` **不得依赖 `core:location`** | `core:location` 带 `amap.combined` + `play.services.location`（D-15/D-17 重复类地雷） |
 | `core:data → core:wearable` | 编排边：记录会话消费设备数据。**这条边必须画在依赖图里**（v1.0 漏了，导致设计不可实现） |
-| `core:wearable` 依赖 `core:database`（健康样本表的 DAO） | 健康样本落 `health_sample` 表（见 §8） |
+| `core:wearable` **不依赖 `core:database`**（领域与驱动保持纯 Android/纯逻辑）；健康样本的**落库由 `core:data` 编排**（DEV §2.1 / D-59：只有 `core:data` 的 Impl 做跨模块编排），`core:data → core:wearable`、`core:data → core:database` | 健康样本落 `health_sample` 表（见 §8） |
 | `core:wearable` **不依赖 `core:model`** | 健康类型只有一个消费者，放本模块 `domain/` |
 | 依赖方向 | `feature → core:data / core:wearable`；`core:wearable → core:common` |
 

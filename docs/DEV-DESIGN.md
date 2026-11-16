@@ -255,6 +255,13 @@ sealed class GhError(val cause: Throwable? = null) {
 }
 ```
 
+> **`:core:wearable` 的位置（2026-11-16 新增，详见 §2.1.3）**
+>
+> - **只依赖 `:core:common`** —— 领域模型与驱动保持**纯 Android / 纯逻辑**，**不依赖 `:core:database`**。
+> - **落库方向**：健康样本的**写入由 `:core:data` 编排**（`:core:data` → `:core:wearable` + `:core:database`），
+>   **`:core:wearable` 不得反向依赖 `:core:database`** —— 与「只有 `:core:data` 的 Impl 做跨模块编排」一致（见 §9.3 D-59）。
+> - `:core:wearable` **不依赖 `:feature:*`、不依赖 `:core:map`**（`:core:data` 也不得依赖 `:core:map`，见 §2.1）。
+
 | 规则 | 说明 |
 | --- | --- |
 | 面向用户的错误文案 | 一律走 `strings_error.xml`，**必须包含可操作信息**（PRD `F-IO-34`：不许用「导入失败」四个字糊弄） |
@@ -282,12 +289,13 @@ sealed class GhError(val cause: Throwable? = null) {
                 └───────────────┬─────────────────────────┘
                                 │ depends on
    ┌────────────────────────────▼────────────────────────────┐
-   │                      :core:*（10 个）                     │
+   │                      :core:*（11 个）                     │
    │                                                          │
    │  model ──▶ common ──▶ resources(设计系统/字符串)          │
    │    │                                                     │
    │    ├──▶ database ──▶ datastore ──▶ data(Repository 实现)  │
    │    ├──▶ location ──▶ elevation ──▶ map                    │
+   │    └──▶ wearable(可穿戴健康设备接入层)                    │
    └──────────────────────────────────────────────────────────┘
 ```
 
@@ -357,6 +365,29 @@ sealed class GhError(val cause: Throwable? = null) {
 
 **状态契约（v1.15，D-45）**：`ProfileUiState` 是**三个源的 `combine` 产物** —— 昵称（`settings.map { it.profileNickname }`）+ 汇总（`observeSummary()`）+ 单位（`DisplayUnitProvider.unitsFlow`）。**任一源变化都重新产出整个 state**。⚠ **不要**改成「内部 `MutableStateFlow` + 某个别的触发器顺带 `recompute()`」的写法：那样会出现「内部值更新了、界面没刷新」的中间态（2026-11-11 真机：保存昵称毫无反应、重进页面仍是「未设置」，见 §9.3 D-45）。昵称规范化统一走 `:core:datastore` 的纯函数 `normalizeNickname(raw)`（去首尾空白 + `take(MAX_NICKNAME_LENGTH)`），输入框侧同限长。
 
+#### 2.1.3 可穿戴健康设备接入层 `:core:wearable`（可穿戴健康设备 F-WEAR-01，＋设计补充）
+
+可穿戴健康设备（戒指 / 手环 / 手表）接入是**厂商中立**的一层：领域模型、能力模型、驱动 SPI 与三个纯策略放
+`:core:wearable`（路径 `core/wearable`，包名 `com.gohiking.core.wearable`），**具体型号由「驱动」适配**。
+
+| 项 | 说明 |
+| --- | --- |
+| 模块 | `:core:wearable`（路径 `core/wearable`） |
+| 依赖方向 | **只依赖 `:core:common`**；**不依赖 `:core:database`**（领域与驱动保持纯逻辑，可 JVM 单测） |
+| 职责 | 能力模型（`HealthCapability`）、领域模型（`HealthSample` / `HealthPoint` / `HealthSummary`）、连接状态（`DeviceConnectionState` / `DeviceReason`）、驱动 SPI（`HealthDriver` / `DeviceSession`）、三个纯策略（`ClockSyncPolicy` / `FreshnessPolicy` / `HealthSamplingPolicy`）、各厂商驱动（含 JRing 私有协议驱动） |
+
+**依赖清单**（`core/wearable/build.gradle.kts`）
+
+| 依赖 | 用途 |
+| --- | --- |
+| `:core:common` | `GhResult` / `GhError`（发现与连接失败的**返回值**而非异常） |
+| `libs.kotlinx.coroutines.android` | `Flow` / `callbackFlow` / `awaitClose`（BLE 通知流） |
+| `libs.javax.inject` + `libs.hilt.android` + `ksp(libs.hilt.compiler)` | DI 装配（`BluetoothModule`） |
+| `libs.timber` | 日志 |
+| `testImplementation(libs.junit4)` / `testImplementation(libs.kotlinx.coroutines.test)` | 纯策略与协议编解码的 JVM 单测 |
+
+> ⛔ **不依赖 `:core:database`**：健康样本的落库由 `:core:data` 编排（§2.1 依赖图 + D-59）。若将来发现需要反向依赖，说明**编排放错了地方**，应改在 `:core:data`。
+
 ### 2.2 各 core 模块公开接口一览
 
 | 模块 | 公开接口（供 feature 使用） | 内部实现 |
@@ -370,6 +401,7 @@ sealed class GhError(val cause: Throwable? = null) {
 | `:core:location` | `LocationProvider` / `AltitudeFuser` / `StepCounterProvider` / `CoordinateConverter` / `TrackSampler` | 高德定位 + Fused 备源 + 传感器 |
 | `:core:elevation` | `ElevationRepository`：`suspend fun query(points: List<LatLng>): GhResult<List<Double?>>` | 三级降级（见 §4.11） |
 | `:core:map` | `GhMapView`（Composable）/ `MapController` / `AmapPrivacyGate` / `LayerRenderer`（轨迹、线路、标记、聚合） | 高德地图 SDK 封装 |
+| `:core:wearable` | `HealthDriver` / `DeviceSession`（驱动 SPI）/ `HealthCapability` / `HealthSample` / `HealthPoint` / `HealthSummary` / `DeviceConnectionState` / `DeviceReason` / `ClockSyncPolicy` / `FreshnessPolicy` / `HealthSamplingPolicy` | 厂商中立接入层；各厂商驱动在 `driver/<vendor>/` 子包 |
 | `:core:data` | `TripRepository` / `PlannedRouteRepository` / `MediaRepository` / `ExportEngine` / `ImportEngine` / `RecordingSession`（单例 Holder） | 所有 Impl |
 
 #### 2.2.1 盲步相关的新增公开接口（盲步 F-BLIND-01，＋设计补充）
