@@ -1045,10 +1045,9 @@ class RecordingSession @Inject constructor(
                     }
                 }
             }
-            if (healthRepository.boundDevice.value == null) {
-                Timber.i("未绑定健康设备，本次记录不采健康数据")
-                return@launch
-            }
+            // ⚠ 不用 `boundDevice.value` 预判「有没有绑定」：它是异步填充的 StateFlow，
+            // 冷启动紧接着开始记录时可能还没发出 ⇒ 整段行程静默不采（正是本轮要消灭的那类沉默失败）。
+            // `connectBound()` 自己会判「没绑定」并返回明确的 `NOT_PAIRED` 原因。
             val result = try {
                 healthRepository.connectBound()
             } catch (t: Throwable) {

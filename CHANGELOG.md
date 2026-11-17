@@ -45,6 +45,7 @@
 - **CI 启用 Room 迁移的插桩验证**：新增 `room-migration-test` job（模拟器只跑 `:core:database:connectedDebugAndroidTest`，**不动**既有 `instrumentation` job —— 它挂着 app 侧缺失依赖的 `:app:connectedDebugAndroidTest`）—— **push 到 main/develop 阻断、PR 只报告不阻断**（共享 runner 模拟器有 flaky 风险）
 
 ### Fixed
+- **记录开始时可能整段不采健康数据（静默）**：`RecordingSession.startHealthCollection()` 原用 `healthRepository.boundDevice.value == null` 预判「有没有绑定」，而它是**异步填充的 StateFlow** —— 冷启动紧接着开始记录时可能还没发出 ⇒ 直接 `return`，整段行程一条健康样本都不采、只留一条 info 日志。改为不再预判：`connectBound()` 自己会判「没绑定」并返回明确的 `NOT_PAIRED` 原因，失败仍按「静默降级、不打断记录」处理
 - **`MIGRATION_3_4` 漏建索引**（既有 bug，会导致用户升级即崩溃）：该迁移建了 `blind_walk` 表却漏建 `index_blind_walk_tripId`，而 `schemas/4.json` 声明了该索引 ⇒ Room 的迁移校验（`TableInfo` 逐项比对 indices）判定不通过 ⇒ **v3 库升级即抛 "Migration didn't properly handle"**；同时 CI 的 `room-migrations` 校验 job（比对 index 集合）**本来就是红的**。补一条**幂等** `CREATE INDEX IF NOT EXISTS` 后两者均转绿
 - **插桩迁移测试从 assets 读不到 schema**：`core/database/build.gradle.kts` 补 `androidTest` 的 `assets.srcDir(schemas)` —— 仓库未接 Room Gradle 插件，`MigrationTestHelper` 从 assets 读 schema，不挂这行**既有的**插桩测试从来就跑不起来（不是只有新增的那条）
 - **`:core:common` / `:core:location` 库清单缺权限声明（D-71 遗留，全量 `lintDebug` 因此红）**：`GhHaptics` 调 `Vibrator.vibrate` 需 `VIBRATE`、`DeviceStatus` 读 `ConnectivityManager` 需 `ACCESS_NETWORK_STATE`，此前只写在 `app/src/main/AndroidManifest.xml`；lint 按**模块自己的合并清单**检查 ⇒ `:core:common:lintDebug` / `:core:location:lintDebug` 报 `MissingPermission`，根级 `gradlew lintDebug`（CI 的 `lint` job）阻断。现补两个库模块的 `src/main/AndroidManifest.xml` 声明所需权限（清单合并与 app 侧同名声明去重，不重复）
