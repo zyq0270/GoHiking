@@ -19,6 +19,13 @@ interface RingTransport {
     /** 设备 → 手机的帧流（热流：多个收集者都能收到同一帧）。 */
     fun incoming(): Flow<ByteArray>
 
+    /**
+     * 断链信号（一次性事件流）。
+     *
+     * ⚠ **主动 [disconnect] 不触发**：那是有意断开，不该被上层当成故障去重连。
+     */
+    fun linkLost(): Flow<Unit>
+
     /** 断开连接并释放资源（可重复调用）。 */
     fun disconnect()
 }

@@ -73,6 +73,11 @@ fun WearDeviceDetailScreen(
         viewModel.unbindDone.collect { onBack() }
     }
 
+    // 详情页要显示实时值 ⇒ 没有会话时按需连一次（离屏**不断连**：记录期共享同一连接）
+    LaunchedEffect(bound?.deviceId) {
+        viewModel.connectIfNeeded()
+    }
+
     val deviceId = bound?.deviceId
     val device = deviceId?.let { known[it] }
     val name = bound?.displayName ?: connection.deviceName.orEmpty()

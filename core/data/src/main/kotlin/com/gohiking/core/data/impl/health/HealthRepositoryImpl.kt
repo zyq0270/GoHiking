@@ -21,8 +21,11 @@ import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
 import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.session.FreshnessPolicy
+import com.gohiking.core.wearable.session.MeasurementArmingPolicy
+import com.gohiking.core.wearable.session.ReconnectPolicy
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,6 +80,20 @@ class HealthRepositoryImpl @Inject constructor(
     private var session: DeviceSession? = null
     private var collectJob: Job? = null
     private var freshnessJob: Job? = null
+    private var linkLostJob: Job? = null
+    private var maintenanceJob: Job? = null
+    private var reconnectJob: Job? = null
+
+    /** 最近一次成功连接用的设备（含握手复核出的身份）—— 断链后据此重建连接。 */
+    private var connectedDevice: HealthDevice? = null
+
+    /**
+     * 会话代次：每次「发起新连接 / 主动断开」都自增。
+     *
+     * 断链回调与重连协程都带着**发起时的代次**；用户换设备 / 主动断开后代次变了 ⇒
+     * 迟到的回调一律作废（否则旧协程会把刚被主动断开的连接又拉起来）。
+     */
+    private var sessionEpoch: Int = 0
 
     /** 各能力最后一次收到的**真实样本**（新鲜度判定用，不对外暴露）。 */
     private var lastHeartRate: HealthSample? = null
@@ -115,6 +132,14 @@ class HealthRepositoryImpl @Inject constructor(
         if (current.wearDeviceId.isEmpty()) {
             return@withContext HealthResult.Failure(DeviceReason.NOT_PAIRED)
         }
+        // 已经连着**同一台**设备 ⇒ 直接复用：BLE 单连接，断掉重连只会白丢一段数据
+        // （记录开始时 RecordingSession 也会调这里，不能把正在用的会话踢掉）
+        if (_connection.value.state == DeviceConnectionState.READY &&
+            session != null &&
+            connectedDevice?.deviceId == current.wearDeviceId
+        ) {
+            return@withContext HealthResult.Success
+        }
         val device = HealthDevice(
             deviceId = current.wearDeviceId,
             vendorId = current.wearDeviceVendor,
@@ -130,30 +155,27 @@ class HealthRepositoryImpl @Inject constructor(
     override suspend fun connectAndBind(device: HealthDevice): HealthResult = withContext(Dispatchers.IO) {
         // 先断开旧会话（v1 只绑定一台 ⇒ 换设备即替换）
         disconnectQuietly()
+        val epoch = beginEpoch()
         _connection.value = HealthConnection(
             state = DeviceConnectionState.CONNECTING,
             deviceName = device.modelName,
         )
         try {
             val opened = driver.connect(device)
-            session = opened
-            _connection.value = HealthConnection(
-                state = DeviceConnectionState.READY,
-                deviceName = device.modelName,
-            )
+            bindSession(opened, epoch)
             // 登记（身份标识本地留存、不导出 —— SettingsBackupMapper 是显式白名单）
+            // ⚠ 用握手后的设备：MAC 以设备自述为准，固件 / 能力也已复核
             settings.setWearDevice(
-                id = device.deviceId,
-                vendor = device.vendorId,
-                name = device.modelName,
-                identity = encodeIdentity(device.identity),
+                id = opened.device.deviceId,
+                vendor = opened.device.vendorId,
+                name = opened.device.modelName,
+                identity = encodeIdentity(opened.device.identity),
             )
             _boundDevice.value = BoundHealthDevice(
-                deviceId = device.deviceId,
-                vendorId = device.vendorId,
-                displayName = device.modelName,
+                deviceId = opened.device.deviceId,
+                vendorId = opened.device.vendorId,
+                displayName = opened.device.modelName,
             )
-            startCollecting(opened)
             HealthResult.Success
         } catch (e: DeviceConnectionException) {
             Timber.w(e, "健康设备连接失败 reason=%s", e.reason)
@@ -164,6 +186,7 @@ class HealthRepositoryImpl @Inject constructor(
             )
             HealthResult.Failure(e.reason)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Timber.e(t, "健康设备连接异常")
             _connection.value = HealthConnection(
                 state = DeviceConnectionState.UNAVAILABLE,
@@ -219,8 +242,27 @@ class HealthRepositoryImpl @Inject constructor(
 
     // —— 内部 ——
 
+    /** 开一个新代次（发起连接时用）。 */
+    private fun beginEpoch(): Int {
+        sessionEpoch++
+        return sessionEpoch
+    }
+
+    /**
+     * 把一次成功建立的连接接上：置 READY → 订阅样本 → 巡检新鲜度 → 听断链 → 开测量 + 维护。
+     */
+    private fun bindSession(opened: DeviceSession, epoch: Int) {
+        session = opened
+        connectedDevice = opened.device
+        _connection.value = HealthConnection(
+            state = DeviceConnectionState.READY,
+            deviceName = opened.device.modelName,
+        )
+        startCollecting(opened, epoch)
+    }
+
     /** 订阅设备样本流，刷新实时快照。 */
-    private fun startCollecting(opened: DeviceSession) {
+    private fun startCollecting(opened: DeviceSession, epoch: Int) {
         collectJob?.cancel()
         collectJob = scope.launch {
             opened.samples().collect { sample ->
@@ -230,6 +272,116 @@ class HealthRepositoryImpl @Inject constructor(
             }
         }
         startFreshnessWatch()
+        watchLinkLost(opened, epoch)
+        startMaintenance(opened, epoch)
+        // 开测量（suspend + 串行写 BLE）⇒ 不阻塞建立连接；失败只记日志，不影响 READY
+        scope.launch { armMeasurements(opened) }
+    }
+
+    /**
+     * **开测量 / 续开测量 / 顺带刷电量**。
+     *
+     * ⚠ 这是「拿到真机能不能看到数」的关键一步：能力位图只说明**声称支持**，
+     * 心率 `0x14`（窗口 180 s）与血氧 `0x3E` 不主动开 ⇒ 设备**一条数据都不推**。
+     */
+    private suspend fun armMeasurements(opened: DeviceSession) {
+        val capabilities = opened.device.capabilities
+        MeasurementArmingPolicy.targets(capabilities).forEach { capability ->
+            val started = runCatching { opened.startMeasurement(capability) }.getOrDefault(false)
+            if (started) {
+                Timber.i("已开启 %s 测量", capability)
+            } else {
+                Timber.w("开启 %s 测量失败（能力位图 = %s）", capability, capabilities)
+            }
+        }
+        if (MeasurementArmingPolicy.shouldRefreshBattery(capabilities)) {
+            runCatching { opened.startMeasurement(HealthCapability.BATTERY) }
+        }
+    }
+
+    /**
+     * 窗口续开 + 电量刷新（每 [DeviceSession.measurementRenewalMs] 一次）。
+     *
+     * 没有窗口概念的驱动（标准 BLE 服务自己推）⇒ 不启动维护协程。
+     */
+    private fun startMaintenance(opened: DeviceSession, epoch: Int) {
+        maintenanceJob?.cancel()
+        maintenanceJob = null
+        val renewalMs = opened.measurementRenewalMs ?: return
+        maintenanceJob = scope.launch {
+            while (isActive) {
+                delay(renewalMs)
+                if (epoch != sessionEpoch) return@launch
+                armMeasurements(opened)
+            }
+        }
+    }
+
+    /** 听断链信号 ⇒ 交给 [onLinkLost]（重连策略在那边）。 */
+    private fun watchLinkLost(opened: DeviceSession, epoch: Int) {
+        linkLostJob?.cancel()
+        linkLostJob = scope.launch {
+            opened.linkLost.collect { onLinkLost(opened, epoch) }
+        }
+    }
+
+    /**
+     * 断链处理：**指标立刻置「—」**（不显示冻结值，F-WEAR-11）→ UI 置「重连中」→ 退避重连。
+     *
+     * 重连成功会重新走一遍驱动的握手（时间同步 + 能力复核，§6.1 / §6.2），
+     * 然后重新订阅样本、重新开测量。
+     */
+    private fun onLinkLost(opened: DeviceSession, epoch: Int) {
+        // 代次不符 / 不是当前会话 ⇒ 迟到的旧回调，忽略
+        if (epoch != sessionEpoch || session !== opened) return
+        val device = connectedDevice ?: return
+        Timber.w("健康设备断链（epoch=%d），开始退避重连", epoch)
+        stopSession()
+        _connection.value = HealthConnection(
+            state = DeviceConnectionState.RECONNECTING,
+            deviceName = device.modelName,
+        )
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch { reconnect(device, epoch) }
+    }
+
+    /**
+     * 退避重连（[ReconnectPolicy]）：成功即恢复采集，耗尽则置 `UNAVAILABLE`。
+     *
+     * @param epoch 发起重连时的代次；期间用户换设备 / 主动断开 ⇒ 立刻放弃。
+     */
+    private suspend fun reconnect(device: HealthDevice, epoch: Int) {
+        var attempt = 0
+        while (ReconnectPolicy.shouldRetry(attempt)) {
+            if (epoch != sessionEpoch) return
+            delay(ReconnectPolicy.backoffMs(attempt))
+            if (epoch != sessionEpoch) return
+            try {
+                val opened = driver.connect(device)
+                if (epoch != sessionEpoch) {
+                    // 连接期间用户换设备 / 主动断开了 ⇒ 这个新会话没人要
+                    runCatching { opened.close() }
+                    return
+                }
+                Timber.i("健康设备重连成功（第 %d 次尝试）", attempt + 1)
+                bindSession(opened, epoch)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                attempt++
+                Timber.w(t, "健康设备重连失败（第 %d/%d 次）", attempt, ReconnectPolicy.MAX_ATTEMPTS)
+            }
+        }
+        if (epoch != sessionEpoch) return
+        // 能走到这里说明「刚才是连上过的」⇒ 不可能是「绑在别的手机上」：
+        // 最贴近事实的原因是设备不再工作（离开范围 / 没电 / 关机，§6.3）
+        Timber.w("健康设备重连耗尽（%d 次），置为不可用", ReconnectPolicy.MAX_ATTEMPTS)
+        _connection.value = HealthConnection(
+            state = DeviceConnectionState.UNAVAILABLE,
+            reason = DeviceReason.DEVICE_NOT_POWERED,
+            deviceName = device.modelName,
+        )
     }
 
     private fun onSample(sample: HealthSample) {
@@ -257,6 +409,8 @@ class HealthRepositoryImpl @Inject constructor(
      * 新鲜度巡检：值过期就**置空**（UI 显示「—」）。
      *
      * ⚠ 设备停发时不能让最后一个值**冻结**在界面上（PRD F-WEAR-11 明令禁止冻结值）。
+     * ⚠ 电量是**慢变量**：同样走新鲜度，但窗口放宽到 [BATTERY_MAX_AGE_MS]（5 分钟），
+     * 配合 [startMaintenance] 的周期刷新，不会每 30 秒闪一次「—」。
      */
     private fun startFreshnessWatch() {
         freshnessJob?.cancel()
@@ -271,24 +425,42 @@ class HealthRepositoryImpl @Inject constructor(
                     spo2Percent = current.spo2Percent
                         .takeIf { FreshnessPolicy.isFresh(lastSpo2, now, FRESHNESS_MAX_AGE_MS) },
                     batteryPercent = current.batteryPercent
-                        .takeIf { FreshnessPolicy.isFresh(lastBattery, now, FRESHNESS_MAX_AGE_MS) },
+                        .takeIf { FreshnessPolicy.isFresh(lastBattery, now, BATTERY_MAX_AGE_MS) },
                 )
                 if (next != current) _snapshot.value = next
             }
         }
     }
 
-    private suspend fun disconnectQuietly() {
+    /**
+     * 停采集 / 巡检 / 维护并关闭会话，清空快照。
+     *
+     * ⚠ **保留 [connectedDevice]**：断链重连还要靠它重建连接。
+     */
+    private fun stopSession() {
         collectJob?.cancel()
         collectJob = null
         freshnessJob?.cancel()
         freshnessJob = null
+        maintenanceJob?.cancel()
+        maintenanceJob = null
         session?.let { runCatching { it.close() } }
         session = null
         lastHeartRate = null
         lastSpo2 = null
         lastBattery = null
         _snapshot.value = HealthSnapshot()
+    }
+
+    /** 主动断开：停一切、作废旧代次（迟到的回调与重连协程全部失效）。 */
+    private fun disconnectQuietly() {
+        sessionEpoch++
+        linkLostJob?.cancel()
+        linkLostJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        stopSession()
+        connectedDevice = null
     }
 
     /** 身份标识编码成单串存登记（**本地留存、不导出**）。 */
@@ -324,5 +496,11 @@ class HealthRepositoryImpl @Inject constructor(
         /** 新鲜度上限：超过这个时间没收到新样本 ⇒ 值置空。 */
         const val FRESHNESS_MAX_AGE_MS = 30_000L
         const val FRESHNESS_CHECK_INTERVAL_MS = 5_000L
+
+        /**
+         * 电量单独一只钟：电量是慢变量，30 秒就闪「—」纯属噪音；
+         * 5 分钟窗口配合窗口续开时的顺带刷新（150 s 一次）⇒ 一直在有效期内。
+         */
+        const val BATTERY_MAX_AGE_MS = 5 * 60_000L
     }
 }

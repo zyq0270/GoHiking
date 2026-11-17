@@ -81,6 +81,9 @@ class JringHealthDriver(
                 device = handshake.device,
                 link = link,
                 deviceClockTrusted = handshake.clockTrusted,
+                // 握手期读到的电量必须显式交给会话：frames 是 replay = 0 的热流，
+                // 此刻还没有订阅者，直接发出去只会丢掉（这正是电量恒为 null 的根因）
+                initialSnapshots = listOfNotNull(handshake.batteryFrame),
                 clock = clock,
             )
         } catch (e: Throwable) {
@@ -127,8 +130,12 @@ class JringHealthDriver(
             ?.let { RingCapabilityMapper.fromBandFunctions(it.flags) }
             ?: emptySet()
 
-        // 电量是快照：读一次，既确认命令可用，也让上层拿到首个电量读数
-        link.request(RingCommand.GetDeviceBattery, RingResponseParser.CODE_BATTERY)
+        // 电量是快照：读一次，既确认命令可用，也把首个读数带给会话
+        // （⚠ 回包在订阅者到场之前就回来了 ⇒ 必须顺着 HandshakeResult 递进去，否则永远拿不到）
+        val batteryFrame = link.request(
+            RingCommand.GetDeviceBattery,
+            RingResponseParser.CODE_BATTERY,
+        )
 
         val updated = device.copy(
             firmwareVersion = info?.version ?: device.firmwareVersion,
@@ -141,7 +148,11 @@ class JringHealthDriver(
             capabilities = capabilities + RingCapabilityMapper.PROTOCOL_CAPABILITIES,
             connection = DeviceConnectionState.READY,
         )
-        return HandshakeResult(device = updated, clockTrusted = clockTrusted)
+        return HandshakeResult(
+            device = updated,
+            clockTrusted = clockTrusted,
+            batteryFrame = batteryFrame,
+        )
     }
 
     /**
@@ -192,6 +203,8 @@ class JringHealthDriver(
     private data class HandshakeResult(
         val device: HealthDevice,
         val clockTrusted: Boolean,
+        /** 握手期读到的电量回包（读不到 ⇒ null）。 */
+        val batteryFrame: ByteArray?,
     )
 
     companion object {

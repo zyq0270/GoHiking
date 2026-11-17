@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
@@ -52,6 +53,21 @@ class AndroidBleRingTransport(
     private val notifyCharacteristicRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     private val pendingConnect = AtomicReference<CancellableContinuation<Boolean>?>(null)
     private val pendingWrite = AtomicReference<CancellableContinuation<Boolean>?>(null)
+
+    /** 断链事件（热流：订阅者可能还没到场 ⇒ 至少留一条，别把故障信号丢在空气里）。 */
+    private val lostEvents = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * 是否已主动断开。
+     *
+     * ⚠ `BluetoothGatt.close()` 之后系统仍会回调一次 `onConnectionStateChange(DISCONNECTED)`
+     * ⇒ 不加这个标志，「用户自己断开」会被上层当成断链，立刻又连回去。
+     */
+    private val closed = AtomicBoolean(false)
 
     override suspend fun connect(): Boolean {
         val adapter = bluetoothAdapter() ?: return false
@@ -122,7 +138,11 @@ class AndroidBleRingTransport(
 
     override fun incoming(): Flow<ByteArray> = frames.asSharedFlow()
 
+    override fun linkLost(): Flow<Unit> = lostEvents.asSharedFlow()
+
     override fun disconnect() {
+        // 先落标志再关连接：close() 触发的断开回调不该被当成故障
+        closed.set(true)
         val gatt = gattRef.getAndSet(null)
         writeCharacteristicRef.set(null)
         notifyCharacteristicRef.set(null)
@@ -157,7 +177,11 @@ class AndroidBleRingTransport(
                 }
             } else {
                 // 断链（实测手机侧连接会被周期性断开 ⇒ 由上层做退避重连，§6.2）
-                Timber.w("BLE 连接断开：status=$status newState=$newState")
+                if (!closed.get()) {
+                    Timber.w("BLE 连接断开：status=$status newState=$newState")
+                    // 连接尝试本身失败时上层还没订阅（订阅发生在 connect() 成功之后）⇒ 发出去也没人收
+                    lostEvents.tryEmit(Unit)
+                }
                 resumeConnect(false)
             }
         }

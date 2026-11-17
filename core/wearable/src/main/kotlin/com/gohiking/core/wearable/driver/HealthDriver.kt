@@ -67,8 +67,26 @@ interface DeviceSession : AutoCloseable {
      * 主动开启某能力的测量。
      *
      * 需要测量窗口的能力（心率 / 血氧 / ECG）在开流前调用；返回 false 表示该设备不支持。
+     *
+     * ⚠ **窗口有限** ⇒ 上层要按 [measurementRenewalMs] 周期续开，否则窗口一过设备就停发
+     * （JRing 的 `0x14` 窗口 = 180 s，上层 **必须** 在到期前重发，WEARABLE §6.2）。
      */
     suspend fun startMeasurement(capability: HealthCapability): Boolean
+
+    /**
+     * 测量窗口时长有限时，上层的**续开间隔**（毫秒）；`null` = 本驱动没有窗口概念（不需续开）。
+     *
+     * 默认 null：标准 BLE 服务（HRS / PLX）由设备自己持续推送，不存在「开窗口」。
+     */
+    val measurementRenewalMs: Long? get() = null
+
+    /**
+     * **链路断开信号**（一次性事件流；主动 [close] 不触发）。
+     *
+     * 驱动只负责「告诉上层断了」——**重连是上层的事**（退避、状态机、重新同步时钟都在
+     * `:core:data` 的编排里，WEARABLE §6.2）。这样驱动保持无状态，也不会两处各重连一次。
+     */
+    val linkLost: Flow<Unit>
 }
 
 /**

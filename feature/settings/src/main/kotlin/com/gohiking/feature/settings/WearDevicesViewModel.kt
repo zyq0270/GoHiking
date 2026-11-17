@@ -9,6 +9,7 @@ import com.gohiking.core.data.repository.HealthResult
 import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthDevice
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,33 @@ class WearDevicesViewModel(
     /** 记下配对成功时拿到的完整设备信息（详情页的型号 / 固件 / 能力来源）。 */
     fun rememberDevice(device: HealthDevice) {
         _knownDevices.update { it + (device.deviceId to device) }
+    }
+
+    /** 是否已发起过一次自动连接（防重复触发）。 */
+    private var autoConnecting: Boolean = false
+
+    /**
+     * 进入设备详情页时**按需连一次**（P-23 要显示实时心率 / 血氧 / 电量，F-WEAR-04）。
+     *
+     * ⚠ **离屏不断连**：离开详情页不调用 `disconnect()` —— 记录进行中时记录页与详情页
+     * 共享同一个会话（BLE 单连接，WEARABLE §7.3），断掉会让记录期采集中断。
+     * ⚠ 「采集健康数据」关闭时**不连**（F-WEAR-12：关掉就不连设备）。
+     */
+    fun connectIfNeeded() {
+        if (!settingsState.value.wearCollectEnabled) return
+        if (boundDevice.value == null) return
+        val state = connection.value.state
+        // 正在连 / 已连 / 重连中 ⇒ 不插手；只有「空闲」或「上次失败」才由页面兜一次
+        if (state != DeviceConnectionState.IDLE && state != DeviceConnectionState.UNAVAILABLE) return
+        if (autoConnecting) return
+        autoConnecting = true
+        viewModelScope.launch {
+            try {
+                runCatching { health.connectBound() }
+            } finally {
+                autoConnecting = false
+            }
+        }
     }
 
     /** 解绑（破坏性操作，二次确认在 UI 层）。 */

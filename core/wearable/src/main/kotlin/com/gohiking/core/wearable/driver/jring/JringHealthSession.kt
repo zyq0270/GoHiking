@@ -7,8 +7,10 @@ import com.gohiking.core.wearable.domain.SampleOrigin
 import com.gohiking.core.wearable.driver.DeviceSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.transform
 
 /**
@@ -20,14 +22,35 @@ import kotlinx.coroutines.flow.transform
  *
  * @property deviceClockTrusted 设备时钟是否已同步并复读确认（§6.1）。
  *   不可信 ⇒ 样本的 `measuredAtMs` 一律为 null（§7.2：未判定可信的时间戳不渲染）。
+ * @property initialSnapshots 握手阶段已经拿到、但订阅者还没到场的回包（当前是电量 `0x0B`）。
+ *   ⚠ `link.frames` 是 `replay = 0` 的热流 ⇒ 握手期读到的电量**必然**被丢掉，
+ *   这是「电量永远为 null」的根因；这里用一个 `replay = 1` 的补发流把它接住。
  */
 internal class JringHealthSession(
     override val device: HealthDevice,
     private val link: JringHealthLink,
     private val deviceClockTrusted: Boolean,
+    private val initialSnapshots: List<ByteArray> = emptyList(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DeviceSession {
-    override fun samples(): Flow<HealthSample> = link.frames
+
+    /** 握手期回包的补发槽（`replay = 1` ⇒ 首个订阅者一定收到，晚到的订阅者也不会漏）。 */
+    private val pendingSnapshots = MutableSharedFlow<ByteArray>(replay = 1)
+
+    init {
+        initialSnapshots.forEach { pendingSnapshots.tryEmit(it) }
+    }
+
+    override val linkLost: Flow<Unit> get() = link.linkLost
+
+    /**
+     * 心率窗口 180 s ⇒ 续开间隔取 5/6（**150 s**）：留 30 s 余量给 BLE 排队与重试，
+     * 避免正好卡在窗口边界上「关—开」抖动。
+     */
+    override val measurementRenewalMs: Long =
+        RingCommand.HEART_RATE_WINDOW_SECONDS * 1000L * RENEWAL_MARGIN_NUMERATOR / RENEWAL_MARGIN_DENOMINATOR
+
+    override fun samples(): Flow<HealthSample> = merge(link.frames, pendingSnapshots)
         .filterNot { link.isAckEcho(it) }
         .transform { frame ->
             toSamples(frame).forEach { sample -> emit(sample) }
@@ -47,7 +70,7 @@ internal class JringHealthSession(
         // 0x3E 开实时血氧（随后推 0x3F 帧）
         HealthCapability.SPO2 -> link.awaitAck(RingCommand.SetBloodOxygenMode(enabled = true))
 
-        // 电量是快照：按需查询
+        // 电量是快照：按需查询。回包同时会走 link.frames ⇒ 已订阅的 samples() 自然收到样本
         HealthCapability.BATTERY -> link.request(
             RingCommand.GetDeviceBattery,
             RingResponseParser.CODE_BATTERY,
@@ -146,4 +169,10 @@ internal class JringHealthSession(
         receivedAtMs = receivedAtMs,
         origin = origin,
     )
+
+    private companion object {
+        /** 续开间隔 = 窗口 × 5/6（150 s / 180 s），留 30 s 余量防边界抖动。 */
+        const val RENEWAL_MARGIN_NUMERATOR: Long = 5
+        const val RENEWAL_MARGIN_DENOMINATOR: Long = 6
+    }
 }

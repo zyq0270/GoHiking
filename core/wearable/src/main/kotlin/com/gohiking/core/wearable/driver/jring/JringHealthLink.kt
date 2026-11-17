@@ -27,6 +27,9 @@ internal class JringHealthLink(
     /** 设备 → 手机的帧流（热流）。 */
     val frames: Flow<ByteArray> get() = transport.incoming()
 
+    /** 断链信号（透传传输层；重连由 `:core:data` 编排）。 */
+    val linkLost: Flow<Unit> get() = transport.linkLost()
+
     /** 该帧是不是「最近一次写命令的原样回显」（= ACK）。 */
     fun isAckEcho(frame: ByteArray): Boolean =
         RingFrameCodec.isAckEcho(frame, lastWritten.get())

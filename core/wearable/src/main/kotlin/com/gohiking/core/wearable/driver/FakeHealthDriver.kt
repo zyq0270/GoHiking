@@ -7,6 +7,8 @@ import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.SampleOrigin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 
@@ -69,10 +71,12 @@ class FakeHealthDriver(
  * [DeviceSession] 的测试替身（DEV D-29）。
  *
  * @param sampleSource 样本流（实时流 + 快照都走这一个流）。
+ * @param renewalIntervalMs 「测量窗口」的续开间隔；null = 不需要续开（默认，模拟标准 BLE 服务）。
  */
 class FakeHealthSession(
     override val device: HealthDevice,
     private val sampleSource: Flow<HealthSample> = emptyFlow(),
+    override val measurementRenewalMs: Long? = null,
 ) : DeviceSession {
 
     /** 每次 [startMeasurement] 的调用记录（断言用）。 */
@@ -81,6 +85,10 @@ class FakeHealthSession(
     /** 是否已关闭（断言资源释放用）。 */
     var closed: Boolean = false
         private set
+
+    private val linkLostEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    override val linkLost: Flow<Unit> = linkLostEvents.asSharedFlow()
 
     override fun samples(): Flow<HealthSample> = sampleSource
 
@@ -91,6 +99,11 @@ class FakeHealthSession(
 
     override fun close() {
         closed = true
+    }
+
+    /** 模拟断链（一次性事件，测试里触发上层重连用）。 */
+    fun simulateLinkLoss() {
+        linkLostEvents.tryEmit(Unit)
     }
 }
 

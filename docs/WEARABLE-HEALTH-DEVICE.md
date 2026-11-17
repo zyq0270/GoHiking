@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.4 |
+| 文档版本 | v2.5 |
 | 文档状态 | **初稿（未实施）**。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
-| 最后更新 | 2026-11-16 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.31** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.28** |
+| 最后更新 | 2026-11-17 |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.35** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -294,8 +294,16 @@ interface DeviceSession : AutoCloseable {
 
     /** 主动开启某能力的测量（需要测量窗口的能力在开流前调用）。 */
     suspend fun startMeasurement(capability: HealthCapability): Boolean
+
+    /** 测量窗口有限时的续开间隔（毫秒）；null = 无窗口概念（标准 BLE 服务自己持续推）。 */
+    val measurementRenewalMs: Long?
+
+    /** 断链信号（一次性；主动 close 不触发）。重连是上层的事，驱动保持无状态。 */
+    val linkLost: Flow<Unit>
 }
 ```
+
+> 两个新成员的理由见 §6.2：**窗口是协议事实**（JRing 180 s）⇒ 间隔由驱动给，编排层不写死协议数字；**断链只报不断** ⇒ 重连（退避、状态机、重新同步时钟）统一在 `:core:data` 编排，避免驱动与编排层各重连一次。
 
 > v1 **不做**：`HealthRecord`（睡眠/分段历史 = 独立域，见 §12 M7）、通用 `FrameCodec` SPI、`IntegrationPath` 枚举、
 > `CapabilityDescriptor` 单元数据。
@@ -332,6 +340,15 @@ object ClockSyncPolicy {
 - 指数退避：1s / 2s / 4s / 8s / 15s / 30s 封顶
 - 断链期间：UI 显示「重连中」，**指标显示「—」**（不是冻结值）+ 独立状态行
 - 重连成功后**复核能力**（固件可能 OTA，能力集会变）
+
+**实现口径（D-87）**：
+
+- **开测量是连接的一部分**：能力位图只说明「声称支持」⇒ READY 后按 `MeasurementArmingPolicy` 逐个 `startMeasurement`；**位图为空集时仍试开心率**（老固件不回位图 ≠ 不支持）。
+- **续开间隔由驱动给**：`DeviceSession.measurementRenewalMs`，JRing = 180 s × 5/6 = **150 s**（留 30 s 余量防边界抖动）；`null` ⇒ 不启动维护协程。维护协程同一拍顺带刷电量。
+- **电量新鲜度独立**：电量是慢变量 ⇒ 5 分钟窗口（心率 / 血氧仍 30 s）；配合 150 s 刷新，界面不会每 30 秒闪一次「—」。
+- **握手期快照必须补发**：`frames` 是 `replay = 0` 的热流，握手时没有订阅者 ⇒ 回包要显式随 `HandshakeResult` 递进会话（会话用 `replay = 1` 的 `initialSnapshots` 补发槽接住），否则电量永远为 null。
+- **退避与上限**：`ReconnectPolicy` 1 s / 2 s / 4 s / 8 s / 15 s / 30 s 封顶，最多 **10 次（≈180 s）**；耗尽置 `UNAVAILABLE` + `DEVICE_NOT_POWERED`（能重连说明刚才是连上过的，不可能是绑定冲突）。
+- **主动断开不触发重连**：传输层用 `closed` 标志抑制 `Gatt.close()` 的那次回调；断链回调与重连协程都带**代次**，用户换设备 / 主动断开后旧的迟到回调一律作废。
 
 ### 6.3 连接前置条件
 
@@ -1474,6 +1491,15 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 16. 变更记录
+
+### V2.5 (2026-11-17)
+
+- **变更类型**：修改（补齐连接维持的实现口径）
+- **变更内容**：① §5 的 `DeviceSession` 补 `measurementRenewalMs` / `linkLost` 两个成员与其理由；
+  ② §6.2 新增「实现口径（D-87）」—— 开测量是连接的一部分（位图空集仍试开心率）、续开间隔由驱动给出
+  （JRing 150 s）、电量新鲜度独立 5 分钟、握手期快照必须补发（`frames` 无 replay）、退避 1/2/4/8/15/30 s
+  封顶且最多 10 次（≈180 s）耗尽置 `UNAVAILABLE` + `DEVICE_NOT_POWERED`、主动断开由 `closed` 标志抑制且
+  迟到回调按代次作废。决策全文见 `docs/DEV-DESIGN.md` v1.35 的 **D-87**。
 
 ### V2.4 (2026-11-16)
 
