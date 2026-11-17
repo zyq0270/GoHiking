@@ -658,4 +658,129 @@
     <string name="rec_plan_remaining">%1$s left on the planned route</string>
     <string name="common_action_ok">Got it</string>
     <string name="rec_status_auto_paused">Auto-paused · resumes when you move</string>
+
+    <!-- ==================== 健康设备（可穿戴接入层 §9） ==================== -->
+    <!-- 连接状态整句（§9.0.3 状态词汇表）：记录页 / 设备列表 / 设备详情三屏共用同一句 -->
+    <string name="wear_status_ready">Connected, values are live</string>
+    <string name="wear_status_idle">Not connected, metrics unavailable</string>
+    <string name="wear_status_discovering">Searching for devices…</string>
+    <string name="wear_status_connecting">Connecting…</string>
+    <string name="wear_status_syncing_clock">Syncing device time, values appear once it is synced</string>
+    <string name="wear_status_reconnecting">Reconnecting, metrics unavailable</string>
+    <string name="wear_status_unavailable">Unavailable: %1$s</string>
+    <!-- 状态胶囊短词（设备详情页头部） -->
+    <string name="wear_pill_ready">Connected</string>
+    <string name="wear_pill_idle">Not connected</string>
+    <string name="wear_pill_discovering">Searching…</string>
+    <string name="wear_pill_connecting">Connecting…</string>
+    <string name="wear_pill_syncing_clock">Syncing device time</string>
+    <string name="wear_pill_reconnecting">Reconnecting…</string>
+    <string name="wear_pill_unavailable">Unavailable</string>
+    <!-- 不可用原因：短句（嵌进状态句）+ 行动句（下一步该做什么） -->
+    <string name="wear_reason_permission">Bluetooth permission is missing</string>
+    <string name="wear_reason_permission_fix">Allow “Nearby devices” in system settings</string>
+    <string name="wear_reason_adapter">Bluetooth is turned off</string>
+    <string name="wear_reason_adapter_fix">Turn Bluetooth on and try again</string>
+    <string name="wear_reason_notfound">No device found</string>
+    <string name="wear_reason_notfound_fix">Move the device closer and make sure it is on</string>
+    <string name="wear_reason_notpaired">Device is not paired</string>
+    <string name="wear_reason_notpaired_fix">Pair it in the vendor app first</string>
+    <string name="wear_reason_bound">Device is bound to another phone</string>
+    <string name="wear_reason_bound_fix">Unbind it on the phone it is paired with</string>
+    <string name="wear_reason_occupied">Another app is using the device</string>
+    <string name="wear_reason_occupied_fix">Close that app and try again</string>
+    <string name="wear_reason_notpowered">The device is not working</string>
+    <string name="wear_reason_notpowered_fix">Make sure the device is on and connected; if it still fails, the device may be faulty</string>
+    <string name="wear_reason_unsupported">This firmware version is not supported</string>
+    <string name="wear_reason_unsupported_fix">Update the firmware in the vendor app and try again</string>
+    <string name="wear_reason_unknown">Temporarily unavailable</string>
+    <string name="wear_reason_unknown_fix">Try again later, or use another device</string>
+    <!-- 设备侧提示（与连接状态并列，不改连接状态） -->
+    <string name="wear_notice_low_battery">Low battery, only %1$d%% left</string>
+    <string name="wear_notice_not_worn">Device not being worn, it resumes once you put it on</string>
+    <!-- 指标与单位（单位在 UI 层由枚举映射，core 不写死） -->
+    <string name="wear_metric_heart_rate">Heart rate</string>
+    <string name="wear_metric_spo2">Blood oxygen</string>
+    <string name="wear_metric_battery">Battery</string>
+    <string name="wear_unit_bpm">bpm</string>
+    <string name="wear_unit_percent">%</string>
+    <!-- 不可信 / 未采集 / 过期 的值一律显示这个占位符（单个破折号，区别于 common_stat_unknown 的双破折号） -->
+    <string name="wear_metric_placeholder">—</string>
+    <!-- 读屏用语：值不可信时念「无数据」而不是念破折号 -->
+    <string name="wear_metric_no_data">No data</string>
+    <!-- 设备管理（§9.2） -->
+    <string name="wear_settings_group">Health devices</string>
+    <string name="wear_settings_entry">Health devices</string>
+    <string name="wear_settings_entry_desc">Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes</string>
+    <string name="wear_device_page_title">Health devices</string>
+    <string name="wear_device_list_empty_title">No device paired yet</string>
+    <string name="wear_device_list_empty_desc">Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes.</string>
+    <string name="wear_device_pair">Add device</string>
+    <string name="wear_device_add">Add device</string>
+    <string name="wear_device_model">Model</string>
+    <string name="wear_device_firmware">Firmware</string>
+    <string name="wear_device_battery">Battery</string>
+    <string name="wear_device_connection">Connection</string>
+    <string name="wear_battery_read_at">Read at %1$s</string>
+    <string name="wear_capability_count">%1$d supported</string>
+    <!-- 配对流程（§9.3） -->
+    <string name="wear_device_pair_title">Add device</string>
+    <string name="wear_pair_permission_title">Bluetooth permission needed</string>
+    <string name="wear_pair_permission_desc">Searching for a band, ring or watch needs the “Nearby devices” permission.</string>
+    <string name="wear_pair_permission_location_hint">On Android 11 and earlier, location must be set to “Precise”, or no device can be found.</string>
+    <string name="wear_pair_permission_allow">Allow scanning</string>
+    <string name="wear_pair_permission_open_settings">Open settings</string>
+    <string name="wear_pair_scanning_title">Searching for nearby devices…</string>
+    <string name="wear_pair_scanning_hint">Put the device on and keep it close to your phone.</string>
+    <string name="wear_pair_found_count">Found %1$d device(s)</string>
+    <string name="wear_pair_signal">Signal %1$d</string>
+    <string name="wear_pair_stop">Stop search</string>
+    <string name="wear_pair_again">Search again</string>
+    <string name="wear_pair_btn">Pair</string>
+    <string name="wear_pair_pairing">Pairing…</string>
+    <string name="wear_pair_pairing_hint">If the device asks, confirm the pairing on it.</string>
+    <string name="wear_pair_failed_title">Pairing failed</string>
+    <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may need to be paired in its own app first.</string>
+    <string name="wear_pair_empty_title">No device found</string>
+    <string name="wear_pair_empty_desc">Make sure the device is on and not used by another app, then search again.</string>
+    <string name="wear_pair_success">Paired</string>
+    <!-- 设备详情（§9.4） -->
+    <string name="wear_device_detail_title">Device details</string>
+    <string name="wear_device_info_section">Device information</string>
+    <string name="wear_device_identifier">Device identifiers</string>
+    <string name="wear_device_identifier_desc">MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.</string>
+    <string name="wear_capability_section">Available metrics</string>
+    <string name="wear_capability_none_title">This device has no health metrics</string>
+    <string name="wear_capability_none_desc">It connects, but there is no health data we can read.</string>
+    <string name="wear_capability_unknown_title">Capabilities unknown</string>
+    <string name="wear_capability_unknown_desc">Connect to this device once to read which health metrics it supports.</string>
+    <string name="wear_capability_unlisted_hint">Metrics that are not listed are not supported by this device.</string>
+    <string name="wear_capability_delivery_stream">Live</string>
+    <string name="wear_capability_delivery_snapshot">Read on demand</string>
+    <string name="wear_device_unbind">Unbind device</string>
+    <string name="wear_device_unbind_confirm_title">Unbind this device?</string>
+    <string name="wear_device_unbind_confirm_body">GoHiking will stop connecting to it and stop reading its data.</string>
+    <string name="wear_device_unbind_done">Device unbound</string>
+    <!-- 记录详情 · 健康数据区块（§9.5） -->
+    <string name="wear_detail_health_title">Health data</string>
+    <string name="wear_detail_health_source">From %1$s</string>
+    <string name="wear_detail_health_hr_avg">Avg heart rate</string>
+    <string name="wear_detail_health_hr_max">Max heart rate</string>
+    <string name="wear_detail_health_hr_min">Min heart rate</string>
+    <string name="wear_detail_health_spo2_avg">Avg blood oxygen</string>
+    <string name="wear_detail_health_spo2_min">Min blood oxygen</string>
+    <string name="wear_detail_health_chart">Heart rate over time</string>
+    <!-- 隐私（§9.6）：两个开关是两个维度 -->
+    <string name="wear_privacy_group">Privacy</string>
+    <string name="wear_privacy_collect">Collect health data</string>
+    <string name="wear_privacy_collect_desc">When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen.</string>
+    <string name="wear_privacy_collect_desc_off">Currently off. No device is connected.</string>
+    <string name="wear_privacy_retention">Save to hike</string>
+    <string name="wear_privacy_retention_desc">While recording, write heart rate, blood oxygen and other device data into this hike so you can review it in the trip details and export it with the trip. Turn this off to see the data only while the app is open, without saving it.</string>
+    <string name="wear_privacy_retention_desc_off">Currently off. Device data is not written into hike records.</string>
+    <string name="wear_privacy_retention_need">Turn on “Collect health data” first</string>
+    <string name="wear_privacy_identifier">Device identifiers</string>
+    <string name="wear_privacy_identifier_desc">MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.</string>
+    <string name="wear_privacy_off_notice">Health data collection is off</string>
+    <string name="wear_privacy_off_notice_action">Turn on</string>
 </resources>

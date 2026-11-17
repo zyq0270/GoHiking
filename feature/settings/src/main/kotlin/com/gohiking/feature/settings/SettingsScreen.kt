@@ -1,5 +1,6 @@
 package com.gohiking.feature.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -33,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +109,45 @@ fun SettingsScreen(
         if (state.groups.isNotEmpty()) listState.scrollToItem(0)
     }
 
+    // ---- 健康设备子页（WEARABLE §9.2~§9.4）----
+    // feature 内部导航：`app/` 是别人的写域 ⇒ 这条链在 feature:settings 里自洽（局部 when + BackHandler）。
+    val wearFeature = rememberWearFeature()
+    var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
+    val wearDevicesViewModel: WearDevicesViewModel? = wearFeature?.let { f ->
+        viewModel(
+            key = "wear_devices",
+            factory = viewModelFactory {
+                initializer { WearDevicesViewModel(f.health, f.settings) }
+            },
+        )
+    }
+    val wearPairingViewModel: WearPairingViewModel? = wearFeature?.let { f ->
+        viewModel(
+            key = "wear_pairing",
+            factory = viewModelFactory {
+                initializer { WearPairingViewModel(f.health) }
+            },
+        )
+    }
+    BackHandler(enabled = page != SettingsPage.ROOT) { page = page.parent() }
+    if (page != SettingsPage.ROOT) {
+        WearSettingsSubPage(
+            page = page,
+            devicesViewModel = wearDevicesViewModel,
+            pairingViewModel = wearPairingViewModel,
+            onBack = { page = page.parent() },
+            onOpenDevice = { page = SettingsPage.DETAIL },
+            onAddDevice = { page = SettingsPage.PAIRING },
+            onPaired = { device ->
+                wearDevicesViewModel?.rememberDevice(device)
+                page = SettingsPage.DEVICES
+            },
+            onTurnOnCollect = { page = SettingsPage.ROOT },
+            modifier = modifier,
+        )
+        return
+    }
+
     // N-11：targetSdk 35 强制 edge-to-edge；Tab 模式下无返回按钮（P-14 原型 appbar）
     // ⚠ 根容器必须**显式铺主题底色**：不铺就会透出 Android 窗口底色
     // （窗口主题只在系统夜间模式下变深，App「手动强制深色」时窗口底色仍是浅色）→ 深色下整页发白。
@@ -170,6 +211,12 @@ fun SettingsScreen(
                                 is SettingItemUi.Action -> ActionRow(item) {
                                     if (item.key == "voice_test") showVoiceTest = true
                                 }
+                                // 健康设备（WEARABLE §9.2）：入口行 ⇒ 跳本模块内的健康设备页
+                                is SettingItemUi.Navigate -> NavigateRow(item) {
+                                    if (item.key == "wear_devices") page = SettingsPage.DEVICES
+                                }
+                                // 纯说明块（隐私组的「设备标识」）
+                                is SettingItemUi.Info -> InfoRow(item)
                             }
                             if (i < group.items.size - 1) GroupDivider()
                         }
@@ -338,19 +385,101 @@ private fun GroupDivider() {
 
 @Composable
 private fun SwitchRow(item: SettingItemUi.Switch, onChecked: (Boolean) -> Unit) {
+    // 从属开关（requires）：主开关关着 ⇒ 置灰不可点 + 提示（WEARABLE §9.6）
+    val locked = item.requires != null && !item.requiresChecked
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = stringResource(item.titleRes),
+                fontSize = 15.sp,
+                color = if (locked) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = item.checked,
+                onCheckedChange = onChecked,
+                enabled = !locked,
+            )
+        }
+        // 说明行：置灰时给"先开主开关"的提示；否则按开关状态切「说明 / 已关闭」
+        val descRes = when {
+            locked -> item.lockedHintRes
+            !item.checked && item.descOffRes != null -> item.descOffRes
+            else -> item.descRes
+        }
+        if (descRes != null) {
+            Text(
+                text = stringResource(descRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 13.dp, end = 13.dp, bottom = 10.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 入口行（跳到本模块内的另一个子页，如「健康设备」）。
+ *
+ * 整行可点；右侧只放箭头（与 `SettingsActionRow` 同款）。
+ */
+@Composable
+private fun NavigateRow(item: SettingItemUi.Navigate, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 13.dp, vertical = 6.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
     ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(item.titleRes),
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (item.descRes != null) {
+                Text(
+                    text = stringResource(item.descRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** 纯说明块（标题 + 说明，没有控件）。 */
+@Composable
+private fun InfoRow(item: SettingItemUi.Info) {
+    Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp)) {
         Text(
             text = stringResource(item.titleRes),
             fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
         )
-        Switch(checked = item.checked, onCheckedChange = onChecked)
+        Text(
+            text = stringResource(item.descRes),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 3.dp),
+        )
     }
 }
 

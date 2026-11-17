@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp) // Hilt 的 @EntryPoint 注解处理
+    alias(libs.plugins.hilt) // 健康数据：@EntryPoint 取 HealthRepository（feature 只依赖接口）
 }
 
 android {
@@ -35,6 +37,7 @@ dependencies {
     implementation(project(":core:datastore")) // SettingsRepository / AppSettings.ioExtraFormats（GPX 开关）
     implementation(project(":core:common")) // Formatters / PolylineSimplifier / PolylineJson
     implementation(project(":core:map")) // AmapMapType（PRD 2080 深色主题底图切夜间样式）
+    implementation(project(":core:wearable")) // 健康数据领域类型（HealthSummary / HealthPoint）
 
     implementation(libs.amap.combined) // 详情页地图（F-HIS-21）；高德统一三合一（D-17）
     implementation(libs.vico.compose.m3) // 详情页图表（F-HIS-23/24，M4-A；DEV §1.3 锁定 2.1.4）
@@ -49,6 +52,8 @@ dependencies {
     implementation(libs.timber) // 日志（不把技术堆栈弹给用户，M-10）
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

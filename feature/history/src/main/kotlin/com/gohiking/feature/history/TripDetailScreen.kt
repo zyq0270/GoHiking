@@ -116,6 +116,8 @@ fun TripDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val appContext = LocalContext.current.applicationContext
+    // 健康数据（WEARABLE §9.5）：契约取不到 ⇒ 该行程没有健康样本 ⇒ 区块整块不出现。
+    val healthRepository = rememberHealthRepository()
     val viewModel: TripDetailViewModel = viewModel(
         key = tripId,
         factory = viewModelFactory {
@@ -128,6 +130,7 @@ fun TripDetailScreen(
                     blindWalkDao,
                     plannedRouteDao,
                     settingsRepository,
+                    healthRepository,
                 )
             }
         },
@@ -283,6 +286,10 @@ private fun TripDetailContent(
                 DetailTab.OVERVIEW -> {
                     // F-HIS-22 概览 12 项 + F-HIS-26 上山/下山（原型 ov 含去程/返程）
                     item { OverviewGrid(trip) }
+                    // 健康数据（WEARABLE §9.5）：**没有样本 ⇒ 整块不出现**（不留空壳、不显示「—」）
+                    state.healthSummary?.let { summary ->
+                        item { HealthDataBlock(summary) }
+                    }
                     // 关联计划 / 盲步目标（v0.7）：两者都没有时不占空 item
                     if (state.plannedRouteName != null || state.hasBlindWalk) {
                         item { LinkedInfoBlock(state) }

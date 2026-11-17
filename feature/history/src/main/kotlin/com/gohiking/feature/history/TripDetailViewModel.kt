@@ -8,6 +8,7 @@ import com.gohiking.core.common.geo.PolylineJson
 import com.gohiking.core.common.geo.PolylineSimplifier
 import com.gohiking.core.data.media.MediaRepository
 import com.gohiking.core.data.media.MediaTripMatcher
+import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.data.stats.GainSplit
 import com.gohiking.core.data.stats.KmSplit
@@ -19,6 +20,7 @@ import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.model.LatLngValue
+import com.gohiking.core.wearable.domain.HealthSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +75,12 @@ data class TripDetailUiState(
     val blindTargetLng: Double? = null,
     /** GPX 导出入口开关：设置 ioExtraFormats 含 GPX；读不到设置时保持默认 true（默认显示） */
     val gpxEnabled: Boolean = true,
+    /**
+     * 健康数据汇总（WEARABLE §9.5）。
+     *
+     * **null = 该行程没有健康样本 ⇒ 界面整块不画**（不留空壳、不显示「—」）。
+     */
+    val healthSummary: HealthSummary? = null,
 )
 
 class TripDetailViewModel(
@@ -85,6 +93,8 @@ class TripDetailViewModel(
     private val blindWalkDao: BlindWalkDao? = null,
     private val plannedRouteDao: PlannedRouteDao? = null,
     private val settingsRepository: SettingsRepository? = null,
+    /** 健康数据（WEARABLE §9.5）：取不到 / 没有样本 ⇒ 概览 Tab 不显示该区块。 */
+    private val healthRepository: HealthRepository? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(TripDetailUiState())
@@ -232,6 +242,14 @@ class TripDetailViewModel(
             }
         }
 
+        // 健康数据（WEARABLE §9.5）：查询时聚合；**没有样本 ⇒ null ⇒ 整块不画**。
+        // ⚠ 读失败绝不拖垮详情页（与既有 DAO 兜底同口径）。
+        val healthSummary = healthRepository?.let { repo ->
+            runCatching { repo.healthSummary(tripId) }
+                .onFailure { Timber.w(it, "健康数据汇总读取失败 tripId=%s", tripId) }
+                .getOrNull()
+        }
+
         _state.update {
             it.copy(
                 segments = segs,
@@ -246,6 +264,7 @@ class TripDetailViewModel(
                 blindTargetLabel = blindLabel,
                 blindTargetLat = blindLat,
                 blindTargetLng = blindLng,
+                healthSummary = healthSummary,
             )
         }
         loadPhotos(basePts)

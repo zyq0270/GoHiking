@@ -1,0 +1,419 @@
+package com.gohiking.feature.settings
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gohiking.core.designsystem.component.wear.WearDeviceIcon
+import com.gohiking.core.designsystem.component.wear.wearReasonFixText
+import com.gohiking.core.designsystem.component.wear.wearReasonText
+import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.domain.DeviceReason
+import com.gohiking.core.wearable.domain.HealthDevice
+
+/**
+ * P-24 添加设备 / 配对流程（WEARABLE §9.3）。
+ *
+ * 四个子态：权限 → 扫描 → 配对 → 失败；**失败必须给出可读原因**（按 `DeviceReason` 映射短句 + 行动句）。
+ *
+ * ⚠ 权限**按需申请**：进本页才要（清单里已声明；不在首启索取，PRD §10）。
+ */
+@Composable
+fun WearPairingScreen(
+    viewModel: WearPairingViewModel,
+    onPaired: (HealthDevice) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val phase by viewModel.phase.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        if (result.values.all { it }) viewModel.scan() else viewModel.backToPermission()
+    }
+
+    LaunchedEffect(phase) {
+        if (phase == WearPairingViewModel.Phase.Done) {
+            viewModel.pairedDevice.value?.let { onPaired(it) }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        WearTopBar(
+            title = stringResource(CoreR.string.wear_device_pair_title),
+            onBack = onBack,
+        )
+        when (val p = phase) {
+            is WearPairingViewModel.Phase.Permission -> PermissionState(
+                onAllow = {
+                    if (hasBlePermission(context)) {
+                        viewModel.scan()
+                    } else {
+                        permissionLauncher.launch(requiredBlePermissions())
+                    }
+                },
+            )
+            is WearPairingViewModel.Phase.Scanning -> ScanningState()
+            is WearPairingViewModel.Phase.Found -> FoundState(
+                devices = p.devices,
+                onPick = { viewModel.pair(it) },
+            )
+            is WearPairingViewModel.Phase.Pairing -> PairingState(p.device)
+            is WearPairingViewModel.Phase.Failed -> FailedState(
+                reason = p.reason,
+                onRetry = { viewModel.retry() },
+                onBack = onBack,
+            )
+            is WearPairingViewModel.Phase.Empty -> EmptyState(
+                reason = p.reason,
+                onRetry = { viewModel.retry() },
+                onBack = onBack,
+            )
+            is WearPairingViewModel.Phase.Done -> Box(Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** A 权限态。 */
+@Composable
+private fun PermissionState(onAllow: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Lock,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(64.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_permission_title),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_permission_desc),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_permission_location_hint),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(22.dp))
+        Button(
+            onClick = onAllow,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(CoreR.string.wear_pair_permission_allow))
+        }
+    }
+}
+
+/** B 扫描中。 */
+@Composable
+private fun ScanningState() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(32.dp),
+            strokeWidth = 3.dp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_scanning_title),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_scanning_hint),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 扫到了设备：点一行开始配对。 */
+@Composable
+private fun FoundState(
+    devices: List<HealthDevice>,
+    onPick: (HealthDevice) -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(
+            text = stringResource(CoreR.string.wear_pair_found_count, devices.size),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                devices.forEachIndexed { index, device ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = WearDeviceIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = device.modelName,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = device.vendorId,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onPick(device) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(CoreR.string.wear_pair_btn))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** C 配对中。 */
+@Composable
+private fun PairingState(device: HealthDevice) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(32.dp),
+            strokeWidth = 3.dp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_pairing),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = device.modelName,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_pairing_hint),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** D 配对失败：原因短句 + 行动句 + 重试。 */
+@Composable
+private fun FailedState(
+    reason: DeviceReason,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Warning,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(64.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_failed_title),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = wearReasonText(reason),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = wearReasonFixText(reason),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(CoreR.string.common_action_cancel))
+            }
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(CoreR.string.common_action_retry))
+            }
+        }
+    }
+}
+
+/** 扫不到设备。 */
+@Composable
+private fun EmptyState(
+    reason: DeviceReason?,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = WearDeviceIcon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(64.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_empty_title),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(CoreR.string.wear_pair_empty_desc),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (reason != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = wearReasonFixText(reason),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(CoreR.string.common_action_cancel))
+            }
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(CoreR.string.wear_pair_again))
+            }
+        }
+    }
+}
+
+/** 需要申请的蓝牙权限（Android 12+ 用新权限；更早的系统用精确位置）。 */
+private fun requiredBlePermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+} else {
+    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+}
+
+/** 蓝牙权限是否已经给了（用框架自带的 checkSelfPermission，免去 androidx.core 依赖）。 */
+private fun hasBlePermission(context: Context): Boolean = requiredBlePermissions().all {
+    context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+}

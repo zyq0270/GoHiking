@@ -24,6 +24,38 @@ sealed interface SettingItemUi {
         override val key: String,
         override val titleRes: Int,
         val checked: Boolean,
+        /** 说明行（紧贴在开关行下方）。 */
+        val descRes: Int? = null,
+        /** 关掉时替换 [descRes] 的说明（说明"关掉之后会怎样"）。 */
+        val descOffRes: Int? = null,
+        /** 从属开关：主开关的 key；主开关关时本行置灰不可点。 */
+        val requires: String? = null,
+        /** 主开关当前是否打开（false ⇒ 本行置灰）。 */
+        val requiresChecked: Boolean = true,
+        /** 置灰时显示的提示（主开关关时）。 */
+        val lockedHintRes: Int? = null,
+    ) : SettingItemUi
+
+    /**
+     * 入口行（跳到本模块内的另一个子页，如「健康设备」）。
+     *
+     * 与 [Action] 的区别：Action 是"按一下做件事"（不落盘），本类型是**导航**。
+     */
+    data class Navigate(
+        override val key: String,
+        override val titleRes: Int,
+        val descRes: Int? = null,
+    ) : SettingItemUi
+
+    /**
+     * 纯说明块（标题 + 说明，**没有控件**）。
+     *
+     * 隐私组里的「设备标识」用它：只说明"标识留在本机、不导出"，不提供任何操作。
+     */
+    data class Info(
+        override val key: String,
+        override val titleRes: Int,
+        val descRes: Int,
     ) : SettingItemUi
 
     data class Select(
@@ -278,6 +310,48 @@ class SettingsViewModel(
                 ),
             ),
         ),
+        // 健康设备（可穿戴接入层 WEARABLE §9.2 / §9.6）：放在「数据」之后。
+        // 隐私组两个开关是**两个维度**：采集 = 连不连设备 / 采不采；保存 = 采到的数据写不写进行程。
+        SettingGroupUi(
+            key = "wear",
+            titleRes = R.string.wear_settings_group,
+            items = listOf(
+                SettingItemUi.Navigate(
+                    key = "wear_devices",
+                    titleRes = R.string.wear_settings_entry,
+                    descRes = R.string.wear_settings_entry_desc,
+                ),
+            ),
+        ),
+        SettingGroupUi(
+            key = "privacy",
+            titleRes = R.string.wear_privacy_group,
+            items = listOf(
+                SettingItemUi.Switch(
+                    key = "wear_collect",
+                    titleRes = R.string.wear_privacy_collect,
+                    checked = s.wearCollectEnabled,
+                    descRes = R.string.wear_privacy_collect_desc,
+                    descOffRes = R.string.wear_privacy_collect_desc_off,
+                ),
+                SettingItemUi.Switch(
+                    key = "wear_save",
+                    titleRes = R.string.wear_privacy_retention,
+                    checked = s.wearSaveEnabled,
+                    descRes = R.string.wear_privacy_retention_desc,
+                    descOffRes = R.string.wear_privacy_retention_desc_off,
+                    // 从属开关：主开关（采集）关着时置灰不可点
+                    requires = "wear_collect",
+                    requiresChecked = s.wearCollectEnabled,
+                    lockedHintRes = R.string.wear_privacy_retention_need,
+                ),
+                SettingItemUi.Info(
+                    key = "wear_identifier",
+                    titleRes = R.string.wear_privacy_identifier,
+                    descRes = R.string.wear_privacy_identifier_desc,
+                ),
+            ),
+        ),
         // 盲步（盲步 F-BLIND-21）
         SettingGroupUi(
             key = "blind",
@@ -344,6 +418,9 @@ class SettingsViewModel(
                 // 盲步（盲步 F-BLIND-21）
                 "blind_voice" -> repository.setBlindVoiceEnabled(checked)
                 "blind_show_map" -> repository.setBlindShowMap(checked)
+                // 健康设备（WEARABLE §9.6）：两个开关是两个维度
+                "wear_collect" -> repository.setWearCollectEnabled(checked)
+                "wear_save" -> repository.setWearSaveEnabled(checked)
             }
         }
     }

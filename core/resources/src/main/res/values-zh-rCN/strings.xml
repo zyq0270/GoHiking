@@ -657,4 +657,129 @@
     <string name="rec_plan_remaining">沿计划剩余 %1$s</string>
     <string name="common_action_ok">知道了</string>
     <string name="rec_status_auto_paused">已自动暂停 · 走动即恢复</string>
+
+    <!-- ==================== 健康设备（可穿戴接入层 §9） ==================== -->
+    <!-- 连接状态整句（§9.0.3 状态词汇表）：记录页 / 设备列表 / 设备详情三屏共用同一句 -->
+    <string name="wear_status_ready">已连接，数值实时更新</string>
+    <string name="wear_status_idle">未连接，指标暂不可用</string>
+    <string name="wear_status_discovering">正在搜索设备…</string>
+    <string name="wear_status_connecting">正在连接…</string>
+    <string name="wear_status_syncing_clock">正在同步设备时间，完成前不显示数值</string>
+    <string name="wear_status_reconnecting">重连中，指标暂不可用</string>
+    <string name="wear_status_unavailable">不可用：%1$s</string>
+    <!-- 状态胶囊短词（设备详情页头部） -->
+    <string name="wear_pill_ready">已连接</string>
+    <string name="wear_pill_idle">未连接</string>
+    <string name="wear_pill_discovering">正在搜索设备…</string>
+    <string name="wear_pill_connecting">正在连接…</string>
+    <string name="wear_pill_syncing_clock">正在同步设备时间</string>
+    <string name="wear_pill_reconnecting">重连中</string>
+    <string name="wear_pill_unavailable">不可用</string>
+    <!-- 不可用原因：短句（嵌进状态句）+ 行动句（下一步该做什么） -->
+    <string name="wear_reason_permission">没有蓝牙权限</string>
+    <string name="wear_reason_permission_fix">在系统设置里允许「附近设备」</string>
+    <string name="wear_reason_adapter">蓝牙已关闭</string>
+    <string name="wear_reason_adapter_fix">打开手机蓝牙后再试</string>
+    <string name="wear_reason_notfound">扫不到设备</string>
+    <string name="wear_reason_notfound_fix">让设备靠近手机，并确认它已经开机</string>
+    <string name="wear_reason_notpaired">设备还没有配对</string>
+    <string name="wear_reason_notpaired_fix">先在设备的官方 App 里完成配对</string>
+    <string name="wear_reason_bound">设备绑在另一台手机上</string>
+    <string name="wear_reason_bound_fix">先在原来那台手机上解绑</string>
+    <string name="wear_reason_occupied">设备正被其他应用占用</string>
+    <string name="wear_reason_occupied_fix">关掉占用它的应用后再试</string>
+    <string name="wear_reason_notpowered">设备当前没有在工作</string>
+    <string name="wear_reason_notpowered_fix">确认设备已开机并连接；仍不可用可能是设备故障</string>
+    <string name="wear_reason_unsupported">这个固件版本还不支持</string>
+    <string name="wear_reason_unsupported_fix">在设备的官方 App 里升级固件后再试</string>
+    <string name="wear_reason_unknown">暂时用不了</string>
+    <string name="wear_reason_unknown_fix">稍后再试，或换一台设备</string>
+    <!-- 设备侧提示（与连接状态并列，不改连接状态） -->
+    <string name="wear_notice_low_battery">电量偏低，只剩 %1$d%%</string>
+    <string name="wear_notice_not_worn">设备没有佩戴，戴好后会自动恢复</string>
+    <!-- 指标与单位（单位在 UI 层由枚举映射，core 不写死） -->
+    <string name="wear_metric_heart_rate">心率</string>
+    <string name="wear_metric_spo2">血氧</string>
+    <string name="wear_metric_battery">电量</string>
+    <string name="wear_unit_bpm">bpm</string>
+    <string name="wear_unit_percent">%</string>
+    <!-- 不可信 / 未采集 / 过期 的值一律显示这个占位符（单个破折号，区别于 common_stat_unknown 的双破折号） -->
+    <string name="wear_metric_placeholder">—</string>
+    <!-- 读屏用语：值不可信时念「无数据」而不是念破折号 -->
+    <string name="wear_metric_no_data">无数据</string>
+    <!-- 设备管理（§9.2） -->
+    <string name="wear_settings_group">健康设备</string>
+    <string name="wear_settings_entry">健康设备</string>
+    <string name="wear_settings_entry_desc">配对手环、戒指或手表，把心率和血氧带进记录</string>
+    <string name="wear_device_page_title">健康设备</string>
+    <string name="wear_device_list_empty_title">还没有配对的设备</string>
+    <string name="wear_device_list_empty_desc">配对手环、戒指或手表，把心率和血氧带进记录。</string>
+    <string name="wear_device_pair">添加设备</string>
+    <string name="wear_device_add">添加设备</string>
+    <string name="wear_device_model">型号</string>
+    <string name="wear_device_firmware">固件版本</string>
+    <string name="wear_device_battery">电量</string>
+    <string name="wear_device_connection">连接状态</string>
+    <string name="wear_battery_read_at">读取于 %1$s</string>
+    <string name="wear_capability_count">已支持 %1$d 项</string>
+    <!-- 配对流程（§9.3） -->
+    <string name="wear_device_pair_title">添加设备</string>
+    <string name="wear_pair_permission_title">需要蓝牙权限</string>
+    <string name="wear_pair_permission_desc">搜索手环、戒指和手表需要「附近设备」权限。</string>
+    <string name="wear_pair_permission_location_hint">在 Android 11 及更早的系统上，定位权限要改成「精确位置」，否则扫不到任何设备。</string>
+    <string name="wear_pair_permission_allow">允许扫描</string>
+    <string name="wear_pair_permission_open_settings">去系统设置</string>
+    <string name="wear_pair_scanning_title">正在搜索附近的设备…</string>
+    <string name="wear_pair_scanning_hint">请戴上设备，并让它靠近手机。</string>
+    <string name="wear_pair_found_count">找到 %1$d 台设备</string>
+    <string name="wear_pair_signal">信号 %1$d</string>
+    <string name="wear_pair_stop">停止搜索</string>
+    <string name="wear_pair_again">重新搜索</string>
+    <string name="wear_pair_btn">配对</string>
+    <string name="wear_pair_pairing">正在配对…</string>
+    <string name="wear_pair_pairing_hint">如果设备有提示，请在它上面确认配对。</string>
+    <string name="wear_pair_failed_title">配对失败</string>
+    <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成配对。</string>
+    <string name="wear_pair_empty_title">没找到设备</string>
+    <string name="wear_pair_empty_desc">确认设备已开机、没有被其他应用占用，然后重新搜索。</string>
+    <string name="wear_pair_success">配对成功</string>
+    <!-- 设备详情（§9.4） -->
+    <string name="wear_device_detail_title">设备详情</string>
+    <string name="wear_device_info_section">设备信息</string>
+    <string name="wear_device_identifier">设备标识</string>
+    <string name="wear_device_identifier_desc">MAC、序列号等标识只留在本机，不导出也不上传。</string>
+    <string name="wear_capability_section">可用指标</string>
+    <string name="wear_capability_none_title">这台设备没有可用的健康指标</string>
+    <string name="wear_capability_none_desc">它能连上，但没有能读懂的健康数据。</string>
+    <string name="wear_capability_unknown_title">还不知道这台设备支持哪些指标</string>
+    <string name="wear_capability_unknown_desc">连上这台设备一次，就能读到它支持哪些健康指标。</string>
+    <string name="wear_capability_unlisted_hint">没有列出的指标，这台设备不支持。</string>
+    <string name="wear_capability_delivery_stream">实时</string>
+    <string name="wear_capability_delivery_snapshot">按需读取</string>
+    <string name="wear_device_unbind">解绑设备</string>
+    <string name="wear_device_unbind_confirm_title">解绑这台设备？</string>
+    <string name="wear_device_unbind_confirm_body">解绑后 GoHiking 不再连接它，也不会再读到它的数据。</string>
+    <string name="wear_device_unbind_done">已解绑</string>
+    <!-- 记录详情 · 健康数据区块（§9.5） -->
+    <string name="wear_detail_health_title">健康数据</string>
+    <string name="wear_detail_health_source">来源：%1$s</string>
+    <string name="wear_detail_health_hr_avg">平均心率</string>
+    <string name="wear_detail_health_hr_max">最高心率</string>
+    <string name="wear_detail_health_hr_min">最低心率</string>
+    <string name="wear_detail_health_spo2_avg">平均血氧</string>
+    <string name="wear_detail_health_spo2_min">最低血氧</string>
+    <string name="wear_detail_health_chart">心率变化</string>
+    <!-- 隐私（§9.6）：两个开关是两个维度 -->
+    <string name="wear_privacy_group">隐私</string>
+    <string name="wear_privacy_collect">采集健康数据</string>
+    <string name="wear_privacy_collect_desc">关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。</string>
+    <string name="wear_privacy_collect_desc_off">当前已关闭，不会连接任何设备。</string>
+    <string name="wear_privacy_retention">保存到运动记录</string>
+    <string name="wear_privacy_retention_desc">记录时把心率、血氧等设备数据写进这次运动记录，之后能在记录详情里查看，并随记录一起导出。关掉后只在 App 打开时显示，不保存。</string>
+    <string name="wear_privacy_retention_desc_off">当前已关闭，设备数据不会写进运动记录。</string>
+    <string name="wear_privacy_retention_need">需要先开启「采集健康数据」</string>
+    <string name="wear_privacy_identifier">设备标识</string>
+    <string name="wear_privacy_identifier_desc">MAC、序列号等标识只留在本机，不导出也不上传。</string>
+    <string name="wear_privacy_off_notice">健康数据采集已关闭</string>
+    <string name="wear_privacy_off_notice_action">去开启</string>
 </resources>

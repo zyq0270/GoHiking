@@ -89,6 +89,10 @@ import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.common.map.MapDisplayProvider
 import com.gohiking.core.common.map.MapStyle
+import com.gohiking.core.data.repository.BoundHealthDevice
+import com.gohiking.core.data.repository.HealthConnection
+import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.location.geo.RouteFollower
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.common.geo.PolylineJson
@@ -105,6 +109,8 @@ import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.location.device.DeviceStatus
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.domain.DeviceConnectionState
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -166,6 +172,27 @@ fun RecordingScreen(
     val deviceStatusFlow = remember { DeviceStatus.observe(context, session.locationProvider.lastFixAtMs) }
     val deviceSnapshot by deviceStatusFlow.collectAsStateWithLifecycle(initialValue = initialDeviceSnapshot)
     val recoveredByService by session.recoveredByService.collectAsStateWithLifecycle()
+
+    // 健康设备（WEARABLE §9.1）：记录页设备指标卡的数据源。
+    // ⚠ 取不到契约（无 Hilt / 未装）⇒ wearBound 恒 null ⇒ **不画这张卡**，其余功能照常。
+    val wearFeature = rememberWearFeature()
+    val wearHealth = wearFeature?.health
+    val wearBound by remember(wearHealth) {
+        wearHealth?.boundDevice ?: MutableStateFlow<BoundHealthDevice?>(null)
+    }.collectAsStateWithLifecycle()
+    val wearConnection by remember(wearHealth) {
+        wearHealth?.connection ?: MutableStateFlow(HealthConnection(DeviceConnectionState.IDLE))
+    }.collectAsStateWithLifecycle()
+    val wearSnapshot by remember(wearHealth) {
+        wearHealth?.snapshot ?: MutableStateFlow(HealthSnapshot())
+    }.collectAsStateWithLifecycle()
+    val wearSettingsInitial = remember { AppSettings() }
+    val wearSettings by remember(wearFeature) {
+        // SettingsRepository.settings 是 Flow（不是 StateFlow）⇒ 用带 initialValue 的重载
+        wearFeature?.settings?.settings ?: MutableStateFlow(wearSettingsInitial)
+    }.collectAsStateWithLifecycle(initialValue = wearSettingsInitial)
+    val showWearCard = wearBound != null && wearSettings.wearCollectEnabled
+    val wearDeviceName = wearConnection.deviceName ?: wearBound?.displayName
 
     // F-REC-15 主指标轮换（rememberSaveable：旋转后仍记住主位与「提示已读」）。
     var primaryOrdinal by rememberSaveable { mutableStateOf(0) }
@@ -555,6 +582,16 @@ fun RecordingScreen(
                         }
                     }
                 }
+            }
+
+            // ---- 设备指标卡（健康设备 §9.1）：没有设备 / 采集关闭 ⇒ 整块不画 ----
+            if (showWearCard && wearDeviceName != null) {
+                WearDeviceCard(
+                    connection = wearConnection,
+                    snapshot = wearSnapshot,
+                    deviceName = wearDeviceName,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             }
 
             // F-PLAN-44：关联计划入口 + 采样点数（弱化为一行次要信息）
