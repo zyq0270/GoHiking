@@ -2,6 +2,7 @@ package com.gohiking.feature.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,14 @@ fun AboutScreen(
     val versionText = remember {
         runCatching {
             val pi = context.packageManager.getPackageInfo(context.packageName, 0)
-            "v${pi.versionName} (${pi.longVersionCode})"
+            // minSdk 26 ⇒ longVersionCode 需 API 28；更老的系统退回已废弃的 versionCode
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+            "v${pi.versionName} ($versionCode)"
         }.getOrDefault("—")
     }
     val repoUrl = "https://github.com/hxzhang2000/GoHiking"

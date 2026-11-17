@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      打点震动（F-REC-35 / GhHaptics）：`Vibrator.vibrate` 需要该权限。
+      在**库模块**里声明，而不是只依赖 app 清单 —— 否则 `:core:common:lintDebug` 会报
+      MissingPermission 错误（lint 按模块检查它自己的合并清单）。清单合并会与
+      app 侧的同名声明去重，不会重复。
+    -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+</manifest>

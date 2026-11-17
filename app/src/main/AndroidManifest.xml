@@ -57,9 +57,11 @@
          权限统一放 app 清单 —— core:wearable 不建自己的模块清单（DEV §2.1）。
          ⚠ 按需申请：进「健康设备」页或配对页时才申请，不在首启引导页索取（PRD §10 的索取原则）。 -->
     <!-- Android 12+（API 31+）：扫描 + 连接 -->
+    <!-- neverForLocation 是 API 31 的属性：低版本会忽略；标 targetApi 避免 lint 的 UnusedAttribute 阻断 -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Android 11 及以下（API ≤ 30）：旧式蓝牙权限（运行时不再需要） -->
     <uses-permission

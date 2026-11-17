@@ -44,6 +44,8 @@
 ### Fixed
 - **`MIGRATION_3_4` 漏建索引**（既有 bug，会导致用户升级即崩溃）：该迁移建了 `blind_walk` 表却漏建 `index_blind_walk_tripId`，而 `schemas/4.json` 声明了该索引 ⇒ Room 的迁移校验（`TableInfo` 逐项比对 indices）判定不通过 ⇒ **v3 库升级即抛 "Migration didn't properly handle"**；同时 CI 的 `room-migrations` 校验 job（比对 index 集合）**本来就是红的**。补一条**幂等** `CREATE INDEX IF NOT EXISTS` 后两者均转绿
 - **插桩迁移测试从 assets 读不到 schema**：`core/database/build.gradle.kts` 补 `androidTest` 的 `assets.srcDir(schemas)` —— 仓库未接 Room Gradle 插件，`MigrationTestHelper` 从 assets 读 schema，不挂这行**既有的**插桩测试从来就跑不起来（不是只有新增的那条）
+- **`:core:common` / `:core:location` 库清单缺权限声明（D-71 遗留，全量 `lintDebug` 因此红）**：`GhHaptics` 调 `Vibrator.vibrate` 需 `VIBRATE`、`DeviceStatus` 读 `ConnectivityManager` 需 `ACCESS_NETWORK_STATE`，此前只写在 `app/src/main/AndroidManifest.xml`；lint 按**模块自己的合并清单**检查 ⇒ `:core:common:lintDebug` / `:core:location:lintDebug` 报 `MissingPermission`，根级 `gradlew lintDebug`（CI 的 `lint` job）阻断。现补两个库模块的 `src/main/AndroidManifest.xml` 声明所需权限（清单合并与 app 侧同名声明去重，不重复）
+- **两处 `NewApi` 阻断全量 `lintDebug`（既有，minSdk 26）**：① 「关于」页用 `PackageInfo.longVersionCode`（API 28）读版本号 ⇒ 低于 28 退回 `versionCode`；② `values-night/themes.xml` 的 `android:windowLightNavigationBar`（API 27）⇒ 标 `tools:targetApi="27"`（更低版本会忽略未知主题属性，无需 `v27` 变体）
 
 ## [v0.7.0] - 2026-11-14
 

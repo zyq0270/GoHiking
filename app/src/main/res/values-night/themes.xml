@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- 系统夜间模式下的窗口主题。
          ⚠ 只解决「系统就是夜间」这一层：此时窗口底色必须与 GhTheme 深色 background
            （#14171C）对齐，否则 App 窗口透出浅色底。
@@ -8,7 +8,8 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <!-- 深色底 → 浅色图标（windowLight* = false） -->
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <!-- minSdk 26：该属性 API 27 才认识；更低版本会忽略未知主题属性，无需建 v27 变体 -->
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="android:windowBackground">@color/gh_window_background</item>
     </style>
 </resources>
