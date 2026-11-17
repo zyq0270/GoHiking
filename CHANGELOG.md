@@ -36,6 +36,7 @@
 - **健康设备接入契约层**：`:core:data` 新增 `HealthRepository`（**连接的���一主人** —— 记录页 / 健康设备页 / 配对页共用一个会话，避免互相踢掉 BLE 连接）+ `HealthConnection` / `HealthSnapshot` / `BoundHealthDevice` / `HealthResult` + Hilt 绑定与实现；`:core:datastore` 新增两个隐私开关（「采集健康数据」/「保存到运动记录」，默认开、从属置灰）与设备绑定登记（**设备身份本地留存、永不导出** —— 备份映射是显式白名单）；`core:data → core:wearable` 依赖边（用 `api`：公开签名暴露了领域类型）
 
 ### Changed
+- **健康数据的记录期采集链路**：记录开始时按「采集健康数据」开关连接设备、按「保存到运动记录」开关把样本收进**内存缓冲**（10 秒降采样 + 值可信度闸门）；`save()` 时与行程**同事务批量落库**（排在 `insert(trip)` 之后，满足外键），`discard()` 丢弃缓冲。⚠️ **落库时机是硬约束**：`trip` 行在记录进行中并不存在（`save()` 停止时才插入），而 Room 自动开 `PRAGMA foreign_keys` ⇒ 记录期直接写必然外键失败。三条配套口径：**降采样基准用手机时钟**（设备时钟回拨否则会静默吞样本）、**只落心率与血氧**（电量是设备属性，不落库也不出现在导出的健康数据段）、**崩溃恢复后继续采集**（崩溃前的缓冲已丢，但恢复后那一段仍要采）
 - **健康数据落库与导出（`:core:database` / `:core:data`）**：新增 `health_sample` 表（FK → `trip` CASCADE，两条索引）+ `HealthSampleDao`（含 `GROUP BY capability` 的聚合投影，**汇总在查询时聚合 ⇒ `trip` 主表不加列**）；Room **v6 → v7**（`MIGRATION_6_7` 只做「建表 + 建索引」），提交 `schemas/7.json`；导出 / 导入新增 **`HealthJson` 独立段**（`TripJson.health` 可空字段，**无数据时整段为 `null` 而不是空数组**），`BackupBuilder` 的 ZIP 自动带上并计入 `counts.healthSamples`；**GPX 不承载**健康数据（无标准扩展位）
 - **CI 启用 Room 迁移的插桩验证**：新增 `room-migration-test` job（模拟器只跑 `:core:database:connectedDebugAndroidTest`，**不动**既有 `instrumentation` job —— 它挂着 app 侧缺失依赖的 `:app:connectedDebugAndroidTest`）—— **push 到 main/develop 阻断、PR 只报告不阻断**（共享 runner 模拟器有 flaky 风险）
 

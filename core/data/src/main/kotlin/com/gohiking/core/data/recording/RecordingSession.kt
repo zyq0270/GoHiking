@@ -25,6 +25,8 @@ import com.gohiking.core.data.blind.BlindVoice
 import com.gohiking.core.data.blind.BlindVoiceEngine
 import com.gohiking.core.data.blind.BlindVoiceSettings
 import com.gohiking.core.data.blind.resolveSpokenMarks
+import com.gohiking.core.data.repository.HealthRepository
+import com.gohiking.core.data.repository.HealthResult
 import com.gohiking.core.data.stats.CalorieCalculator
 import com.gohiking.core.data.stats.TripStatsCalculator
 import com.gohiking.core.datastore.SettingsRepository
@@ -93,6 +95,10 @@ class RecordingSession @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     private val alertSettingsProvider: AlertSettingsProvider,
     private val settingsRepository: SettingsRepository,
+    // 可穿戴健康设备（DEV §9.3 D-83）：记录期采集健康样本。
+    // 只用契约接口（core/data/repository/HealthRepository.kt），不碰厂商驱动 ——
+    // 连接的唯一主人在 core/data/impl/health/HealthRepositoryImpl。
+    private val healthRepository: HealthRepository,
     // H-3/D10：海拔融合器有逐场状态 → 注入**工厂**，每场 start()/恢复时新建，绝不跨场继承
     private val altitudeFuserFactory: AltitudeFuserFactory = RealAltitudeFuserFactory,
     // 盲步 F-BLIND-06：设备朝向（罗盘）。不用 LocationFix.bearing —— 那是 GPS 航迹方向，
@@ -301,6 +307,22 @@ class RecordingSession @Inject constructor(
     private var lastFlushAtMs: Long = 0
     private var lastStatePersistAtMs: Long = 0
 
+    /**
+     * 健康样本缓冲（可穿戴健康设备落到「运动记录」；DEV §9.3 D-83）。
+     *
+     * ⚠ **记录期不能直接落库**：`trip` 行在停止时才 insert，而 `health_sample` 的外键指向
+     * `trip(id)`（CASCADE）⇒ 记录期写库必然 FOREIGN KEY constraint failed。
+     * 所以记录期只进这个内存缓冲（已按 10 秒降采样），停止后随 trip 同事务批量落库。
+     */
+    private var healthBuffer = HealthSampleBuffer()
+
+    /**
+     * 健康采集协程（连接设备 + 订阅样本流）。
+     *
+     * 停止记录时取消 —— 但**缓冲保留**，由 save / discard 决定去留（D-83）。
+     */
+    private var healthJob: Job? = null
+
     private var collectJob: Job? = null
     private var tickJob: Job? = null
 
@@ -362,6 +384,10 @@ class RecordingSession @Inject constructor(
         synchronized(markersLock) { markers.clear() }
         sequenceByType.clear()
         buffer.clear()
+        // 逐场重建健康样本缓冲（D-83）：上一场的样本在 save / discard 时已清空，这里兜底防串场
+        healthBuffer = HealthSampleBuffer()
+        healthJob?.cancel()
+        healthJob = null
         lastFlushAtMs = System.currentTimeMillis()
         lastStatePersistAtMs = lastFlushAtMs
         sampler = TrackSampler()
@@ -409,6 +435,7 @@ class RecordingSession @Inject constructor(
         )
         startLocationCollection()
         startCompassIfBlind()
+        startHealthCollection() // 可穿戴健康设备（D-83）：连设备 + 收样本（失败静默降级）
         Timber.i(
             "记录开始 id=%s hasBarometer=%s walkType=%s",
             tripId, hasBarometer, if (blindContext != null) "BLIND" else "NORMAL",
@@ -661,6 +688,9 @@ class RecordingSession @Inject constructor(
         collectJob = null
         tickJob?.cancel()
         tickJob = null
+        // 健康采集停掉，但**缓冲保留** —— 由 save / discard 决定去留（D-83）
+        healthJob?.cancel()
+        healthJob = null
         stepsCollectJob?.cancel()
         stepsCollectJob = null
         releaseStepSource()
@@ -675,7 +705,7 @@ class RecordingSession @Inject constructor(
         return@withLock draft
     }
 
-    /** 保存：一个大事务 insert trip → insert markers → insert blind_walk → delete recording_state（DEV §3.4） */
+    /** 保存：一个大事务 insert trip → insert markers → insert blind_walk → insert health_sample → delete recording_state（DEV §3.4） */
     suspend fun save(draft: TripDraft): Boolean = withContext(Dispatchers.IO) {
         try {
             db.withTransaction {
@@ -683,8 +713,15 @@ class RecordingSession @Inject constructor(
                 if (draft.markers.isNotEmpty()) db.markerDao().insertAll(draft.markers)
                 // 盲步信息与 trip 同事务：半截数据（trip 有、blind_walk 无）会让揭晓页拿不到目标
                 draft.blindWalk?.let { db.blindWalkDao().insert(it) }
+                // 健康样本与 trip 同事务（D-83）：
+                // ⚠ **必须排在 insert(trip) 之后** —— health_sample 的外键指向 trip(id)，
+                // 行程行还没落库就插样本会被外键拒绝（FOREIGN KEY constraint failed）。
+                val healthEntities = healthBuffer.toEntities(draft.trip.id)
+                if (healthEntities.isNotEmpty()) db.healthSampleDao().insertAll(healthEntities)
                 db.recordingStateDao().clear()
             }
+            // ⚠ 事务**提交后**才清缓冲：事务失败（回滚）时缓冲仍在，用户重试保存不会丢健康数据
+            healthBuffer.clear()
             _state.value = SessionState.Idle
             true
         } catch (t: Throwable) {
@@ -701,6 +738,8 @@ class RecordingSession @Inject constructor(
             db.markerDao().deleteOf(draft.trip.id)
             db.recordingStateDao().clear()
         }
+        // 健康样本只在内存缓冲里（记录期没落库），丢弃即清空（D-83）
+        healthBuffer.clear()
         releaseStepSource()
         _state.value = SessionState.Idle
     }
@@ -838,6 +877,11 @@ class RecordingSession @Inject constructor(
         _recoveredByService.value = true // 恢复竞态仲裁：服务已自恢复
         startLocationCollection()
         startCompassIfBlind()
+        // 崩溃恢复**也继续采**健康数据（D-83）：崩溃前的缓冲在内存里，进程被杀即全丢、**恢复不了**
+        // （不假装能恢复）；但恢复后继续采，至少能得到**恢复之后那一段**——
+        // 完全不采的话，用户明明又走了一小时却一点数据都没有，比半截曲线更糟。
+        // ⚠ 已知代价：曲线只覆盖恢复后的那一段（x 轴是时间轴，用户看得出它从恢复时刻开始）。
+        startHealthCollection()
         Timber.w(
             "崩溃恢复 tripId=%s segment=%d markers=%d blind=%s",
             snap.tripId, snap.currentSegment + 1, restoredMarkers.size, restoredBlind != null,
@@ -964,6 +1008,59 @@ class RecordingSession @Inject constructor(
         // 释放传感器监听：陀螺仪空转耗电严重，离开盲步必须注销
         compassProvider?.close()
         compassProvider = null
+    }
+
+    /**
+     * 记录期健康采集（可穿戴健康设备落到「运动记录」；DEV §9.3 D-83 / WEARABLE §8.3）。
+     *
+     * 两个开关是**两个维度**（D-82），不是同一个：
+     * - `wearCollectEnabled`（主开关）：连不连设备、采不采 ⇒ 关 ⇒ **不连、不采**；
+     * - `wearSaveEnabled`（从属开关）：采到的数据写不写进行程 ⇒ 关 ⇒ **不采集、不缓冲**，
+     *   但**连接保留** —— 记录页的实时指标卡仍要显示当前值。
+     *
+     * ⚠ 连接失败**静默降级**：健康设备是加分项，绝不能因此打断记录
+     * （徒步中连不上戒指是常态，用户仍要能记轨迹）。
+     * ⚠ 连接是 suspend ⇒ 整段安排在协程里：[start] 不是 suspend 函数，且锁内不做挂起调用。
+     * ⚠ **先订阅样本流再连接**：`HealthRepository.samples` 是无 replay 的 SharedFlow，
+     * 先连后订阅会丢掉刚连上时的前几条样本。
+     */
+    private fun startHealthCollection() {
+        healthJob?.cancel()
+        healthJob = scope.launch {
+            val settings = settingsRepository.settings.first()
+            if (!settings.wearCollectEnabled) {
+                Timber.i("健康采集关闭（wearCollectEnabled=false），不连设备")
+                return@launch
+            }
+            if (settings.wearSaveEnabled) {
+                // 原始样本 → 降采样缓冲（**不直接落库**：记录期还没有 trip 行，外键会拒绝）
+                launch {
+                    healthRepository.samples.collect { sample ->
+                        healthBuffer.offer(
+                            capability = sample.capability,
+                            value = sample.value,
+                            measuredAtMs = sample.measuredAtMs,
+                            receivedAtMs = sample.receivedAtMs,
+                        )
+                    }
+                }
+            }
+            if (healthRepository.boundDevice.value == null) {
+                Timber.i("未绑定健康设备，本次记录不采健康数据")
+                return@launch
+            }
+            val result = try {
+                healthRepository.connectBound()
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Timber.w(t, "健康设备连接异常，本次记录不采健康数据")
+                null
+            }
+            if (result is HealthResult.Failure) {
+                // 静默降级：不打断记录（健康设备只是加分项，不是记录的前提）
+                Timber.w("健康设备连接失败 reason=%s，本次记录不采健康数据", result.reason)
+            }
+        }
     }
 
     /** 气压采样 → AltitudeFuser（仅 hasBarometer 时注册；暂停期间注销） */
