@@ -3,6 +3,9 @@ package com.gohiking.core.wearable.driver
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import timber.log.Timber
 
 /**
@@ -18,11 +21,11 @@ import timber.log.Timber
  *
  * ### 聚合规则（行为契约，改动前先读）
  *
- * 1. 按 `drivers` 列表顺序**依次**调用每个驱动的 `discover()`。
+ * 1. 各驱动的 `discover()` **并发**执行（**v1.39 订正**：原为「依次」，见 D-90）。
  * 2. **单个驱动抛异常不得中断整体**：捕获后该驱动视作 `failure = DeviceReason.UNKNOWN`
  *    （用 Timber 记日志，带 `vendorId`）。
  * 3. 设备列表 = 各驱动 devices 的**并集**，**按 `deviceId` 去重，先到先得**
- *    （列表顺序靠前的驱动优先）。
+ *    （**按驱动注册顺序**判定「先到」—— 并发完成顺序不确定，但结果的**顺序**稳定）。
  * 4. 最终 `failure`：
  *    - 任一驱动返回了**非空 devices** ⇒ `failure = null`（成功）。
  *    - 否则（所有驱动都没设备）：取各驱动 failure 中**优先级最高**的一个，优先级从高到低为
@@ -33,6 +36,16 @@ import timber.log.Timber
  *
  * ⚠ **协程取消不当作驱动故障**：[CancellationException] 直接向上抛（结构化并发语义），
  * 只有真正的驱动异常才按上面的规则降级为 `UNKNOWN`。
+ *
+ * ### 为什么改成**并发**（而不是「依次」—— 有意接受的取舍）
+ *
+ * **问题**：各驱动的 `discover()` 都要**扫 BLE**（JRing 12 s + 标准 HRS 8 s）⇒ 串行时
+ * 配对页要等**各驱动扫描时长之和**（再加已配对枚举 ≈ 20 s+）⇒ **用户无法接受**。
+ * **改法**：并发 ⇒ 总耗时 ≈ **max(各驱动)** ≈ 12 s，**与只有 JRing 时持平，不劣化**。
+ * **取舍**：并发时**扫描与 GATT 连接会互相争抢射频**（可能让某一路慢一点）——
+ * 这是**有意接受**的：总耗时远好于串行，而单路慢几百毫秒不影响可用性。
+ * **确定性保证**：并发只影响「谁先完成」，**不影响结果的顺序与去重口径**
+ * （收集时按 `drivers` 的索引排序 ⇒ 「先到先得」= 「注册顺序靠前」）。
  */
 class HealthDriverRegistry(private val drivers: List<HealthDriver>) {
 
@@ -48,26 +61,37 @@ class HealthDriverRegistry(private val drivers: List<HealthDriver>) {
         drivers.firstOrNull { it.vendorId == vendorId }
 
     /**
-     * **聚合发现**：按 [drivers] 顺序依次调用各驱动的 `discover()`（规则见类 KDoc）。
+     * **聚合发现**：各驱动的 `discover()` **并发**执行（规则见类 KDoc）。
      *
      * @return 合并后的设备列表与统一失败原因。
      */
     suspend fun discover(): DeviceDiscoveryResult {
-        // 并集 + 去重（先到先得 ⇒ 列表顺序靠前的驱动优先）
+        // ⚠ **并发**（v1.39 / D-90 订正）：串行时配对页要等各驱动扫描时长之和（≈20 s+）
+        //   ⇒ 改为并发后总耗时 ≈ max(各驱动) ≈ 12 s，与只有 JRing 时持平。
+        //   异常隔离与取消语义不变（异常在 async 内部捕获 ⇒ 不影响其它驱动）。
+        val results = coroutineScope {
+            drivers.map { driver ->
+                async {
+                    try {
+                        driver.discover()
+                    } catch (e: CancellationException) {
+                        // 取消不是驱动故障 ⇒ 直接向上抛
+                        throw e
+                    } catch (t: Throwable) {
+                        // 单个驱动异常不得中断整体 ⇒ 视作 UNKNOWN
+                        Timber.w(t, "厂商驱动 discover 异常（vendorId=%s），按 %s 处理", driver.vendorId, DeviceReason.UNKNOWN)
+                        DeviceDiscoveryResult(devices = emptyList(), failure = DeviceReason.UNKNOWN)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        // ⚠ `awaitAll` 的返回顺序 = **注册顺序** ⇒ 并发完成顺序不确定，但
+        //   「去重先到先得」与「结果顺序」两条口径都稳定（测试可预期）。
+        // 并集 + 去重（先到先得 ⇒ 注册顺序靠前的驱动优先）
         val merged = LinkedHashMap<String, HealthDevice>()
         val failures = mutableListOf<DeviceReason>()
-
-        for (driver in drivers) {
-            val result = try {
-                driver.discover()
-            } catch (e: CancellationException) {
-                // 取消不是驱动故障 ⇒ 直接向上抛
-                throw e
-            } catch (t: Throwable) {
-                // 单个驱动异常不得中断整体 ⇒ 视作 UNKNOWN
-                Timber.w(t, "厂商驱动 discover 异常（vendorId=%s），按 %s 处理", driver.vendorId, DeviceReason.UNKNOWN)
-                DeviceDiscoveryResult(devices = emptyList(), failure = DeviceReason.UNKNOWN)
-            }
+        for (result in results) {
             for (device in result.devices) {
                 merged.putIfAbsent(device.deviceId, device)
             }

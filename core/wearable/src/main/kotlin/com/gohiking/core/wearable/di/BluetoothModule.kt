@@ -3,6 +3,7 @@ package com.gohiking.core.wearable.di
 import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
+import com.gohiking.core.wearable.driver.standard.StandardHrsDriver
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -14,7 +15,7 @@ import javax.inject.Singleton
 /**
  * 蓝牙 / 可穿戴设备的 Hilt 绑定（docs/WEARABLE-HEALTH-DEVICE.md §4.1 / §6）。
  *
- * v1 只有 **JRing 一个厂商实现**（BLE-RING-INTEGRATION §10 M5）；
+ * v1 起有 **两个厂商实现**：**JRing 私有协议** 与 **标准 BLE 心率服务（HRS）**；
  * **已改为「驱动注册表」**：各厂商驱动通过 `@Binds @IntoSet` 进入集合，
  * 由 [HealthDriverRegistry] 统一承载 —— **发现走聚合、连接按 `vendorId` 路由**。
  * 新增品牌（华为手表等）时**只加一个实现类 + 一条 `@Binds @IntoSet`**，
@@ -36,6 +37,16 @@ abstract class BluetoothModule {
     @IntoSet
     @Singleton
     abstract fun bindJringHealthDriver(driver: JringHealthDriver): HealthDriver
+
+    /**
+     * 厂商驱动（**标准 BLE 心率服务 HRS**）进入驱动集合。
+     *
+     * ⚠ 作用域**只标在 `@Binds` 方法上**（Dagger 不允许 `@Binds` 的参数类型再带作用域）。
+     */
+    @Binds
+    @IntoSet
+    @Singleton
+    abstract fun bindStandardHrsDriver(driver: StandardHrsDriver): HealthDriver
 
     companion object {
 
