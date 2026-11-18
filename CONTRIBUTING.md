@@ -10,6 +10,43 @@
 | Android SDK | 35 |
 | 高德 Key | `local.properties` 注入 `AMAP_KEY_DEBUG`（见 README「快速开始」），**不得提交仓库** |
 
+### 1.1 JDK 17 在哪（Windows，踩坑记录）
+
+⚠ **`Android Studio\jbr` 会随 Android Studio 升级而变新** —— 2026-11 时它已是 **JDK 25**，
+用它跑 Gradle 会直接失败，报错长这样（**看不出是 JDK 的问题**，很容易误判成构建坏了）：
+
+```
+* What went wrong:
+25.0.2
+* Try:
+> Run with --stacktrace option to get more details.
+```
+
+⇒ **用独立的 JDK 17**，本机路径：
+
+```
+C:\Users\hxzha\.jdks\jbr-17.0.14
+```
+
+PowerShell 里跑构建前先设：
+
+```powershell
+$env:JAVA_HOME="C:\Users\hxzha\.jdks\jbr-17.0.14"
+$env:PATH="$env:JAVA_HOME\bin;$env:PATH"
+```
+
+（也可写进系统环境变量 `JAVA_HOME`。）换机器时用 `java -version` **确认是 17** 再开工 ——
+Android Studio 自己用的 jbr 永远不要拿去跑 Gradle。
+
+⚠ **PowerShell 里跑 `gradlew` 必须加调用运算符 `&`**：
+
+```powershell
+& "./gradlew.bat" :core:wearable:testDebugUnitTest --console=plain
+```
+
+不加 `&` 的话 `:core:xxx` 会被 PowerShell 当成**标签**解析，报
+`ParserError: 表达式或语句中包含意外的标记`。
+
 ## 2. 硬性规则（改错会被打回）
 
 1. **文档先行**：需求变更必须先改 `docs/PRD.md`（升版本号 + 补修订记录），实现细节进 `docs/DEV-DESIGN.md`；两者冲突以 PRD 为准。PRD 不承载实现细节，一律用需求编号（`F-XXX-nn`）引用。
