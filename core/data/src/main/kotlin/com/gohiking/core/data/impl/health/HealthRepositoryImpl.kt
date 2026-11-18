@@ -164,32 +164,18 @@ class HealthRepositoryImpl @Inject constructor(
             state = DeviceConnectionState.CONNECTING,
             deviceName = device.modelName,
         )
-        // 按厂商路由到对应驱动（多厂商注册表）：没有该厂商的驱动 ⇒ 不支持
-        // ⚠ `vendorId` 现在**可空**（null = 尚未认领）：T2 引入「探测认领」流程前，
-        //   已登记 / 已发现的设备都带 vendorId ⇒ 这里**显式判空**并给出可解释的原因
-        //   （T2 之后这里会变成「认领失败 ⇒ NO_SUPPORTED_DRIVER」）。
-        val vendorId = device.vendorId
-        if (vendorId == null) {
-            Timber.w("设备尚未认领（vendorId=null），按无驱动处理")
-            _connection.value = HealthConnection(
-                state = DeviceConnectionState.UNAVAILABLE,
-                reason = DeviceReason.NO_SUPPORTED_DRIVER,
-                deviceName = device.modelName,
-            )
-            return@withContext HealthResult.Failure(DeviceReason.NO_SUPPORTED_DRIVER)
-        }
-        val driver = registry.driverFor(vendorId)
-        if (driver == null) {
-            Timber.w("没有该厂商的驱动（vendorId=%s），按不支持处理", vendorId)
-            _connection.value = HealthConnection(
-                state = DeviceConnectionState.UNAVAILABLE,
-                reason = DeviceReason.UNSUPPORTED,
-                deviceName = device.modelName,
-            )
-            return@withContext HealthResult.Failure(DeviceReason.UNSUPPORTED)
-        }
+        // ⚠ **探测认领**（D-92）：`vendorId` 是认领的**结果**、不是连接的**输入**
+        //   ⇒ 不再「按 vendorId 找驱动」，而是交给注册表按服务指纹认领。
+        //   已认领的设备（vendorId 非空）走注册表的**直连快路径**。
         try {
-            val opened = driver.connect(device)
+            val opened = registry.connect(device)
+            // ⚠ **探测可能耗时 8~16 s**（逐个驱动试）⇒ 用户在这期间可能退出页面 / 断开
+            //   ⇒ 必须补代次检查，否则会话仍会被绑定（与 reconnect 里已有的同类检查同款）。
+            if (epoch != sessionEpoch) {
+                Timber.w("探测期间会话已失效（epoch=%d），丢弃新会话", epoch)
+                runCatching { opened.close() }
+                return@withContext HealthResult.Failure(DeviceReason.UNKNOWN)
+            }
             bindSession(opened, epoch)
             // 登记（身份标识本地留存、不导出 —— SettingsBackupMapper 是显式白名单）
             // ⚠ 用握手后的设备：MAC 以设备自述为准，固件 / 能力也已复核

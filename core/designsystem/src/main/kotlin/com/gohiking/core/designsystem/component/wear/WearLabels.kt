@@ -47,7 +47,6 @@ fun DeviceConnectionState.pillTextRes(): Int = when (this) {
 fun DeviceReason.reasonTextRes(): Int = when (this) {
     DeviceReason.PERMISSION_MISSING -> CoreR.string.wear_reason_permission
     DeviceReason.ADAPTER_OFF -> CoreR.string.wear_reason_adapter
-    DeviceReason.NOT_DISCOVERABLE -> CoreR.string.wear_reason_notfound
     DeviceReason.NOT_PAIRED -> CoreR.string.wear_reason_notpaired
     DeviceReason.NOT_BOUND_TO_THIS_PHONE -> CoreR.string.wear_reason_bound
     DeviceReason.HOST_OCCUPIED -> CoreR.string.wear_reason_occupied
@@ -62,7 +61,6 @@ fun DeviceReason.reasonTextRes(): Int = when (this) {
 fun DeviceReason.reasonFixRes(): Int = when (this) {
     DeviceReason.PERMISSION_MISSING -> CoreR.string.wear_reason_permission_fix
     DeviceReason.ADAPTER_OFF -> CoreR.string.wear_reason_adapter_fix
-    DeviceReason.NOT_DISCOVERABLE -> CoreR.string.wear_reason_notfound_fix
     DeviceReason.NOT_PAIRED -> CoreR.string.wear_reason_notpaired_fix
     DeviceReason.NOT_BOUND_TO_THIS_PHONE -> CoreR.string.wear_reason_bound_fix
     DeviceReason.HOST_OCCUPIED -> CoreR.string.wear_reason_occupied_fix

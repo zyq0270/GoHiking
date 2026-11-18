@@ -199,12 +199,12 @@ var STR = {
 
     w_reason_permission:'没有蓝牙权限', w_reason_permission_fix:'在系统设置里允许「附近设备」',
     w_reason_adapter:'蓝牙已关闭', w_reason_adapter_fix:'打开手机蓝牙后再试',
-    w_reason_notfound:'扫不到设备', w_reason_notfound_fix:'让设备靠近手机，并确认它已经开机',
     w_reason_notpaired:'设备还没有配对', w_reason_notpaired_fix:'先在设备的官方 App 里完成配对',
     w_reason_bound:'设备绑在另一台手机上', w_reason_bound_fix:'先在原来那台手机上解绑',
     w_reason_occupied:'设备正被其他应用占用', w_reason_occupied_fix:'关掉占用它的应用后再试',
     w_reason_notpowered:'设备当前没有在工作', w_reason_notpowered_fix:'这个型号只有插着充电线才会开机，插上再试',
     w_reason_unsupported:'这个固件版本还不支持', w_reason_unsupported_fix:'在设备的官方 App 里升级固件后再试',
+    w_reason_nodriver:'这台设备暂不支持', w_reason_nodriver_fix:'换一台，或先在官方 App 里完成配对',
     w_reason_unknown:'暂时用不了', w_reason_unknown_fix:'稍后再试，或换一台设备',
 
     w_notice_lowbattery:'电量偏低，只剩 %d%%',
@@ -389,12 +389,12 @@ var STR = {
 
     w_reason_permission:'Bluetooth permission is missing', w_reason_permission_fix:'Allow "Nearby devices" in system settings',
     w_reason_adapter:'Bluetooth is turned off', w_reason_adapter_fix:'Turn Bluetooth on and try again',
-    w_reason_notfound:'No device found', w_reason_notfound_fix:'Move the device closer and make sure it is on',
     w_reason_notpaired:'Device is not paired', w_reason_notpaired_fix:'Pair it in the vendor app first',
     w_reason_bound:'Device is bound to another phone', w_reason_bound_fix:'Unbind it on the phone it is paired with',
     w_reason_occupied:'Another app is using the device', w_reason_occupied_fix:'Close that app and try again',
     w_reason_notpowered:'The device is not powered on', w_reason_notpowered_fix:'This model only turns on while charging — plug it in',
     w_reason_unsupported:'This firmware version is not supported yet', w_reason_unsupported_fix:'Update the firmware in the vendor app and try again',
+    w_reason_nodriver:'This device isn''t supported yet', w_reason_nodriver_fix:'Try another device, or pair it in the vendor app first',
     w_reason_unknown:'Temporarily unavailable', w_reason_unknown_fix:'Try again later, or use another device',
 
     w_notice_lowbattery:'Low battery, only %d%% left',
@@ -680,16 +680,16 @@ function dialog(title, msg, btns) {
 var WEAR_REASONS = [
   ['PERMISSION_MISSING',      'w_reason_permission',  'w_reason_permission_fix',  'lock'],
   ['ADAPTER_OFF',             'w_reason_adapter',     'w_reason_adapter_fix',     'btoff'],
-  ['NOT_DISCOVERABLE',        'w_reason_notfound',    'w_reason_notfound_fix',    'searchoff'],
   ['NOT_PAIRED',              'w_reason_notpaired',   'w_reason_notpaired_fix',   'unlink'],
   ['NOT_BOUND_TO_THIS_PHONE', 'w_reason_bound',       'w_reason_bound_fix',       'phone'],
   ['HOST_OCCUPIED',           'w_reason_occupied',    'w_reason_occupied_fix',    'apps'],
   ['DEVICE_NOT_POWERED',      'w_reason_notpowered',  'w_reason_notpowered_fix',  'power'],
   ['UNSUPPORTED',             'w_reason_unsupported', 'w_reason_unsupported_fix', 'block'],
+  ['NO_SUPPORTED_DRIVER',     'w_reason_nodriver',    'w_reason_nodriver_fix',    'block'],
   ['UNKNOWN',                 'w_reason_unknown',     'w_reason_unknown_fix',     'help']
 ];
 function wearReason(reason) {
-  var r = WEAR_REASONS.filter(function (x) { return x[0] === reason; })[0] || WEAR_REASONS[8];
+  var r = WEAR_REASONS.filter(function (x) { return x[0] === reason; })[0] || WEAR_REASONS[7];
   return { text: t(r[1]), fix: t(r[2]), icon: r[3] };
 }
 /* 状态整句（三屏共用；不可用时把原因短句嵌进去） */
@@ -795,15 +795,15 @@ function wearDemoBar() {
       ['READY', '已连接可用 / Connected'],
       ['RECONNECTING', '重连中 / Reconnecting']
     ]],
-    ['不可用（9 种原因）', [
+    ['不可用（8 种原因）', [
       ['UNAVAILABLE:PERMISSION_MISSING', '未授权 / Permission missing'],
       ['UNAVAILABLE:ADAPTER_OFF', '蓝牙关闭 / Bluetooth off'],
-      ['UNAVAILABLE:NOT_DISCOVERABLE', '扫不到 / Not found'],
       ['UNAVAILABLE:NOT_PAIRED', '未配对 / Not paired'],
       ['UNAVAILABLE:NOT_BOUND_TO_THIS_PHONE', '绑在别的手机 / Bound elsewhere'],
       ['UNAVAILABLE:HOST_OCCUPIED', '被别的 App 占用 / Host occupied'],
       ['UNAVAILABLE:DEVICE_NOT_POWERED', '设备不工作 / Not powered'],
       ['UNAVAILABLE:UNSUPPORTED', '协议不支持 / Unsupported'],
+      ['UNAVAILABLE:NO_SUPPORTED_DRIVER', '没有驱动认领 / No driver claims it'],
       ['UNAVAILABLE:UNKNOWN', '原因未知 / Unknown']
     ]],
     ['设备提示', [

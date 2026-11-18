@@ -1,8 +1,10 @@
 package com.gohiking.core.wearable.driver
 
+import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -16,37 +18,49 @@ import org.junit.Test
 /**
  * [FakeHealthDriver] / [FakeHealthSession]（DEV D-29：假实现放 main 源集，供下游模块单测引用）。
  *
- * 覆盖的核心断言：**假驱动能编排「发现失败原因」「开测量」「关闭会话」三类场景** ——
+ * 覆盖的核心断言：**假驱动能编排「认领提示」「开测量」「关闭会话」三类场景** ——
  * 下一批（core:data / feature 层）要用它做健康数据接线的单测。
+ *
+ * ⚠ **BLE 扫描已删除**（D-92）⇒ 驱动**没有 `discover()`** ⇒ 发现由注册表做。
  */
 class FakeHealthDriverTest {
 
     @Test
-    fun `discover 返回编排好的设备`() = runTest {
-        val driver = FakeHealthDriver(devices = listOf(FakeHealthDevices.device(DeviceConnectionState.IDLE)))
-
-        val result = driver.discover()
-
-        assertEquals(1, result.devices.size)
-    }
-
-    @Test
-    fun `discover 返回编排好的失败原因`() = runTest {
-        val driver = FakeHealthDriver(discoveryFailure = DeviceReason.ADAPTER_OFF)
-
-        val result = driver.discover()
-
-        assertEquals(DeviceReason.ADAPTER_OFF, result.failure)
-    }
-
-    @Test
     fun `connect 记录被连接的设备`() = runTest {
         val device = FakeHealthDevices.device(DeviceConnectionState.CONNECTING)
-        val driver = FakeHealthDriver(devices = listOf(device))
+        val driver = FakeHealthDriver()
 
         driver.connect(device)
 
         assertEquals(1, driver.connectedDevices.size)
+    }
+
+    @Test
+    fun `认领提示只认名字里带 fake 的设备`() = runTest {
+        val driver = FakeHealthDriver()
+
+        val hinted = driver.claimHint(
+            BondedDeviceMeta(
+                address = "AA:BB:CC:DD:EE:01",
+                name = "Fake Band",
+                kind = BondedDeviceKind.LE_ONLY,
+            ),
+        )
+        val notHinted = driver.claimHint(
+            BondedDeviceMeta(
+                address = "AA:BB:CC:DD:EE:02",
+                name = "Other Watch",
+                kind = BondedDeviceKind.LE_ONLY,
+            ),
+        )
+
+        assertTrue(hinted > 0)
+        assertEquals(0, notHinted)
+    }
+
+    @Test
+    fun `假驱动走 GATT 传输层`() {
+        assertEquals(DeviceTransport.GATT, FakeHealthDriver().transport)
     }
 
     @Test

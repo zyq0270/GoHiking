@@ -101,7 +101,7 @@ fun WearPairingScreen(
                     }
                 },
             )
-            is WearPairingViewModel.Phase.Scanning -> ScanningState()
+            is WearPairingViewModel.Phase.Listing -> ListingState()
             is WearPairingViewModel.Phase.Found -> FoundState(
                 devices = p.devices,
                 onPick = { viewModel.pair(it) },
@@ -166,9 +166,9 @@ private fun PermissionState(onAllow: () -> Unit) {
     }
 }
 
-/** B 扫描中。 */
+/** B 列举已配对设备中。 */
 @Composable
-private fun ScanningState() {
+private fun ListingState() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -238,18 +238,20 @@ private fun FoundState(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                             )
-                            // ⚠ `vendorId` 现在**可空**（null = 尚未认领）：
-                            //   本批次**保持现有显示**（副标题 = 厂商标识），
-                            //   但**不用 `?: ""` 掩盖空值** ⇒ **提前判空**：
-                            //   未认领的设备**不显示**厂商副标题（T2 认领流程落地后，
-                            //   这里改成显示认领状态）。
+                            // ⚠ **未认领 ⇒ 不显示 vendorId**（D-92：`vendorId` 是认领的**结果**）。
+                            //   认领之前显示**设备类型**（BLE / 双模 / 经典蓝牙 / 未知）——
+                            //   ⚠ **语言中立的技术代号**（不新增文案键：本次键数有硬门禁）。
                             device.vendorId?.let { vendorId ->
                                 Text(
                                     text = vendorId,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            }
+                            } ?: Text(
+                                text = device.bondKindLabel(),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         TextButton(
                             onClick = { onPick(device) },
@@ -413,11 +415,31 @@ private fun EmptyState(
     }
 }
 
-/** 需要申请的蓝牙权限（Android 12+ 用新权限；更早的系统用精确位置）。 */
+/**
+ * 设备类型的副标题（**语言中立的技术代号**）。
+ *
+ * ⚠ **不新增文案键** —— 本批次 `checkStringKeys` 有硬门禁（键数必须 695）⇒
+ * 这里用**技术代号**（BLE / 双模 / 经典蓝牙）而不是中文文案。
+ * 将来要做成正式文案时再加 `wear_device_kind_*` 键。
+ */
+private fun HealthDevice.bondKindLabel(): String = when (bondKind) {
+    com.gohiking.core.wearable.domain.BondedDeviceKind.LE_ONLY -> "BLE"
+    com.gohiking.core.wearable.domain.BondedDeviceKind.DUAL -> "BLE + BR/EDR"
+    com.gohiking.core.wearable.domain.BondedDeviceKind.CLASSIC_ONLY -> "BR/EDR"
+    com.gohiking.core.wearable.domain.BondedDeviceKind.UNKNOWN, null -> "?"
+}
+
+/**
+ * 需要申请的蓝牙权限。
+ *
+ * ⚠ **不再扫描 BLE**（D-92：发现 = 只读系统 bond 列表）⇒ **不需要 `BLUETOOTH_SCAN`**。
+ * - Android 12+（API 31+）：只要 `BLUETOOTH_CONNECT`（读 bond 列表 + 建 GATT 连接都要它）；
+ * - Android ≤ 11：`BLUETOOTH` 是**普通权限**（安装即授予，运行时不用申请）⇒ **不需要任何权限**。
+ */
 private fun requiredBlePermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
 } else {
-    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    emptyArray()
 }
 
 /** 蓝牙权限是否已经给了（用框架自带的 checkSelfPermission，免去 androidx.core 依赖）。 */

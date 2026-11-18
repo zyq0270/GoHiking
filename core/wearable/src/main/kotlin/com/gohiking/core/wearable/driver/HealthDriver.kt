@@ -4,6 +4,7 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -11,28 +12,45 @@ import kotlinx.coroutines.flow.Flow
  *
  * 保持最小：**新增一个品牌 = 新增一个实现类**。协议字节布局是**驱动私有类**，
  * 不做通用编解码 SPI（各家私有协议差异极大，提前抽象只会造一个谁都不合适的中间层）。
+ *
+ * ## SPI 从「发现 + 连接」变成「**认领提示 + 连接**」
+ *
+ * ⚠ **BLE 扫描这条发现来源已删除**（所有者的决定：只管理「已在系统蓝牙配对、已被 GoHiking 绑定」
+ * 的设备）⇒ **发现是 vendor 无关的系统元数据读取**（见 `driver/bt/BondedDeviceLister`），
+ * **不属于任何驱动** ⇒ 驱动不再有 `discover()`。
  */
 interface HealthDriver {
 
-    /** 驱动标识（如 "jring" / "generic"）；不翻译。 */
+    /** 驱动标识（如 "jring" / "standard-hrs"）；不翻译。 */
     val vendorId: String
 
+    /** 本驱动连设备走哪条传输层（注册表据此剪枝与分组）。 */
+    val transport: DeviceTransport
+
     /**
-     * 设备发现。
+     * **认领提示**：这台设备「更可能是我的」吗？
      *
-     * **两种来源都要支持**（§12 差异 6）：
-     * - 扫描发现（戒指 / 手环等可广播设备）；
-     * - 已配对设备枚举（标准 BLE 手表往往不可发现，只能从 bond 列表拿）。
+     * ⚠ **只读元数据，不连接** —— 调用方已经拿到 [meta]（地址 / 名字 / 设备类型）。
      *
-     * **不抛异常**：扫不到时在 [DeviceDiscoveryResult.failure] 里给出原因（§6.3：
-     * 驱动尽量在 discover() 阶段判定并返回原因，UI 显示原因而不是「连接失败」）。
+     * @return `> 0` = 「更可能是我」（分数越高越先试）；`0` = 没意见。
+     *
+     * ⚠ **只用于排序，绝不作为过滤** —— 名字缺失 / 设备改名 ⇒ 仍要能认领
+     * （**认领标志只有连接并服务发现之后才知道**）。
+     *
+     * 默认实现返回 0 ⇒ **以后新增驱动不必实现**。
      */
-    suspend fun discover(): DeviceDiscoveryResult
+    fun claimHint(meta: BondedDeviceMeta): Int = 0
 
     /**
      * 建立会话。
      *
      * 实现必须自己完成：**连接 → 服务 / 能力发现 → 时间同步与校验 → 能力复核**（§5 / §6.1）。
+     *
+     * ⚠ **认领失败的信号**（注册表据此决定「试下一个驱动」还是「中止」）：
+     * - [DeviceReason.UNSUPPORTED] ⇒ **「不是我的设备」**（服务 / 特征缺失）⇒ 注册表**继续试下一个**；
+     * - [DeviceReason.PERMISSION_MISSING] / [DeviceReason.ADAPTER_OFF] / [DeviceReason.NOT_PAIRED]
+     *   ⇒ **全局阻塞** ⇒ 注册表**立刻中止整个探测**；
+     * - 其它原因 ⇒ **传输层失败** ⇒ 注册表**中止当前传输层组**（同组再试只是再吃一次同样的超时）。
      */
     suspend fun connect(device: HealthDevice): DeviceSession
 }

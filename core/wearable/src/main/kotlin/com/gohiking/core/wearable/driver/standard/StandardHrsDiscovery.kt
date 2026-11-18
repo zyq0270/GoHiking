@@ -1,111 +1,71 @@
 package com.gohiking.core.wearable.driver.standard
 
-import com.gohiking.core.wearable.domain.DeviceConnectionState
-import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
-import com.gohiking.core.wearable.domain.HealthCapability
-import com.gohiking.core.wearable.domain.HealthDevice
-import com.gohiking.core.wearable.driver.ble.BleBondedHit
-import com.gohiking.core.wearable.driver.ble.BleScanHit
-import java.util.UUID
 
 /**
- * **标准 HRS 驱动的发现层**（纯逻辑 ⇒ 可 JVM 单测）。
+ * 标准 HRS 驱动的**纯逻辑**（认领提示 + 连接结果 → 原因映射）。
  *
- * 发现有**两个来源**（`HealthDriver.kt`：扫描发现 + 已配对设备枚举），
- * 本对象只负责**合并与定因** —— 真正的「扫」与「连」是 Android 侧的事。
+ * ⚠ **发现已上提到注册表**（`driver/bt/BondedDeviceLister` 读系统 bond 列表）⇒
+ * 这里**不再有「发现」职责**，只留两件**可单测**的纯逻辑：
+ * ① 认领提示（名字线索）；② 连接结果 → [DeviceReason] 的映射。
  */
 internal object StandardHrsDiscovery {
 
-    /**
-     * 合并两个来源的命中，**按地址去重**（先到先得：扫描在前）。
-     *
-     * @param scanned 扫描命中的设备。
-     * @param bonded 已配对设备枚举的命中。
-     * @param vendorId 驱动标识（写进 [HealthDevice.vendorId] ⇒ 编排层按它路由回来）。
-     */
-    fun merge(
-        scanned: List<BleScanHit>,
-        bonded: List<BleBondedHit>,
-        vendorId: String = VENDOR_ID,
-    ): List<HealthDevice> {
-        val byAddress = LinkedHashMap<String, HealthDevice>()
-        for (hit in scanned) {
-            byAddress.putIfAbsent(hit.address, toDevice(hit.address, hit.name, vendorId))
-        }
-        for (hit in bonded) {
-            byAddress.putIfAbsent(hit.address, toDevice(hit.address, hit.name, vendorId))
-        }
-        return byAddress.values.toList()
-    }
-
-    /**
-     * 两个来源都没扫到设备时，给出**唯一**的失败原因。
-     *
-     * 规则（与 `HealthDriverRegistry` 的聚合规则同源，D-88）：
-     * **权限缺失 / 蓝牙关闭是全局阻塞，必须优先暴露**；其余越具体越优先。
-     *
-     * @param scanFailure 扫描来源的失败原因（null = 该源成功但没命中）。
-     * @param bondedFailure 已配对枚举的失败原因（null = 该源成功）。
-     * @return 失败原因；**两个来源都没给原因 ⇒ `NOT_DISCOVERABLE`**（扫不到）。
-     */
-    fun failureReason(
-        scanFailure: DeviceReason?,
-        bondedFailure: DeviceReason?,
-    ): DeviceReason {
-        val reasons = listOfNotNull(scanFailure, bondedFailure)
-        if (reasons.isEmpty()) return DeviceReason.NOT_DISCOVERABLE
-        return reasons.minByOrNull { priorityOf(it) } ?: DeviceReason.NOT_DISCOVERABLE
-    }
-
-    /** 命中 → 设备（能力要连上后才复核 ⇒ 这里按驱动声明给 `HEART_RATE`）。 */
-    private fun toDevice(address: String, name: String?, vendorId: String): HealthDevice = HealthDevice(
-        deviceId = stableDeviceId(address, vendorId),
-        vendorId = vendorId,
-        modelName = name?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL_NAME,
-        identity = DeviceIdentity(
-            address = address,
-            serial = null,
-            vendorCode = null,
-            productCode = null,
-        ),
-        firmwareVersion = null,
-        capabilities = setOf(HealthCapability.HEART_RATE),
-        connection = DeviceConnectionState.IDLE,
-    )
-
-    /**
-     * 本地稳定 UUID：按地址派生，**不把 MAC 当 deviceId**（§3.4：不用 MAC；
-     * MAC 属设备标识不得导出，PRD §9.5）。
-     */
-    fun stableDeviceId(address: String, vendorId: String = VENDOR_ID): String =
-        UUID.nameUUIDFromBytes("$vendorId:$address".toByteArray(Charsets.UTF_8)).toString()
-
-    /** 失败原因优先级（数值越小越优先；顺序与 `HealthDriverRegistry` 一致）。 */
-    private fun priorityOf(reason: DeviceReason): Int =
-        FAILURE_PRIORITY[reason] ?: FAILURE_PRIORITY.size
-
-    private val FAILURE_PRIORITY: Map<DeviceReason, Int> = listOf(
-        DeviceReason.PERMISSION_MISSING,
-        DeviceReason.ADAPTER_OFF,
-        DeviceReason.HOST_OCCUPIED,
-        DeviceReason.NOT_DISCOVERABLE,
-        DeviceReason.NOT_PAIRED,
-        DeviceReason.NOT_BOUND_TO_THIS_PHONE,
-        DeviceReason.DEVICE_NOT_POWERED,
-        DeviceReason.UNSUPPORTED,
-        DeviceReason.UNKNOWN,
-    ).withIndex().associate { (index, reason) -> reason to index }
-
-    /** 驱动标识（编排层按它路由回本驱动）。 */
+    /** 驱动标识（**唯一口径**：驱动、会话与编排层都用它）。 */
     const val VENDOR_ID: String = "standard-hrs"
 
+    /** 认领提示用的名字片段（忽略大小写）：手表 / 手环 / 健身环。 */
+    val CLAIM_NAME_FRAGMENTS: List<String> = listOf("watch", "band", "fit")
+
+    /** 认领提示的分数（> 0 = 「更可能是我」）。 */
+    const val CLAIM_HINT_SCORE: Int = 100
+
     /**
-     * 设备名缺失时的占位型号。
+     * **认领提示**：名字里带 `watch` / `band` / `fit` ⇒ 更可能是标准心率设备。
      *
-     * ⚠ **语言中立**（DEV §1.6：core 层不放面向用户的文案）——
-     * `modelName` 会被 `WearPairingScreen` **直接显示** ⇒ 用中文会在英文界面露中文。
-     * 口径照 JRing（`JringHealthDriver.DEFAULT_MODEL_NAME = "JRing"`）：用**类型代号**。
+     * ⚠ **只用于排序，绝不作为过滤** —— 名字缺失 / 改名 ⇒ 仍要能认领。
      */
-    const val DEFAULT_MODEL_NAME: String = "HRS"
+    fun claimHint(name: String?): Int {
+        val lower = name?.lowercase() ?: return 0
+        return if (CLAIM_NAME_FRAGMENTS.any { lower.contains(it) }) CLAIM_HINT_SCORE else 0
+    }
+
+    /**
+     * **连接结果 → 失败原因**（纯逻辑 ⇒ 可 JVM 单测）。
+     *
+     * ⚠ **「连上了但没数据」≠「不是我的设备」** —— 现在报 `UNSUPPORTED` 的话，
+     * 注册表会把它当成「不是我的设备」⇒ 继续试别的驱动 ⇒ 用户最后看到
+     * 「没有任何驱动认领」，而不是「设备连上了但没在测」。
+     *
+     * @return 失败原因；`null` = 连上了（[HrsConnectOutcome.CONNECTED]）。
+     */
+    fun failureReasonOf(outcome: HrsConnectOutcome): DeviceReason? = when (outcome) {
+        HrsConnectOutcome.CONNECTED -> null
+        // 没有标准心率服务 ⇒ 「不是我的设备」（注册表会试下一个驱动）
+        HrsConnectOutcome.SERVICE_MISSING -> DeviceReason.UNSUPPORTED
+        // GATT 连不上 ⇒ 「设备没在工作」
+        HrsConnectOutcome.TRANSPORT_FAILED -> DeviceReason.DEVICE_NOT_POWERED
+        // 连上了但没收到心率数据 ⇒ 「设备连上了但没在工作」（**不是**「不是我的设备」）
+        HrsConnectOutcome.NO_DATA -> DeviceReason.DEVICE_NOT_POWERED
+    }
+}
+
+/**
+ * 标准 HRS 连接的**四态**。
+ *
+ * ⚠ 第四态 [NO_DATA] 是「连上了、也认领了，但一直没推数据」——
+ * 与 [SERVICE_MISSING]（「不是我的设备」）**必须分开**，否则注册表会一直试别的驱动。
+ */
+internal enum class HrsConnectOutcome {
+    /** 连上了，服务与特征值都找到了。 */
+    CONNECTED,
+
+    /** 连上了，但**没有标准心率服务 `0x180D`** ⇒ 「不是我的设备」。 */
+    SERVICE_MISSING,
+
+    /** **GATT 连不上**（超时 / 状态异常）⇒ 「设备没在工作」。 */
+    TRANSPORT_FAILED,
+
+    /** 连上了，但**等首帧超时**（一直没推心率数据）⇒ 「设备没在工作」。 */
+    NO_DATA,
 }

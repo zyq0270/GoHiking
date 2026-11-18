@@ -1,13 +1,17 @@
 package com.gohiking.core.wearable.di
 
+import android.content.Context
 import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.HealthDriverRegistry
+import com.gohiking.core.wearable.driver.bt.BondedDeviceLister
+import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
 import com.gohiking.core.wearable.driver.standard.StandardHrsDriver
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import javax.inject.Singleton
@@ -51,7 +55,19 @@ abstract class BluetoothModule {
     companion object {
 
         /**
-         * 厂商驱动注册表（把驱动集合收成注册表，供编排层发现 / 路由用）。
+         * **已配对设备来源**（真机实现：读系统 bond 列表，**只读元数据、不连接**）。
+         *
+         * ⚠ 注册表依赖的是**接口** [BondedDeviceSource]（JVM 单测要能替换），
+         * 这里提供真机实现。
+         */
+        @Provides
+        @Singleton
+        fun provideBondedDeviceSource(
+            @ApplicationContext context: Context,
+        ): BondedDeviceSource = BondedDeviceLister(context)
+
+        /**
+         * 厂商驱动注册表（把驱动集合收成注册表，供编排层发现 / 认领 / 路由用）。
          *
          * ⚠ 放在 `companion object` 里：Dagger **不允许**同一个抽象模块里既有抽象的
          * `@Binds` 方法、又有实例的 `@Provides` 方法（companion 里的方法按静态方法处理）。
@@ -63,6 +79,7 @@ abstract class BluetoothModule {
         @Singleton
         fun provideHealthDriverRegistry(
             drivers: Set<@JvmSuppressWildcards HealthDriver>,
-        ): HealthDriverRegistry = HealthDriverRegistry(drivers.toList())
+            bondedDeviceSource: BondedDeviceSource,
+        ): HealthDriverRegistry = HealthDriverRegistry(drivers.toList(), bondedDeviceSource)
     }
 }

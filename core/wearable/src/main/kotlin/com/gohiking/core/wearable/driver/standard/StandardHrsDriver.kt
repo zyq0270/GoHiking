@@ -9,18 +9,13 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.driver.DeviceConnectionException
-import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
+import com.gohiking.core.wearable.driver.DeviceTransport
 import com.gohiking.core.wearable.driver.HealthDriver
-import com.gohiking.core.wearable.driver.ble.AdvertisedServiceMatcher
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.ble.AndroidBleGattClient
-import com.gohiking.core.wearable.driver.ble.BleBondedDeviceScanner
-import com.gohiking.core.wearable.driver.ble.BleBondedHit
 import com.gohiking.core.wearable.driver.ble.BleCharacteristicSpec
-import com.gohiking.core.wearable.driver.ble.BleDeviceMatcher
 import com.gohiking.core.wearable.driver.ble.BleGattClient
-import com.gohiking.core.wearable.driver.ble.BleScanner
-import com.gohiking.core.wearable.driver.ble.NameFragmentMatcher
 import com.gohiking.core.wearable.driver.ble.StandardBleUuids
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineStart
@@ -38,102 +33,40 @@ import javax.inject.Inject
  *
  * ## 与 JRing 私有协议驱动的三点不同
  *
- * 1. **发现有两个来源**：扫描（能广播的设备）+ **已配对设备枚举**（标准 BLE 手表通常
- *    **不可发现** ⇒ 扫不到，只能从 bond 列表拿）。
- * 2. **没有设备时钟** ⇒ 不做时间同步，样本的 `measuredAtMs` 恒为 null（D-77 ③）。
- * 3. **没有测量窗口** ⇒ `measurementRenewalMs = null`，不启续开协程（D-87 ②）。
+ * 1. **没有设备时钟** ⇒ 不做时间同步，样本的 `measuredAtMs` 恒为 null（D-77 ③）。
+ * 2. **没有测量窗口** ⇒ `measurementRenewalMs = null`，不启续开协程（D-87 ②）。
+ * 3. **不谎报能力** ⇒ HRS 没有电量 ⇒ **不声明 `BATTERY`**（D-76 ③ / D-85 ②）。
+ *
+ * ⚠ **BLE 扫描这条发现来源已删除**（所有者的决定：只管理「已在系统蓝牙配对、已被 GoHiking 绑定」
+ * 的设备）⇒ 本驱动**没有 `discover()`**：发现是 **vendor 无关的系统元数据读取**（注册表做），
+ * 本驱动只负责**认领提示**（[claimHint]）与**连接**。
  *
  * ⚠ **本类通过 `di/BluetoothModule` 的 `@Binds @IntoSet` 进入厂商驱动注册表**
  * ⇒ 新增驱动只加一条 `@Binds`，编排层（`:core:data`）一行不用改（D-88）。
  *
  * @property context 应用上下文（BLE 入口；Hilt 注入）。
- * @property scanner 扫描器（默认真机扫描）。
- * @property bondedScanner 已配对设备枚举器（标准设备常常只能靠它）。
  */
-class StandardHrsDriver(
-    private val context: Context,
-    private val scanner: BleScanner,
-    private val bondedScanner: BleBondedDeviceScanner,
+class StandardHrsDriver @Inject constructor(
+    @ApplicationContext private val context: Context,
 ) : HealthDriver {
-
-    /**
-     * Hilt 注入入口（生产路径）。
-     *
-     * ⚠ 与 `JringHealthDriver` 同款拆法：主构造器**不带默认值**（Kotlin 的默认值是编译期
-     * 展开，Dagger 仍要求全部绑定 ⇒ 带默认值会 `MissingBinding`）。
-     */
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
-        context = context,
-        scanner = BleScanner(context),
-        bondedScanner = BleBondedDeviceScanner(context),
-    )
 
     override val vendorId: String = StandardHrsDiscovery.VENDOR_ID
 
+    /** 标准 HRS 走 BLE GATT。 */
+    override val transport: DeviceTransport = DeviceTransport.GATT
+
     /**
-     * 发现：**扫描 + 已配对枚举**两源合并（按地址去重）。
+     * **认领提示**：名字里带 `watch` / `band` / `fit` ⇒ 更可能是标准心率设备。
      *
-     * **不抛异常**（§5 / §6.3）：权限缺失 ⇒ `PERMISSION_MISSING`；蓝牙关 ⇒ `ADAPTER_OFF`；
-     * 都没找到 ⇒ `NOT_DISCOVERABLE`。
+     * ⚠ **只用于排序，绝不作为过滤** —— 名字缺失 / 改名 ⇒ 仍要能认领。
      */
-    override suspend fun discover(): DeviceDiscoveryResult {
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-            ?: return DeviceDiscoveryResult(emptyList(), DeviceReason.UNSUPPORTED)
-        when (val adapterState = adapterState(adapter)) {
-            AdapterState.OFF -> return DeviceDiscoveryResult(emptyList(), DeviceReason.ADAPTER_OFF)
-            AdapterState.NO_PERMISSION -> {
-                return DeviceDiscoveryResult(emptyList(), DeviceReason.PERMISSION_MISSING)
-            }
-            AdapterState.READY -> Unit
-        }
-
-        // ① 扫描 与 ② 已配对枚举 **并发**（v1.39 / D-90 订正）：
-        //    串行时本驱动自身要等「扫描 8 s + 枚举 ~10 s」⇒ 并发后 = max(8, 10) ≈ 10 s。
-        //    ⚠ 并发的已知取舍：扫描与 GATT 连接会互相争抢射频（有意接受 —— 总耗时远好于串行）。
-        val (scanResult, bondedOutcome) = coroutineScope {
-            val scanDeferred = async { scanner.scan(SCAN_MATCHER, SCAN_TIMEOUT_MS) }
-            val bondedDeferred = async {
-                try {
-                    BondedOutcome(hits = bondedScanner.enumerate(adapter), failure = null)
-                } catch (e: SecurityException) {
-                    Timber.w(e, "已配对设备枚举被拒：权限可能已被撤销")
-                    BondedOutcome(hits = emptyList(), failure = DeviceReason.PERMISSION_MISSING)
-                }
-            }
-            scanDeferred.await() to bondedDeferred.await()
-        }
-
-        // ③ 合并去重（扫描在前 ⇒ 先到先得）
-        val devices = StandardHrsDiscovery.merge(
-            scanResult.hits,
-            bondedOutcome.hits,
-            vendorId,
-        )
-        if (devices.isNotEmpty()) {
-            return DeviceDiscoveryResult(devices = devices, failure = null)
-        }
-
-        // ④ 都没找到 ⇒ 取优先级最高的失败原因（都没给原因 ⇒ NOT_DISCOVERABLE）
-        return DeviceDiscoveryResult(
-            devices = emptyList(),
-            failure = StandardHrsDiscovery.failureReason(
-                scanResult.failure,
-                bondedOutcome.failure,
-            ),
-        )
-    }
-
-    /** 已配对枚举的结果（**失败原因也要带出来**：权限缺失不能退化成「扫不到」）。 */
-    private data class BondedOutcome(
-        val hits: List<BleBondedHit>,
-        val failure: DeviceReason?,
-    )
+    override fun claimHint(meta: BondedDeviceMeta): Int =
+        StandardHrsDiscovery.claimHint(meta.name)
 
     /**
      * 连接并建立会话。
      *
-     * 流程：连接 → 服务发现 → 找 `0x180D` / `0x2A37` → 订阅（写 CCCD）→ **等首帧**。
+     * 流程：连接 → 服务发现 → 找 `0x180D` → 其下找 `0x2A37` → 订阅（写 CCCD）→ **等首帧**。
      *
      * ⚠ **连接成功 ≠ 有数据**（与 JRing 握手口径一致，D-87 ①：不开测量则一条数据都不推）
      * ⇒ 等不到首帧就当连接失败（否则界面永远「—」而所有门禁都是绿的 —— 沉默失败）。
@@ -162,11 +95,8 @@ class StandardHrsDriver(
         val client = AndroidBleGattClient(context, bluetoothDevice)
         if (!client.connect()) {
             client.close()
-            // 与 JRing 同款口径：连不上 ⇒ 多半是绑在别的手机上（§6.3「给出可解释的原因」）
-            throw DeviceConnectionException(
-                DeviceReason.NOT_BOUND_TO_THIS_PHONE,
-                "GATT 连接失败",
-            )
+            // ⚠ **连不上 ⇒ 「设备没在工作」**（不是「不是我的设备」）—— 见 [failureReasonOf]
+            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "GATT 连接失败")
         }
 
         val catalog = client.catalog
@@ -174,13 +104,16 @@ class StandardHrsDriver(
         val hasMeasurement = catalog?.find(MEASUREMENT_SPEC) != null
         if (!hasService || !hasMeasurement) {
             client.close()
+            // ⚠ 没有标准心率服务 ⇒ **「不是我的设备」**（注册表会试下一个驱动）
             throw DeviceConnectionException(DeviceReason.UNSUPPORTED, "设备没有标准心率服务")
         }
 
         val firstFrame = awaitFirstFrame(client)
         if (firstFrame == null) {
             client.close()
-            throw DeviceConnectionException(DeviceReason.UNSUPPORTED, "已连接但没有收到心率数据")
+            // ⚠ **连上了但没数据 ⇒ 「设备没在工作」**（**不是**「不是我的设备」）：
+            //   报 UNSUPPORTED 的话注册表会继续试别的驱动 ⇒ 用户最后看到「没有驱动认领」。
+            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "已连接但没有收到心率数据")
         }
 
         val connected = device.copy(
@@ -240,27 +173,12 @@ class StandardHrsDriver(
 
     private companion object {
 
-        /**
-         * 扫描指纹：**广播里带 HRS 服务**，或**名字里带「heart rate」**。
-         *
-         * ⚠ 很多标准 HRS 设备**不在广播里带服务 UUID** ⇒ 只认服务 UUID 会漏掉一大半；
-         * 名字才是这类设备的线索。已配对枚举是更可靠的那条路（标准设备常常不可发现）。
-         */
-        val SCAN_MATCHER: BleDeviceMatcher = BleDeviceMatcher.anyOf(
-            AdvertisedServiceMatcher(StandardBleUuids.HEART_RATE_SERVICE),
-            NameFragmentMatcher("heart rate"),
-            NameFragmentMatcher("heartrate"),
-        )
-
         /** 心率测量特征值（notify + 写 CCCD）。 */
         val MEASUREMENT_SPEC: BleCharacteristicSpec = BleCharacteristicSpec(
             uuid = StandardBleUuids.HEART_RATE_MEASUREMENT,
             notifiable = true,
             requiresCccd = true,
         )
-
-        /** 扫描时长（毫秒）。 */
-        const val SCAN_TIMEOUT_MS: Long = 8_000L
 
         /** 等首帧的超时（毫秒）—— HRS 设备通常 1 Hz 推帧。 */
         const val FIRST_FRAME_TIMEOUT_MS: Long = 10_000L

@@ -6,6 +6,7 @@ import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.SampleOrigin
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -19,29 +20,24 @@ import kotlinx.coroutines.flow.flow
  * 生产路径一律走真实驱动。
  *
  * 可编排的维度：
- * - [discover] 返回哪些设备 / 失败原因；
  * - [connect] 返回哪种会话；
  * - 会话吐出的样本序列（[FakeHealthSession] + [FakeHealthSamples]）。
  */
 class FakeHealthDriver(
-    private val devices: List<HealthDevice> = listOf(DEFAULT_DEVICE),
-    private val discoveryFailure: DeviceReason? = null,
     private val sessionFactory: (HealthDevice) -> DeviceSession = { FakeHealthSession(device = it) },
 ) : HealthDriver {
 
     override val vendorId: String = VENDOR_ID
 
-    /** 每次 discover() 的调用记录（断言用）。 */
-    var discoverCount: Int = 0
-        private set
+    /** 假驱动走 BLE GATT。 */
+    override val transport: DeviceTransport = DeviceTransport.GATT
+
+    /** 认领提示：名字里带 `fake` ⇒ 更可能是这个假设备。 */
+    override fun claimHint(meta: BondedDeviceMeta): Int =
+        if (meta.name?.lowercase()?.contains("fake") == true) 100 else 0
 
     /** 每次 connect() 的调用记录（断言用）。 */
     val connectedDevices: MutableList<HealthDevice> = mutableListOf()
-
-    override suspend fun discover(): DeviceDiscoveryResult {
-        discoverCount++
-        return DeviceDiscoveryResult(devices = devices, failure = discoveryFailure)
-    }
 
     override suspend fun connect(device: HealthDevice): DeviceSession {
         connectedDevices += device

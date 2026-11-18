@@ -681,8 +681,6 @@
     <string name="wear_reason_permission_fix">Allow “Nearby devices” in system settings</string>
     <string name="wear_reason_adapter">Bluetooth is turned off</string>
     <string name="wear_reason_adapter_fix">Turn Bluetooth on and try again</string>
-    <string name="wear_reason_notfound">No device found</string>
-    <string name="wear_reason_notfound_fix">Move the device closer and make sure it is on</string>
     <string name="wear_reason_notpaired">Device is not paired</string>
     <string name="wear_reason_notpaired_fix">Pair it in the vendor app first</string>
     <string name="wear_reason_bound">Device is bound to another phone</string>
@@ -728,23 +726,23 @@
     <!-- 配对流程（§9.3） -->
     <string name="wear_device_pair_title">Add device</string>
     <string name="wear_pair_permission_title">Bluetooth permission needed</string>
-    <string name="wear_pair_permission_desc">Searching for a band, ring or watch needs the “Nearby devices” permission.</string>
-    <string name="wear_pair_permission_location_hint">On Android 11 and earlier, location must be set to “Precise”, or no device can be found.</string>
-    <string name="wear_pair_permission_allow">Allow scanning</string>
+    <string name="wear_pair_permission_desc">Reading your paired Bluetooth devices needs the “Nearby devices” permission.</string>
+    <string name="wear_pair_permission_location_hint">On Android 11 and earlier no extra permission is needed. “Precise”, or no device can be found.</string>
+    <string name="wear_pair_permission_allow">Allow</string>
     <string name="wear_pair_permission_open_settings">Open settings</string>
-    <string name="wear_pair_scanning_title">Searching for nearby devices…</string>
-    <string name="wear_pair_scanning_hint">Put the device on and keep it close to your phone.</string>
-    <string name="wear_pair_found_count">Found %1$d device(s)</string>
+    <string name="wear_pair_scanning_title">Reading paired devices…</string>
+    <string name="wear_pair_scanning_hint">Devices paired in your phone settings show up here.</string>
+    <string name="wear_pair_found_count">%1$d paired device(s)</string>
     <string name="wear_pair_signal">Signal %1$d</string>
     <string name="wear_pair_stop">Stop search</string>
-    <string name="wear_pair_again">Search again</string>
+    <string name="wear_pair_again">Refresh</string>
     <string name="wear_pair_btn">Pair</string>
     <string name="wear_pair_pairing">Pairing…</string>
     <string name="wear_pair_pairing_hint">If the device asks, confirm the pairing on it.</string>
     <string name="wear_pair_failed_title">Pairing failed</string>
     <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may need to be paired in its own app first.</string>
-    <string name="wear_pair_empty_title">No device found</string>
-    <string name="wear_pair_empty_desc">Make sure the device is on and not used by another app, then search again.</string>
+    <string name="wear_pair_empty_title">No paired device yet</string>
+    <string name="wear_pair_empty_desc">Pair it in the vendor app first, then come back here.</string>
     <string name="wear_pair_success">Paired</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">Device details</string>

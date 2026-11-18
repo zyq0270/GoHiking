@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -51,7 +52,7 @@ class AndroidBleRingTransport(
     private val gattRef = AtomicReference<BluetoothGatt?>(null)
     private val writeCharacteristicRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     private val notifyCharacteristicRef = AtomicReference<BluetoothGattCharacteristic?>(null)
-    private val pendingConnect = AtomicReference<CancellableContinuation<Boolean>?>(null)
+    private val pendingConnect = AtomicReference<CancellableContinuation<RingConnectOutcome>?>(null)
     private val pendingWrite = AtomicReference<CancellableContinuation<Boolean>?>(null)
 
     /** 断链事件（热流：订阅者可能还没到场 ⇒ 至少留一条，别把故障信号丢在空气里）。 */
@@ -69,15 +70,22 @@ class AndroidBleRingTransport(
      */
     private val closed = AtomicBoolean(false)
 
-    override suspend fun connect(): Boolean {
-        val adapter = bluetoothAdapter() ?: return false
-        if (!adapter.isEnabled) return false
+    /**
+     * 建立 GATT 连接并订阅通知（**三态**）。
+     *
+     * ⚠ **超时实现在传输层内部**（这里），**不要在驱动层包** ——
+     * 否则会 `close()` 两次同一个 `BluetoothGatt`（`invokeOnCancellation` 已经关过一次）。
+     */
+    override suspend fun connect(timeoutMs: Long): RingConnectOutcome {
+        val adapter = bluetoothAdapter() ?: return RingConnectOutcome.TRANSPORT_FAILED
+        if (!adapter.isEnabled) return RingConnectOutcome.TRANSPORT_FAILED
         return try {
-            connectGatt()
+            // ⚠ 超时 ⇒ 取消挂起的连接 ⇒ `invokeOnCancellation` 会关掉 gatt ⇒ 返回「传输层失败」
+            withTimeoutOrNull(timeoutMs) { connectGatt() } ?: RingConnectOutcome.TRANSPORT_FAILED
         } catch (e: SecurityException) {
             // 权限在运行时被撤销（Android 12+ 的「附近设备」权限）
             Timber.w(e, "BLE 连接被拒：权限可能已被撤销")
-            false
+            RingConnectOutcome.TRANSPORT_FAILED
         }
     }
 
@@ -143,25 +151,24 @@ class AndroidBleRingTransport(
     override fun disconnect() {
         // 先落标志再关连接：close() 触发的断开回调不该被当成故障
         closed.set(true)
-        val gatt = gattRef.getAndSet(null)
         writeCharacteristicRef.set(null)
         notifyCharacteristicRef.set(null)
-        closeGatt(gatt)
+        closeGatt()
     }
 
-    private suspend fun connectGatt(): Boolean = suspendCancellableCoroutine { continuation ->
+    private suspend fun connectGatt(): RingConnectOutcome = suspendCancellableCoroutine { continuation ->
         val gatt = try {
             device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: SecurityException) {
             Timber.w(e, "connectGatt 被拒：权限可能已被撤销")
-            continuation.resume(false)
+            continuation.resume(RingConnectOutcome.TRANSPORT_FAILED)
             return@suspendCancellableCoroutine
         }
         gattRef.set(gatt)
         pendingConnect.set(continuation)
         continuation.invokeOnCancellation {
             pendingConnect.compareAndSet(continuation, null)
-            closeGatt(gatt)
+            closeGatt()
         }
     }
 
@@ -173,7 +180,7 @@ class AndroidBleRingTransport(
                     gatt.discoverServices()
                 } catch (e: SecurityException) {
                     Timber.w(e, "服务发现被拒：权限可能已被撤销")
-                    resumeConnect(false)
+                    resumeConnect(RingConnectOutcome.TRANSPORT_FAILED)
                 }
             } else {
                 // 断链（实测手机侧连接会被周期性断开 ⇒ 由上层做退避重连，§6.2）
@@ -182,13 +189,13 @@ class AndroidBleRingTransport(
                     // 连接尝试本身失败时上层还没订阅（订阅发生在 connect() 成功之后）⇒ 发出去也没人收
                     lostEvents.tryEmit(Unit)
                 }
-                resumeConnect(false)
+                resumeConnect(RingConnectOutcome.TRANSPORT_FAILED)
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                resumeConnect(false)
+                resumeConnect(RingConnectOutcome.TRANSPORT_FAILED)
                 return
             }
             val service = gatt.getService(RingGattAttributes.SERVICE_UUID)
@@ -196,12 +203,19 @@ class AndroidBleRingTransport(
             val notifyCharacteristic = service?.getCharacteristic(RingGattAttributes.NOTIFY_UUID)
             if (writeCharacteristic == null || notifyCharacteristic == null) {
                 Timber.w("厂商服务里找不到读写特征值")
-                resumeConnect(false)
+                // ⚠ **服务缺失 ≠ 连不上** ⇒ 单独一态（「不是我的设备」）
+                resumeConnect(RingConnectOutcome.SERVICE_MISSING)
                 return
             }
             writeCharacteristicRef.set(writeCharacteristic)
             notifyCharacteristicRef.set(notifyCharacteristic)
-            resumeConnect(subscribeNotifications(gatt, notifyCharacteristic))
+            resumeConnect(
+                if (subscribeNotifications(gatt, notifyCharacteristic)) {
+                    RingConnectOutcome.CONNECTED
+                } else {
+                    RingConnectOutcome.TRANSPORT_FAILED
+                },
+            )
         }
 
         override fun onCharacteristicWrite(
@@ -305,13 +319,19 @@ class AndroidBleRingTransport(
         frames.tryEmit(frame.copyOf())
     }
 
-    private fun resumeConnect(success: Boolean) {
+    private fun resumeConnect(outcome: RingConnectOutcome) {
         val continuation = pendingConnect.getAndSet(null) ?: return
-        continuation.resume(success)
+        continuation.resume(outcome)
     }
 
-    private fun closeGatt(gatt: BluetoothGatt?) {
-        if (gatt == null) return
+    /**
+     * 关闭 GATT 连接（**幂等**）。
+     *
+     * ⚠ 幂等是必须的：超时取消时 `invokeOnCancellation` 已经关过一次，
+     * 驱动层再关一次就是对同一个 `BluetoothGatt` 调两次 `close()`。
+     */
+    private fun closeGatt() {
+        val gatt = gattRef.getAndSet(null) ?: return
         try {
             gatt.disconnect()
             gatt.close()

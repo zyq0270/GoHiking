@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.10 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层**已落地；**截至 v2.10 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」（多品牌接入的实现层落地：发现走聚合、连接按 `vendorId` 路由），v2.8 补「通用 BLE 层与厂商驱动的边界」（传输层上提到 `driver/ble/`，协议字节留在厂商私有包），v2.9 补「标准 BLE 服务驱动的口径」（第一个标准服务驱动 HRS 落地 + 多驱动发现改并发），**v2.10 补「已配对设备元数据层」**（去掉 BLE 扫描这条发现来源；发现 = 只读系统 bond 列表、**不连接**；`vendorId` 拆成「候选可空 / 会话非空」两截）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 文档版本 | v2.11 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领**已落地；**截至 v2.11 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，**v2.11 补「探测认领 + 删除 BLE 扫描」**（发现来源只剩「已配对设备」；`vendorId` 是认领的**结果**、不是连接的**输入**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.40** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.41** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -252,14 +252,13 @@ core:common（GhResult / GhError / Formatters）
 | `settings.gradle.kts` | 新增 `include(":core:wearable")`（`:core:*` 组内按字母序，排在 `:core:resources` 之后） |
 | `core/wearable/build.gradle.kts` | 以 `core/elevation/build.gradle.kts` 为模板；依赖 `core:common` + coroutines + hilt + ksp + timber + junit4 + coroutines-test；**不引 amap / play-services / core:database / core:location** |
 | `core/wearable/di/` | Hilt 绑定（参考 `core/elevation/di/ElevationModule.kt`）：**abstract class** 形态 —— 各厂商驱动用 **`@Binds @IntoSet`** 进集合，**厂商驱动注册表**（`HealthDriverRegistry`）由 `@Provides` 收集集合而成 |
-| `core/wearable/driver/HealthDriverRegistry.kt` | **厂商驱动注册表**（DEV §9.3 D-88）：持有全部 `HealthDriver`，对外 `vendorIds` / `driverFor(vendorId)` / `discover()` 聚合。**发现走聚合、连接按 `vendorId` 路由** ⇒ 新增品牌只加一个实现类 + 一条 `@Binds @IntoSet`，编排层（`:core:data`）一行不用改 |
-| `core/wearable/driver/ble/` | **厂商无关 BLE 层**（DEV §9.3 D-89）：把 BLE 的**机械活**（GATT 连接 / 服务发现 / 特征定位 / 读写 / 订阅 / 写 CCC / 断链事件 / 关闭）上提成通用层。**接口与纯数据类零 Android 依赖 ⇒ 可 JVM 单测**；真机实现另立 `AndroidBleGattClient`。**协议字节仍留在厂商私有包**（见 §5.2「通用 BLE 层与厂商驱动的边界」）。**本步不改 JRing** —— `driver/jring/` 一行未动，JRing 仍用自己那套（迁移是后续独立步骤），两层并存 |
-| `core/wearable/driver/ble/BleBondedDeviceScanner.kt` | **已配对设备枚举**（通用能力，DEV §9.3 D-90）：SPI 要求「发现要支持**扫描 + 已配对枚举**两种来源」，这对**每个驱动都有用**（标准 BLE 手表通常**不可发现**）⇒ 做成通用层能力，不在每个驱动里各写一遍。**必须逐个连完就断**（BLE 单连接），**只试 LE / DUAL 设备**。枚举到的每个设备打一行 **`wearable.gatt.catalog`** 日志（设备暴露的全部 GATT 服务 ⇒ 判断华为专有协议走 GATT 还是 RFCOMM 的唯一依据） |
-| `core/wearable/driver/standard/` | **标准 BLE 服务驱动**（DEV §9.3 D-90）：第一个**标准服务**驱动 —— **心率服务 HRS**（`0x180D` / `0x2A37`，`vendorId = "standard-hrs"`）。`HrsMeasurementParser`（纯 Kotlin 解析）+ `StandardHrsDriver` + `HrsSession` + `StandardHrsDiscovery`（合并 / 定因）。**口径见 §5.3**（无设备时钟 / 无电量 / 不需要开测量窗口） |
-| `core/wearable/driver/bt/` | **已配对设备元数据层**（DEV §9.3 D-91，**vendor 无关**）：`BondedDeviceMeta`（纯数据：地址 / 名字 / 设备类型）/ `BondedDeviceMapper`（纯映射：系统类型 → `BondedDeviceKind`）/ `BondedDeviceLister`（读 bond 列表，**只读元数据、不连接**）/ `BondedListing`（纯数据）。**口径见 §5.4**（发现 = 只读元数据；认领 = 连接的结果） |
+| `core/wearable/driver/HealthDriverRegistry.kt` | **厂商驱动注册表**（DEV §9.3 D-88 / **D-92**）：持有全部 `HealthDriver`，对外 `vendorIds` / `driverFor(vendorId)` / `discover()` / `connect()`。**发现 = 只读系统 bond 列表**（不连接）；**连接 = 探测认领**（`vendorId` 是认领的**结果**）⇒ 新增品牌只加一个实现类 + 一条 `@Binds @IntoSet`，编排层（`:core:data`）一行不用改。**口径见 §5.1** |
+| `core/wearable/driver/ble/` | **厂商无关 BLE 层**（DEV §9.3 D-89）：把 BLE 的**机械活**（GATT 连接 / 服务发现 / 特征定位 / 读写 / 订阅 / 写 CCC / 断链事件 / 关闭）上提成通用层。**接口与纯数据类零 Android 依赖 ⇒ 可 JVM 单测**；真机实现另立 `AndroidBleGattClient`。**协议字节仍留在厂商私有包**（见 §5.2「通用 BLE 层与厂商驱动的边界」） |
+| `core/wearable/driver/standard/` | **标准 BLE 服务驱动**（DEV §9.3 D-90）：第一个**标准服务**驱动 —— **心率服务 HRS**（`0x180D` / `0x2A37`，`vendorId = "standard-hrs"`）。`HrsMeasurementParser`（纯 Kotlin 解析）+ `StandardHrsDriver` + `HrsSession` + `StandardHrsDiscovery`（认领提示 / 原因映射）。**口径见 §5.3**（无设备时钟 / 无电量 / 不需要开测量窗口） |
+| `core/wearable/driver/bt/` | **已配对设备元数据层**（DEV §9.3 D-91，**vendor 无关**）：`BondedDeviceMeta`（纯数据：地址 / 名字 / 设备类型）/ `BondedDeviceMapper`（纯映射：系统类型 → `BondedDeviceKind`）/ `BondedDeviceLister`（读 bond 列表，**只读元数据、不连接**）/ `BondedDeviceSource`（接口，供注册表依赖）/ `BondedListing`（纯数据）。**口径见 §5.4**（发现 = 只读元数据；认领 = 连接的结果） |
 | `core/wearable/driver/ble/ConnectTimeouts.kt` | **连接超时的唯一口径**（DEV §9.3 D-91）：GATT / RFCOMM 各 **8 s**（真实连接 1~3 s ⇒ 留足余量）。⚠ **不要把超时散落到各驱动里**（= N 份各自漂移的 magic number） |
-| `core/wearable/driver/ble/BleGattCatalogProbe.kt` | **GATT 服务目录探测**（DEV §9.3 D-91）：连一次、取目录、**立刻断开**；**复用** `AndroidBleGattClient` 不重复写 GATT 逻辑。⚠ **绝不能挂在列表渲染 / `discover()` 路径上**（每次探测 = 一次真实 GATT 连接，1~8 s）。**本批次只提供能力，不接调用方**（T2 接入「探测认领」） |
-| `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_SCAN`(+`neverForLocation`) / `BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
+| `core/wearable/driver/ble/BleGattCatalogProbe.kt` | **GATT 服务目录探测**（DEV §9.3 D-91）：连一次、取目录、**立刻断开**；**复用** `AndroidBleGattClient` 不重复写 GATT 逻辑。⚠ **绝不能挂在列表渲染 / `discover()` 路径上**（每次探测 = 一次真实 GATT 连接，1~8 s） |
+| `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。⚠ **v2.11 删掉了 `BLUETOOTH_SCAN`**（不再扫描 BLE ⇒ 不需要「附近设备」里的扫描权限；Android ≤ 11 读 bond 列表也**不需要运行时权限**）。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
 | `feature/settings` | 「健康设备」管理页（配对/解绑/能力明细） |
@@ -277,11 +276,13 @@ interface HealthDriver {
     val vendorId: String
 
     /**
-     * 设备发现。**两种来源都要支持**：
-     * - 扫描发现（戒指/手环等可广播设备）
-     * - 已配对设备枚举（标准 BLE 手表往往不可发现，只能从 bond 列表拿）
+     * 认领提示：**只读元数据，不连接**。返回 > 0 = 「更可能是我」；0 = 没意见。
+     * ⚠ **只用于排序，绝不作为过滤**（名字缺失 / 改名 ⇒ 仍要能认领）。
      */
-    suspend fun discover(): DeviceDiscoveryResult
+    fun claimHint(meta: BondedDeviceMeta): Int = 0
+
+    /** 本驱动连设备走哪条传输层（GATT / RFCOMM）。 */
+    val transport: DeviceTransport
 
     /** 建立会话。实现必须自己完成：连接 → 服务/能力发现 → **时间同步与校验** → 能力复核。 */
     suspend fun connect(device: HealthDevice): DeviceSession
@@ -289,12 +290,15 @@ interface HealthDriver {
 
 data class DeviceDiscoveryResult(
     val devices: List<HealthDevice>,
-    val failure: GhError.DeviceUnavailable?,   // 扫不到时给出原因，不抛异常
+    val failure: GhError.DeviceUnavailable?,   // 没有已配对设备时给出原因，不抛异常
 )
 
 /** 一次会话。 */
 interface DeviceSession : AutoCloseable {
     val device: HealthDevice
+
+    /** 认领本会话的驱动（**非空** = 已认领；候选设备的 `vendorId` 才是可空的）。 */
+    val vendorId: String
 
     /** 实时流 + 快照都走这一个流（快照 = 只出一条的一次性样本）。 */
     fun samples(): Flow<HealthSample>
@@ -317,42 +321,63 @@ interface DeviceSession : AutoCloseable {
 
 ### 5.1 厂商驱动注册表（多品牌接入的实现层）
 
-> 决策全文见 `docs/DEV-DESIGN.md` **D-88**。**SPI 本身不变** —— 变的是「**谁持有驱动**」。
+> 决策全文见 `docs/DEV-DESIGN.md` **D-88**（注册表）/ **D-92**（探测认领）。**SPI 本身不变** —— 变的是「**谁持有驱动**」与「**怎么找到该由谁连**」。
 
 ```kotlin
-/** 厂商驱动注册表：持有全部驱动，发现走聚合、连接按 vendorId 路由。 */
-class HealthDriverRegistry(private val drivers: List<HealthDriver>) {
+/** 厂商驱动注册表：持有全部驱动，发现走系统元数据、连接走探测认领。 */
+class HealthDriverRegistry(
+    private val drivers: List<HealthDriver>,
+    private val lister: BondedDeviceSource,
+) {
 
     /** 已注册的厂商标识。 */
     val vendorIds: Set<String>
 
-    /** 按厂商标识找驱动；没有该厂商的驱动时返回 null。 */
+    /** 按厂商标识找驱动（**已认领设备的直连快路径**用）；没有该厂商的驱动时返回 null。 */
     fun driverFor(vendorId: String): HealthDriver?
 
-    /** 聚合发现（规则见下）。 */
+    /** **发现**：系统已配对设备（毫秒级；`device.vendorId` = null = 未认领）。 */
     suspend fun discover(): DeviceDiscoveryResult
+
+    /** **连接**：已认领 ⇒ 按 `vendorId` 直连快路径；未认领 ⇒ **探测认领**。 */
+    suspend fun connect(device: HealthDevice): DeviceSession
 }
 ```
 
 **编排层（`:core:data`）持有的是注册表，不是某一个驱动**：
 
-- **发现**：`registry.discover()` —— 各驱动依次扫，结果取**并集**；
-- **连接**：`registry.driverFor(device.vendorId)` —— 按设备自带的 `vendorId` **路由**；查不到 ⇒ `UNSUPPORTED`。
+- **发现**：`registry.discover()` —— **只读系统 bond 列表的元数据**（不连接）；
+- **连接**：`registry.connect(device)` —— **探测认领**（`vendorId` 是认领的**结果**、不是连接的**输入**）。
 
-**聚合规则（行为契约，原样写在注册表 KDoc 里）**：
+**探测认领规则（行为契约，原样写在注册表 KDoc 里）**：
 
-1. 各驱动的 `discover()` **并发**执行（**v2.9 订正**：原为「依次」，见 DEV §9.3 D-90）；
-2. **单个驱动抛异常不得中断整体** —— 捕获后该驱动视作 `failure = DeviceReason.UNKNOWN`（Timber 记日志，带 `vendorId`）；
-3. 设备列表 = 各驱动 devices 的**并集**，按 `deviceId` **去重（先到先得 = 注册顺序靠前的驱动优先）**；
-4. 最终失败原因：**任一驱动扫到设备 ⇒ 成功（`failure = null`）**；否则取各驱动 failure 中**优先级最高**者 ——
-   `PERMISSION_MISSING > ADAPTER_OFF > HOST_OCCUPIED > NOT_DISCOVERABLE > NOT_PAIRED > NOT_BOUND_TO_THIS_PHONE > DEVICE_NOT_POWERED > UNSUPPORTED > UNKNOWN`
-   （**权限缺失 / 蓝牙关闭是全局阻塞，必须优先暴露；其余越具体越优先**）；各驱动都没给失败原因（都「成功但没扫到」）⇒ `NOT_DISCOVERABLE`。
+1. 读该地址的**元数据**（读不到 ⇒ `NOT_PAIRED`）；
+2. **剪枝**：按设备类型砍掉不可能的传输层组
+   （`LE_ONLY` ⇒ 砍掉 RFCOMM 组；`CLASSIC_ONLY` ⇒ 砍掉 GATT 组；`DUAL` / `UNKNOWN` ⇒ 两组都留）；
+3. **排序**：**显式** `(claimHint desc, vendorId asc)` ⇒ **不依赖 Dagger `@IntoSet` 的注入顺序**
+   （集合顺序不是契约，而这里顺序**语义承重**）；
+4. **按传输层分组**逐组逐个试：
+   - 驱动抛 `UNSUPPORTED`（**「不是我的设备」**）⇒ **继续试下一个**；
+   - 驱动抛**全局阻塞**（权限缺失 / 蓝牙关闭 / 未配对）⇒ **立刻中止整个探测**，原样上报；
+   - 驱动抛**传输层失败**（如设备没在工作）⇒ **中止本组**（同组再试只会再吃一次同样的超时）；
+5. 认领成功 ⇒ **强制**把会话的 `device.vendorId` 写成认领它的驱动；
+6. 全部试完：有人认领过但都不是它 ⇒ `NO_SUPPORTED_DRIVER`；否则上报**最后一个失败原因**；
+7. **失败负缓存**：同一地址 **60 s 内**重复请求直接返回上次结论（防手抖连点造成探测风暴），**只缓存失败**。
+
+> ⚠ **「连不上」≠「不是我的设备」**：JRing 的「GATT 连不上」报 `DEVICE_NOT_POWERED`
+> （真机实测「已配对但离线」的戒指也走这条路 ⇒ 报「绑在别的手机上」会把用户**误导**）；
+> HRS 的「连上了但没数据」也报 `DEVICE_NOT_POWERED`（报 `UNSUPPORTED` 会被当成「不是我的设备」
+> ⇒ 注册表继续试别的驱动 ⇒ 用户最后看到「没有驱动认领」）。
 
 ⚠ **为什么改成「并发」**：各驱动的 `discover()` 都要**扫 BLE**（JRing 12 s + 标准 HRS 8 s）⇒ 串行时
 配对页要等**各驱动扫描时长之和**（再加已配对枚举 ≈ 20 s+）⇒ **用户无法接受**；并发后总耗时 ≈
 **max(各驱动)** ≈ 12 s，**与只有 JRing 时持平、不劣化**。**取舍**：并发时扫描与 GATT 连接会互相争抢射频
 （可能让某一路慢一点）—— 有意接受。**确定性**：并发只影响「谁先完成」，**不影响结果的顺序与去重口径**
 （收集时按注册顺序 ⇒ 「先到先得」= 「注册顺序靠前」）。
+
+> ⚠ **v2.11 订正（D-92）**：**BLE 扫描已删除** ⇒ 驱动**没有 `discover()`** ⇒ 上面的「并发聚合发现」
+> 一整套规则**作废**，改为**只读系统 bond 列表**（不连接、毫秒级）；「连接」也不再按 `vendorId` 路由，
+> 而是**探测认领**（见上）。
 
 **Hilt 绑定**（`core/wearable/di/BluetoothModule.kt`，**abstract class** 形态）：
 
@@ -362,11 +387,22 @@ class HealthDriverRegistry(private val drivers: List<HealthDriver>) {
 @Singleton
 abstract fun bindJringHealthDriver(driver: JringHealthDriver): HealthDriver
 
+@Binds
+@IntoSet
+@Singleton
+abstract fun bindStandardHrsDriver(driver: StandardHrsDriver): HealthDriver
+
+@Provides
+@Singleton
+fun provideBondedDeviceSource(@ApplicationContext context: Context): BondedDeviceSource =
+    BondedDeviceLister(context)
+
 @Provides
 @Singleton
 fun provideHealthDriverRegistry(
     drivers: Set<@JvmSuppressWildcards HealthDriver>,
-): HealthDriverRegistry = HealthDriverRegistry(drivers.toList())
+    bondedDeviceSource: BondedDeviceSource,
+): HealthDriverRegistry = HealthDriverRegistry(drivers.toList(), bondedDeviceSource)
 ```
 
 ⚠ 两条 Dagger 约束（踩过一次）：① **同一模块里不能既有抽象 `@Binds` 又有实例 `@Provides`** ⇒ `@Provides` 放进
@@ -466,17 +502,15 @@ interface BleGattClient {
 ⚠ **「不声明」是主动选择**：能力位图/服务清单里没有电量 ⇒ 界面**不显示**电量，而不是显示「—」
 让人以为「设备坏了但上报了 0」。
 
-#### 5.3.2 发现：**两种来源都要**（标准设备常常扫不到）
+#### 5.3.2 发现：**已配对设备**（扫描已删除）
 
 | 来源 | 做法 | 说明 |
 | --- | --- | --- |
-| **① 扫描** | `BleScanner.scan(matcher, timeoutMs)`，matcher = `AdvertisedServiceMatcher(0x180D)` **或** 名字片段 | ⚠ **很多标准 HRS 设备不在广播里带服务 UUID** ⇒ 只认服务 UUID 会漏掉一大半 |
-| **② 已配对枚举** | `BleBondedDeviceScanner` ⇒ **只保留 catalog 里含 `0x180D`** 的设备 | 标准 BLE 手表通常**不可发现** ⇒ 这条才是可靠路径 |
+| **已配对枚举**（唯一来源） | `BondedDeviceLister.list()` ⇒ **只读系统 bond 列表的元数据**（**不连接**） | ⚠ **v2.11：BLE 扫描这条来源已删除**（D-92）—— 标准 BLE 手表通常**不可发现**，扫描本来就扫不到；而旧实现**逐台 GATT 连接**（每台 30 s）⇒ 5 台 = 150 s ⇒ 配对页没法用 |
 
-- 两源结果**合并、按地址去重**（扫描在前，先到先得）；
-- **不抛异常**：权限缺失 ⇒ `PERMISSION_MISSING`；蓝牙关 ⇒ `ADAPTER_OFF`；都没找到 ⇒ `NOT_DISCOVERABLE`；
-- 设备身份：`deviceId` = **按地址派生的稳定 UUID**（**不把 MAC 当 deviceId**）；`identity.address` = MAC；
-  `capabilities` = `setOf(HEART_RATE)`。
+- **不抛异常**：权限缺失 ⇒ `PERMISSION_MISSING`；蓝牙关 ⇒ `ADAPTER_OFF`；列表为空 ⇒ `NOT_PAIRED`；
+- 设备身份：`deviceId` = **按地址派生的稳定 UUID**（**不把 MAC 当 deviceId**、**不带厂商前缀**
+  ⇒ 认领前后同一个 id）；`identity.address` = MAC；`capabilities` = 空集（**连上后由驱动复核**）。
 
 #### 5.3.3 连接：**连接成功 ≠ 有数据**
 
@@ -1689,7 +1723,7 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 | 3 | **电量 0x2A19 = 255 表示「未知」** | `value` 可空（教训 6 的另一种表现） |
 | 4 | **皮肤接触检测 0x2A38**：手表会报「未接触」 | 「未接触」≠「心率 0」⇒ 不可信的样本不渲染 |
 | 5 | **没有 ACK 回显** | ACK 规则是**厂商私有**，留在 JRing 驱动内部，不进通用层 |
-| 6 | **发现方式不同**：手表往往不可发现，只能从 bond 列表枚举 | `discover()` 同时支持扫描与 bond 枚举 |
+| 6 | **发现方式不同**：手表往往不可发现，只能从 bond 列表枚举 | ⚠ **v2.11**：BLE 扫描已删除 ⇒ 发现**只剩**「已配对设备」一种来源（只读元数据，不连接）；`HealthDriver` **不再有 `discover()`**（发现是 vendor 无关的系统事实） |
 | 7 | **MAC 随机化**（Android 10+） | `deviceId` = 本地 UUID（§3.4）；`identity` 单列且不导出 |
 | 8 | **连接是机会性的**（GATT connect-on-demand），不是持续广播 | 状态机要允许「长时间无连接」 |
 | 9 | **历史数据不在 BLE 上**（在厂商 App/云里） | 「历史」能力对多数厂商为空 ⇒ 不要在通用层承诺历史能力 |
@@ -1762,13 +1796,14 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 > `adb logcat`（按关键字 `已开启` / `重连` / `断链` / `健康设备` 过滤，本工程 Timber 无自定义 tag）
 > 或 HCI 抓包（`btsnoop_hci.log`）。
 
-**准备**：戒指戴着、不充电、电量 > 30%；手机蓝牙开、定位权限已给（Android ≤ 11 扫描必需）；
+**准备**：戒指戴着、不充电、电量 > 30%；手机蓝牙开、**设备已在手机蓝牙设置里配对**
+（v2.11 起不再扫描 ⇒ Android 12+ 需给「附近设备」的**连接**权限，Android ≤ 11 不需要运行时权限）；
 装 debug APK；官方 App 留作数值对照。
 
 ### A. 配对与握手（`F-WEAR-02` / `F-WEAR-07`）
 
-1. **扫描发现**：15 s 内列出戒指。若完全不可发现 ⇒ 记「不可发现」并走已配对设备路径（§12 差异 6），
-   不得因此判死驱动。
+1. **发现**：配对页列出**已配对设备**（毫秒级，不连接）。若设备**没在手机蓝牙里配对** ⇒
+   走「先在官方 App 里配对」路径（§12 差异 6），不得因此判死驱动。
 2. **状态序**：`CONNECTING → SYNCING_CLOCK → READY`，不跳步，不卡在 `SYNCING_CLOCK` 超过 20 s。
 3. **时钟同步**：设备偏差 > 60 s 时写同步命令并**复读确认**；同步后样本 `measuredAtMs` 与手机时间差 < 60 s。
 4. **时钟不可信路径**：把手机时间调快 10 分钟再连 ⇒ 样本 `measuredAtMs = null`（值仍显示，时间轴不用设备时间）。
@@ -1828,6 +1863,38 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.11 (2026-11-18)
+
+- **变更类型**：修改（发现来源只剩「已配对设备」+ 连接改探测认领；**删除 BLE 扫描**）
+- **变更内容**：**§5 / §5.1 / §5.3 / §12 差异 6 同步**（发现来源只剩「已配对设备」）+ §4.1 落位清单同步。
+  ① **SPI 改版** —— `HealthDriver` **去掉 `discover()`**（发现不再是驱动的事）、新增 `val transport: DeviceTransport`
+  （GATT / RFCOMM）与 `fun claimHint(meta): Int = 0`（**只读元数据、不连接**；**只排序不过滤** —— 名字缺失 /
+  改名仍要能认领；**默认实现 ⇒ 新增驱动不必实现**）；`DeviceSession` 增 `val vendorId: String`（**非空** = 认领本会话的驱动）。
+  ② **注册表重写** —— `HealthDriverRegistry(drivers, lister)`：`discover()` = **只读系统 bond 列表的元数据**
+  （毫秒级、**不连接**、`vendorId` 恒为 null、`deviceId` **只按地址派生** ⇒ 认领前后同一个 id）；
+  `connect()` = **探测认领**：元数据 → **剪枝**（`LE_ONLY` 砍 RFCOMM 组 / `CLASSIC_ONLY` 砍 GATT 组 /
+  `DUAL`·`UNKNOWN` 两组都留）→ **显式排序** `(claimHint desc, vendorId asc)`（**不依赖 Dagger `@IntoSet` 的注入
+  顺序** —— 集合顺序不是契约，而这里顺序**语义承重**）→ **按传输层分组**逐组试。**三条必须守住的规则**：
+  ① 同组第一个「传输层失败」即**中止该组**；② **全局阻塞**（权限 / 蓝牙关 / 未配对）**立刻中止整个探测**；
+  ③ 认领成功后**强制**把会话的 `device.vendorId` 写成认领它的驱动。**失败负缓存**：同一地址 **60 s 内**
+  重复请求直接返回上次结论（防手抖连点造成探测风暴），**只缓存失败**（成功必须真连）。
+  ③ **传输层超时 + 幂等 close** —— `BleGattClient.connect(timeoutMs = 8 s)`（**超时实现在传输层内部** ⇒ 不会对同一个
+  `BluetoothGatt` 关两次；超时后 `epoch++` 作废迟到回调）；`RingTransport.connect(timeoutMs)` 改**三态**
+  （`CONNECTED` / `SERVICE_MISSING` / `TRANSPORT_FAILED`）—— 以前把「服务缺失」与「连不上」压成同一个 false。
+  ④ **原因语义修正** —— JRing「GATT 连不上」由 `NOT_BOUND_TO_THIS_PHONE` 改为 **`DEVICE_NOT_POWERED`**
+  （真机实测「已配对但离线」的戒指也走这条路 ⇒ 报「绑在别的手机上」会把用户**误导**去「原来那台手机解绑」，
+  而手机就是这台；`NOT_BOUND_TO_THIS_PHONE` **只保留给「协议明确回报绑在别处」**，枚举留着别删）；
+  HRS「连上了但没收到心率数据」由 `UNSUPPORTED` 改为 **`DEVICE_NOT_POWERED`**（报 UNSUPPORTED 会被当成
+  「不是我的设备」⇒ 注册表继续试别的驱动 ⇒ 用户最后看到「没有驱动认领」而不是「设备连上了但没在测」）。
+  ⑤ **删除 scan 全家桶** —— `BleScanner` / `RingBleScanner` / `BleScanHit` / `RingScanHit` / `BleDeviceMatcher` /
+  `BleBondedDeviceScanner` / `BleBondedHit` / `DeviceReason.NOT_DISCOVERABLE` / `wear_reason_notfound`（+ `_fix`）/
+  三处 UI 映射 / `prototype/app.js` 的原因映射表 ⇒ **BLE 扫描彻底消失**。
+  ⑥ **权限收敛** —— 清单删 `BLUETOOTH_SCAN`（含 `neverForLocation`）；配对页 **Android 12+ 只要
+  `BLUETOOTH_CONNECT`、Android ≤ 11 不需要任何运行时权限**（`BLUETOOTH` 是普通权限，读 bond 列表足够）。
+  ⑦ **配对页文案** —— 改**既有键的值**（「还没找到设备」→「还没有已配对的设备」/「先在设备的官方 App 里完成配对，
+  再回到这里」等）⇒ **未新增任何文案键**（键数 697 → **695**）。决策全文见 `docs/DEV-DESIGN.md` **D-92**。
+  **PRD 不动**（仍 v1.33）。
 
 ### V2.10 (2026-11-18)
 

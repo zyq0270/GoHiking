@@ -1,5 +1,7 @@
 package com.gohiking.core.wearable.driver.bt
 
+import com.gohiking.core.wearable.domain.BondedDeviceKind
+
 /**
  * 「系统设备类型 → [BondedDeviceKind]」与「设备 → [BondedDeviceMeta]」的**纯映射**
  * （零 Android 依赖 ⇒ 可 JVM 单测）。

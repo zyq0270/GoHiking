@@ -9,15 +9,15 @@ import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.driver.DeviceConnectionException
-import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
+import com.gohiking.core.wearable.driver.DeviceTransport
 import com.gohiking.core.wearable.driver.HealthDriver
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.session.ClockSyncPolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import timber.log.Timber
 import java.util.TimeZone
-import java.util.UUID
 
 /**
  * JRing 私有协议驱动（docs/BLE-RING-INTEGRATION.md §10 J1–J8）。
@@ -29,41 +29,44 @@ import java.util.UUID
  * （[com.gohiking.core.wearable.driver.HealthDriverRegistry]）——
  * 新增第二个品牌时**加一条 `@Binds` 即可**，编排层不用改。
  *
+ * ⚠ **BLE 扫描这条发现来源已删除**（所有者的决定）⇒ 本驱动**没有 `discover()`**：
+ * 发现是 vendor 无关的系统元数据读取（注册表做），本驱动只负责
+ * **认领提示**（[claimHint]）与**连接**。
+ *
  * @property context 应用上下文（BLE 入口；Hilt 注入）。
  * @property clock 手机时钟（默认系统时钟；**测试可注入** —— 时间同步是唯一需要「换一口钟」的逻辑）。
- * @property scanner 扫描器（默认真机扫描；测试可注入）。
  */
 class JringHealthDriver(
     private val context: Context,
     private val clock: () -> Long,
-    private val scanner: RingBleScanner,
 ) : HealthDriver {
 
     /**
-     * Hilt 注入入口（生产路径）：系统时钟 + 真机扫描器。
+     * Hilt 注入入口（生产路径）：系统时钟。
      *
-     * ⚠ 主构造器的三个参数**不带默认值** —— 带默认值的 `@Inject` 构造器 Dagger 不认
+     * ⚠ 主构造器的参数**不带默认值** —— 带默认值的 `@Inject` 构造器 Dagger 不认
      * （Kotlin 的默认值是编译期展开，Dagger 仍要求为全部参数提供绑定 ⇒ `MissingBinding`）。
-     * 故拆成「主构造器（显式三参，可注入）+ 本 `@Inject` 次构造器（生产默认）」两段。
+     * 故拆成「主构造器（显式两参，可注入）+ 本 `@Inject` 次构造器（生产默认）」两段。
      */
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         context = context,
         clock = System::currentTimeMillis,
-        scanner = RingBleScanner(context),
     )
 
     override val vendorId: String = VENDOR_ID
 
+    /** JRing 走 BLE GATT。 */
+    override val transport: DeviceTransport = DeviceTransport.GATT
+
     /**
-     * 扫描发现 JRing 设备。
+     * **认领提示**：名字里带 `ring` ⇒ 更可能是 JRing（分数 100）。
      *
-     * 扫不到时返回 [DeviceReason.NOT_DISCOVERABLE]（**不抛异常**，§5 / §6.3）。
+     * ⚠ **只用于排序，绝不作为过滤** —— 名字缺失 / 改名 ⇒ 仍要能认领。
      */
-    override suspend fun discover(): DeviceDiscoveryResult {
-        val result = scanner.scan(SCAN_TIMEOUT_MS)
-        val devices = result.hits.map { hit -> toDevice(hit) }
-        return DeviceDiscoveryResult(devices = devices, failure = result.failure)
+    override fun claimHint(meta: BondedDeviceMeta): Int {
+        val name = meta.name?.lowercase() ?: return 0
+        return if (name.contains(CLAIM_NAME_FRAGMENT)) CLAIM_HINT_SCORE else 0
     }
 
     /**
@@ -85,13 +88,11 @@ class JringHealthDriver(
         }
 
         val transport = AndroidBleRingTransport(context, bluetoothDevice)
-        if (!transport.connect()) {
+        val outcome = transport.connect()
+        val failure = failureReasonOf(outcome)
+        if (failure != null) {
             transport.disconnect()
-            // 实测：戒指绑在别的手机上时连接直接失败 ⇒ 给出可解释的原因（§6.3）
-            throw DeviceConnectionException(
-                DeviceReason.NOT_BOUND_TO_THIS_PHONE,
-                "GATT 连接失败",
-            )
+            throw DeviceConnectionException(failure, "GATT 连接未成功（outcome=$outcome）")
         }
 
         val link = JringHealthLink(transport)
@@ -199,22 +200,6 @@ class JringHealthDriver(
         return data.timestampSeconds * 1000L
     }
 
-    /** 扫描结果 → 设备（能力要连上后才复核 ⇒ 这里先留空）。 */
-    private fun toDevice(hit: RingScanHit): HealthDevice = HealthDevice(
-        deviceId = stableDeviceId(hit.address),
-        vendorId = vendorId,
-        modelName = hit.name?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL_NAME,
-        identity = DeviceIdentity(
-            address = hit.address,
-            serial = null,
-            vendorCode = null,
-            productCode = null,
-        ),
-        firmwareVersion = null,
-        capabilities = emptySet(),
-        connection = DeviceConnectionState.IDLE,
-    )
-
     /** 时区偏移（小时）—— 取**平台默认时区**，不写死任何时区假设。 */
     private fun timezoneOffsetHours(timeMs: Long): Int =
         (TimeZone.getDefault().getOffset(timeMs) / MILLIS_PER_HOUR).toInt()
@@ -232,21 +217,32 @@ class JringHealthDriver(
         /** 驱动标识（**唯一口径**：驱动、会话与编排层都用它）。 */
         const val VENDOR_ID: String = "jring"
 
-        /** 扫描时长（毫秒）。 */
-        const val SCAN_TIMEOUT_MS: Long = 12_000L
+        /** 认领提示用的名字片段（忽略大小写）。 */
+        const val CLAIM_NAME_FRAGMENT: String = "ring"
 
-        /** 广播名缺失时的占位型号。 */
-        const val DEFAULT_MODEL_NAME: String = "JRing"
+        /** 认领提示的分数（> 0 = 「更可能是我」）。 */
+        const val CLAIM_HINT_SCORE: Int = 100
 
         private const val MILLIS_PER_HOUR: Long = 3_600_000L
 
         /**
-         * 本地稳定 UUID：按地址派生，**不把 MAC 写进 UUID**（§3.4：不用 MAC）。
+         * **连接三态 → 失败原因**（纯逻辑 ⇒ 可 JVM 单测）。
          *
-         * ⚠ Android 10+ 广播地址是随机的 ⇒ 同一台设备两次扫描可能得到不同 UUID；
-         * 已配对设备可用系统 bond 列表里的稳定地址规避（§12 差异 7）。
+         * ⚠ **「连不上」不等于「绑在别的手机上」** —— 真机实测「已配对但离线」的戒指
+         * 也走这条路 ⇒ 报 `NOT_BOUND_TO_THIS_PHONE` 会把用户**误导**去「原来那台手机解绑」
+         * （而手机就是这台）⇒ 报 [DeviceReason.DEVICE_NOT_POWERED]（「设备当前没有在工作」）。
+         *
+         * `NOT_BOUND_TO_THIS_PHONE` **只保留给「协议明确回报绑在别处」**（目前无证据，
+         * 实际不会用到 —— **枚举留着别删**，将来有协议证据时用得上）。
+         *
+         * @return 失败原因；`null` = 连上了（[RingConnectOutcome.CONNECTED]）。
          */
-        fun stableDeviceId(address: String): String =
-            UUID.nameUUIDFromBytes("jring:$address".toByteArray(Charsets.UTF_8)).toString()
+        fun failureReasonOf(outcome: RingConnectOutcome): DeviceReason? = when (outcome) {
+            RingConnectOutcome.CONNECTED -> null
+            // 连上了但没有 JRing 的厂商服务 / 读写特征值 ⇒ 「不是我的设备」
+            RingConnectOutcome.SERVICE_MISSING -> DeviceReason.UNSUPPORTED
+            // GATT 连不上（超时 / 状态异常）⇒ 「设备没在工作」
+            RingConnectOutcome.TRANSPORT_FAILED -> DeviceReason.DEVICE_NOT_POWERED
+        }
     }
 }

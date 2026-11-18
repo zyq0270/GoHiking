@@ -36,7 +36,7 @@ import timber.log.Timber
  * ⚠ **「列表为空 ⇒ `NOT_PAIRED`」是刻意选的**：现有文案「设备还没有配对」/「先在设备的官方 App 里
  * 完成配对」**一字不用改**，比「扫不到设备」准确得多。
  */
-class BondedDeviceLister(context: Context) {
+class BondedDeviceLister(context: Context) : BondedDeviceSource {
 
     private val appContext: Context = context.applicationContext
 
@@ -46,7 +46,7 @@ class BondedDeviceLister(context: Context) {
      * @return 设备清单 + 失败原因（`null` = 成功且列表非空）。
      */
     @SuppressLint("MissingPermission")
-    suspend fun list(): BondedListing {
+    override suspend fun list(): BondedListing {
         val adapter = appContext.getSystemService(BluetoothManager::class.java)?.adapter
             ?: return BondedListing(emptyList(), DeviceReason.UNSUPPORTED)
 
@@ -89,7 +89,7 @@ class BondedDeviceLister(context: Context) {
      * @return 元数据；**查不到 = 没配对**（返回 null）。
      */
     @SuppressLint("MissingPermission")
-    suspend fun metaOf(address: String): BondedDeviceMeta? {
+    override suspend fun metaOf(address: String): BondedDeviceMeta? {
         val adapter = appContext.getSystemService(BluetoothManager::class.java)?.adapter
             ?: return null
         val bonded = try {

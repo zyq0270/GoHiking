@@ -1,26 +1,7 @@
 package com.gohiking.core.wearable.driver.bt
 
+import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceReason
-
-/**
- * 系统蓝牙**设备类型**（**保守取值**）。
- *
- * ⚠ 部分 OEM 对 DUAL 设备返回 [UNKNOWN] ⇒ **UNKNOWN 时两组传输层（GATT / RFCOMM）都保留**
- * —— 宁可多试一条路，也不要因为类型判错就漏掉一台设备。
- */
-enum class BondedDeviceKind {
-    /** 仅低功耗蓝牙（`BluetoothDevice.TYPE_LE`）。 */
-    LE_ONLY,
-
-    /** 双模（`BluetoothDevice.TYPE_DUAL`）：BR/EDR + LE 都有。 */
-    DUAL,
-
-    /** 仅经典蓝牙（BR/EDR，`BluetoothDevice.TYPE_CLASSIC`）。 */
-    CLASSIC_ONLY,
-
-    /** 系统没说清（`BluetoothDevice.TYPE_UNKNOWN`；部分 OEM 对 DUAL 也报这个）。 */
-    UNKNOWN,
-}
 
 /**
  * 一台**已配对设备**的**只读元数据**（纯数据 ⇒ 可 JVM 单测，零 Android 依赖）。

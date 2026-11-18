@@ -3,7 +3,6 @@ package com.gohiking.core.wearable.driver.ble
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.Context
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 /**
@@ -51,12 +50,8 @@ class BleGattCatalogProbe(context: Context) {
 
         val client = AndroidBleGattClient(appContext, device)
         return try {
-            // ⚠ 超时兜底：`connect()` 内部没有超时（连接由系统回调决定何时成功/失败）
-            //   ⇒ 这里用 `withTimeoutOrNull` 卡上限；取消会触发 `connect()` 的
-            //   `invokeOnCancellation`（关掉 gatt），不会漏资源。
-            withTimeoutOrNull(timeoutMs) {
-                if (!client.connect()) null else client.catalog
-            }
+            // ⚠ 超时在**传输层内部**实现（`BleGattClient.connect(timeoutMs)`）⇒ 这里不再包一层
+            if (!client.connect(timeoutMs)) null else client.catalog
         } catch (e: SecurityException) {
             Timber.w(e, "GATT 目录探测被拒：权限可能已被撤销")
             null

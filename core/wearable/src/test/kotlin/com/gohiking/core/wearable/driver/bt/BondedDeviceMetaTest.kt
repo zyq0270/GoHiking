@@ -1,5 +1,6 @@
 package com.gohiking.core.wearable.driver.bt
 
+import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals

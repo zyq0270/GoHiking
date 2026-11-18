@@ -1,303 +1,452 @@
 package com.gohiking.core.wearable.driver
 
+import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceConnectionState
+import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
+import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import com.gohiking.core.wearable.driver.bt.BondedListing
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * [HealthDriverRegistry]（DEV-DESIGN §9.3 D-88「厂商驱动注册表」）。
+ * [HealthDriverRegistry] —— **探测认领**的行为契约（DEV-DESIGN §9.3 D-92）。
  *
- * 锁住的是**行为契约**（注册表类 KDoc 里的聚合规则）：
- * ① 单驱动时行为**与直接调驱动完全一致**（不能因为加了注册表就变味）；
- * ② 多驱动时设备取并集、同 `deviceId` 去重（先到先得 = **注册顺序**靠前）；
- * ③ 单个驱动异常**不得中断整体**；
- * ④ 失败原因按**优先级**选（权限缺失 / 蓝牙关闭优先暴露）。
- *
- * ⚠ **并发**（v1.39 / D-90 订正）：各驱动的 `discover()` 并发执行 ⇒
- * 「完成顺序」不再确定 ⇒ 顺序类断言一律用**「注册顺序」**这个确定性口径，
- * 并用 [StubDriver.delayMs] 制造「先注册的后完成」来证明这一点。
+ * 锁住的是「注册表负责**顺序与终止条件**、驱动负责**用自己的服务指纹认领**」这条分工：
+ * ① 认领成功即返回（会话的 `vendorId` 被**强制**写成认领者）；
+ * ② 驱动抛 `UNSUPPORTED`（「不是我的设备」）⇒ **继续试下一个**；
+ * ③ 驱动抛「传输层失败」⇒ **中止本组**、换下一组；
+ * ④ 驱动抛**全局阻塞**（权限 / 蓝牙关 / 未配对）⇒ **立刻中止整个探测**；
+ * ⑤ 全部驱动都 `UNSUPPORTED` ⇒ `NO_SUPPORTED_DRIVER`；
+ * ⑥ 传输层失败且无认领 ⇒ 上报**最后一个失败原因**（不是 `NO_SUPPORTED_DRIVER`）；
+ * ⑦ `claimHint` 排序**确定性**（高分先试；同分按 `vendorId` 升序 —— **不依赖注入顺序**）；
+ * ⑧ `kind` **剪枝**（LE_ONLY 不试 RFCOMM 组、CLASSIC_ONLY 不试 GATT 组、DUAL / UNKNOWN 两组都试）；
+ * ⑨ **失败负缓存**：60 s 内同一地址重复请求直接返回上次结论。
  */
 class HealthDriverRegistryTest {
 
+    // ------------------------------------------------------------------ ① 认领成功
+
     @Test
-    fun `单驱动时发现结果与直接调用该驱动完全一致`() = runTest {
-        val driver = StubDriver(vendorId = "jring", devices = listOf(device("d1", "jring")))
-        val registry = HealthDriverRegistry(listOf(driver))
+    fun `认领成功即返回且会话的 vendorId 被强制写成认领者`() = runTest {
+        val driver = StubDriver(vendorId = "jring")
+        val registry = registryOf(driver)
 
-        val expected = driver.discover()
-        val actual = registry.discover()
+        val session = registry.connect(device(vendorId = null))
 
-        assertEquals(expected, actual)
-        assertEquals(1, actual.devices.size)
-        assertNull(actual.failure)
+        assertEquals("jring", session.vendorId)
+        // ⚠ 会话里的**设备**也要被强制写上 vendorId（认领前是 null）
+        assertEquals("jring", session.device.vendorId)
     }
 
     @Test
-    fun `单驱动时失败原因也与直接调用该驱动完全一致`() = runTest {
-        val driver = StubDriver(vendorId = "jring", failure = DeviceReason.ADAPTER_OFF)
-        val registry = HealthDriverRegistry(listOf(driver))
+    fun `已认领的设备走直连快路径不做探测`() = runTest {
+        val driver = StubDriver(vendorId = "jring")
+        val lister = FakeBondedSource(listOf(meta()))
+        val registry = HealthDriverRegistry(listOf(driver), lister)
 
-        val expected = driver.discover()
-        val actual = registry.discover()
+        val session = registry.connect(device(vendorId = "jring"))
 
-        assertEquals(expected, actual)
-        assertEquals(DeviceReason.ADAPTER_OFF, actual.failure)
+        assertEquals("jring", session.vendorId)
+        // ⚠ 快路径**不查元数据**（不探测）
+        assertEquals(0, lister.metaOfCount)
+        assertEquals(1, driver.connectCount)
+    }
+
+    // ------------------------------------------------- ② UNSUPPORTED ⇒ 试下一个
+
+    @Test
+    fun `驱动抛不支持时继续试下一个驱动`() = runTest {
+        val order = mutableListOf<String>()
+        val notMine = StubDriver(vendorId = "a", failure = DeviceReason.UNSUPPORTED, order = order)
+        val mine = StubDriver(vendorId = "b", order = order)
+        val registry = registryOf(notMine, mine)
+
+        val session = registry.connect(device(vendorId = null))
+
+        assertEquals(listOf("a", "b"), order)
+        assertEquals("b", session.vendorId)
+    }
+
+    // ------------------------------------------- ③ 传输层失败 ⇒ 中止本组换下一组
+
+    @Test
+    fun `传输层失败时中止本组并换到下一组`() = runTest {
+        val order = mutableListOf<String>()
+        // a、b 同属 GATT 组；c 属 RFCOMM 组
+        val failed = StubDriver(vendorId = "a", failure = DeviceReason.DEVICE_NOT_POWERED, order = order)
+        val sameGroup = StubDriver(vendorId = "b", order = order)
+        val nextGroup = StubDriver(vendorId = "c", transport = DeviceTransport.RFCOMM, order = order)
+        val registry = registryOf(failed, sameGroup, nextGroup, kind = BondedDeviceKind.DUAL)
+
+        val session = registry.connect(device(vendorId = null))
+
+        // ⚠ 同组的 b **不被试**（再试只会再吃一次同样的超时）⇒ 直接换到 RFCOMM 组的 c
+        assertEquals(listOf("a", "c"), order)
+        assertEquals(0, sameGroup.connectCount)
+        assertEquals("c", session.vendorId)
+    }
+
+    // ---------------------------------------------- ④ 全局阻塞 ⇒ 立刻中止整个探测
+
+    @Test
+    fun `权限缺失时立刻中止整个探测并原样上报`() = runTest {
+        val order = mutableListOf<String>()
+        val blocked = StubDriver(vendorId = "a", failure = DeviceReason.PERMISSION_MISSING, order = order)
+        val other = StubDriver(vendorId = "b", order = order)
+        val registry = registryOf(blocked, other)
+
+        val reason = expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(DeviceReason.PERMISSION_MISSING, reason)
+        assertEquals(listOf("a"), order)
+        assertEquals(0, other.connectCount)
     }
 
     @Test
-    fun `两个驱动的设备取并集`() = runTest {
-        val jring = StubDriver(vendorId = "jring", devices = listOf(device("d1", "jring")))
-        val huawei = StubDriver(vendorId = "huawei", devices = listOf(device("d2", "huawei")))
+    fun `蓝牙关闭时立刻中止整个探测并原样上报`() = runTest {
+        val order = mutableListOf<String>()
+        val blocked = StubDriver(vendorId = "a", failure = DeviceReason.ADAPTER_OFF, order = order)
+        val other = StubDriver(vendorId = "b", order = order)
+        val registry = registryOf(blocked, other)
 
-        val result = HealthDriverRegistry(listOf(jring, huawei)).discover()
+        val reason = expectFailure { registry.connect(device(vendorId = null)) }
 
-        assertEquals(2, result.devices.size)
-        assertEquals(listOf("d1", "d2"), result.devices.map { it.deviceId })
-        assertNull(result.failure)
+        assertEquals(DeviceReason.ADAPTER_OFF, reason)
+        assertEquals(0, other.connectCount)
     }
 
     @Test
-    fun `同一个 deviceId 去重后只剩一台且取列表顺序靠前驱动的数据`() = runTest {
-        val jring = StubDriver(
-            vendorId = "jring",
-            devices = listOf(device("shared", "jring", modelName = "JRing")),
+    fun `未配对时立刻中止整个探测并原样上报`() = runTest {
+        val order = mutableListOf<String>()
+        val blocked = StubDriver(vendorId = "a", failure = DeviceReason.NOT_PAIRED, order = order)
+        val other = StubDriver(vendorId = "b", order = order)
+        val registry = registryOf(blocked, other)
+
+        val reason = expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(DeviceReason.NOT_PAIRED, reason)
+        assertEquals(0, other.connectCount)
+    }
+
+    // ----------------------------------------- ⑤ 全部不支持 ⇒ NO_SUPPORTED_DRIVER
+
+    @Test
+    fun `全部驱动都不认领时上报没有驱动认领`() = runTest {
+        val order = mutableListOf<String>()
+        val a = StubDriver(vendorId = "a", failure = DeviceReason.UNSUPPORTED, order = order)
+        val b = StubDriver(vendorId = "b", failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = registryOf(a, b)
+
+        val reason = expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(DeviceReason.NO_SUPPORTED_DRIVER, reason)
+        assertEquals(listOf("a", "b"), order)
+    }
+
+    // ------------------------------- ⑥ 传输层失败且无认领 ⇒ 上报最后一个失败原因
+
+    @Test
+    fun `传输层失败且没有驱动认领时上报最后一个失败原因`() = runTest {
+        val order = mutableListOf<String>()
+        val a = StubDriver(vendorId = "a", failure = DeviceReason.DEVICE_NOT_POWERED, order = order)
+        val c = StubDriver(
+            vendorId = "c",
+            transport = DeviceTransport.RFCOMM,
+            failure = DeviceReason.HOST_OCCUPIED,
+            order = order,
         )
-        val huawei = StubDriver(
-            vendorId = "huawei",
-            devices = listOf(device("shared", "huawei", modelName = "Watch")),
+        val registry = registryOf(a, c, kind = BondedDeviceKind.DUAL)
+
+        val reason = expectFailure { registry.connect(device(vendorId = null)) }
+
+        // ⚠ 不是 NO_SUPPORTED_DRIVER（没人认领过）⇒ 上报**更具体**的那个失败原因
+        assertEquals(DeviceReason.HOST_OCCUPIED, reason)
+    }
+
+    // ------------------------------------------------------ ⑦ claimHint 排序确定性
+
+    @Test
+    fun `认领提示高的先试`() = runTest {
+        val order = mutableListOf<String>()
+        // ⚠ 两个驱动都「不是我的设备」⇒ 都会被试 ⇒ 才能看出**顺序**
+        val low = StubDriver(vendorId = "z", claimHintScore = 0, failure = DeviceReason.UNSUPPORTED, order = order)
+        val high = StubDriver(vendorId = "a", claimHintScore = 100, failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = registryOf(low, high)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(listOf("a", "z"), order)
+    }
+
+    @Test
+    fun `认领提示相同则按厂商标识升序试`() = runTest {
+        val order = mutableListOf<String>()
+        val z = StubDriver(vendorId = "z", claimHintScore = 50, failure = DeviceReason.UNSUPPORTED, order = order)
+        val a = StubDriver(vendorId = "a", claimHintScore = 50, failure = DeviceReason.UNSUPPORTED, order = order)
+        val m = StubDriver(vendorId = "m", claimHintScore = 50, failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = registryOf(z, a, m)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        // ⚠ 与**注入顺序**无关（这里注入顺序是 z,a,m ⇒ 排序后必须是 a,m,z）
+        assertEquals(listOf("a", "m", "z"), order)
+    }
+
+    // ------------------------------------------------------------ ⑧ kind 剪枝
+
+    @Test
+    fun `仅低功耗设备不试 RFCOMM 驱动`() = runTest {
+        val order = mutableListOf<String>()
+        val rfcomm = StubDriver(vendorId = "r", transport = DeviceTransport.RFCOMM, order = order)
+        val registry = registryOf(rfcomm, kind = BondedDeviceKind.LE_ONLY)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(0, rfcomm.connectCount)
+    }
+
+    @Test
+    fun `仅经典蓝牙设备不试 GATT 驱动`() = runTest {
+        val order = mutableListOf<String>()
+        val gatt = StubDriver(vendorId = "g", transport = DeviceTransport.GATT, order = order)
+        val registry = registryOf(gatt, kind = BondedDeviceKind.CLASSIC_ONLY)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(0, gatt.connectCount)
+    }
+
+    @Test
+    fun `双模设备两组都试`() = runTest {
+        val order = mutableListOf<String>()
+        val gatt = StubDriver(vendorId = "g", transport = DeviceTransport.GATT, failure = DeviceReason.UNSUPPORTED, order = order)
+        val rfcomm = StubDriver(vendorId = "r", transport = DeviceTransport.RFCOMM, failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = registryOf(gatt, rfcomm, kind = BondedDeviceKind.DUAL)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(1, gatt.connectCount)
+        assertEquals(1, rfcomm.connectCount)
+    }
+
+    @Test
+    fun `类型未知时两组都试`() = runTest {
+        val order = mutableListOf<String>()
+        val gatt = StubDriver(vendorId = "g", transport = DeviceTransport.GATT, failure = DeviceReason.UNSUPPORTED, order = order)
+        val rfcomm = StubDriver(vendorId = "r", transport = DeviceTransport.RFCOMM, failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = registryOf(gatt, rfcomm, kind = BondedDeviceKind.UNKNOWN)
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(1, gatt.connectCount)
+        assertEquals(1, rfcomm.connectCount)
+    }
+
+    // ------------------------------------------------------------ ⑨ 失败负缓存
+
+    @Test
+    fun `失败负缓存让同一地址的重复请求直接返回上次结论`() = runTest {
+        var now = 1_000L
+        val order = mutableListOf<String>()
+        val driver = StubDriver(vendorId = "a", failure = DeviceReason.UNSUPPORTED, order = order)
+        val registry = HealthDriverRegistry(
+            drivers = listOf(driver),
+            lister = FakeBondedSource(listOf(meta())),
+            clock = { now },
         )
 
-        val result = HealthDriverRegistry(listOf(jring, huawei)).discover()
+        val first = expectFailure { registry.connect(device(vendorId = null)) }
+        val second = expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(DeviceReason.NO_SUPPORTED_DRIVER, first)
+        assertEquals(DeviceReason.NO_SUPPORTED_DRIVER, second)
+        // ⚠ 第二次**没有再连**（负缓存命中 ⇒ 不吃探测耗时）
+        assertEquals(1, driver.connectCount)
+    }
+
+    @Test
+    fun `失败负缓存过期后重新探测`() = runTest {
+        var now = 1_000L
+        val driver = StubDriver(vendorId = "a", failure = DeviceReason.UNSUPPORTED)
+        val registry = HealthDriverRegistry(
+            drivers = listOf(driver),
+            lister = FakeBondedSource(listOf(meta())),
+            clock = { now },
+        )
+
+        expectFailure { registry.connect(device(vendorId = null)) }
+        now += 61_000L // 超过 60 s
+        expectFailure { registry.connect(device(vendorId = null)) }
+
+        assertEquals(2, driver.connectCount)
+    }
+
+    @Test
+    fun `认领成功不被负缓存`() = runTest {
+        var now = 1_000L
+        val driver = StubDriver(vendorId = "a")
+        val registry = HealthDriverRegistry(
+            drivers = listOf(driver),
+            lister = FakeBondedSource(listOf(meta())),
+            clock = { now },
+        )
+
+        registry.connect(device(vendorId = null))
+        registry.connect(device(vendorId = null))
+
+        // ⚠ **成功必须真连**（缓存成功会挡住「设备刚上电」这种真实恢复）
+        assertEquals(2, driver.connectCount)
+    }
+
+    // ------------------------------------------------------------------ 发现
+
+    @Test
+    fun `发现只读已配对设备且 vendorId 尚未认领`() = runTest {
+        val registry = registryOf(StubDriver(vendorId = "jring"))
+
+        val result = registry.discover()
 
         assertEquals(1, result.devices.size)
-        assertEquals("JRing", result.devices.first().modelName)
-        assertEquals("jring", result.devices.first().vendorId)
-    }
-
-    @Test
-    fun `全部失败时取优先级最高的失败原因`() = runTest {
-        val unknown = StubDriver(vendorId = "a", failure = DeviceReason.UNKNOWN)
-        val permission = StubDriver(vendorId = "b", failure = DeviceReason.PERMISSION_MISSING)
-
-        val result = HealthDriverRegistry(listOf(unknown, permission)).discover()
-
-        assertEquals(DeviceReason.PERMISSION_MISSING, result.failure)
-        assertTrue(result.devices.isEmpty())
-    }
-
-    @Test
-    fun `权限缺失优先于蓝牙关闭且与驱动顺序无关`() = runTest {
-        val permission = StubDriver(vendorId = "a", failure = DeviceReason.PERMISSION_MISSING)
-        val adapterOff = StubDriver(vendorId = "b", failure = DeviceReason.ADAPTER_OFF)
-
-        val forward = HealthDriverRegistry(listOf(permission, adapterOff)).discover()
-        val backward = HealthDriverRegistry(listOf(adapterOff, permission)).discover()
-
-        assertEquals(DeviceReason.PERMISSION_MISSING, forward.failure)
-        assertEquals(DeviceReason.PERMISSION_MISSING, backward.failure)
-    }
-
-    @Test
-    fun `蓝牙关闭优先于未配对与未知原因`() = runTest {
-        val adapterOff = StubDriver(vendorId = "a", failure = DeviceReason.ADAPTER_OFF)
-        val notPaired = StubDriver(vendorId = "b", failure = DeviceReason.NOT_PAIRED)
-        val unknown = StubDriver(vendorId = "c", failure = DeviceReason.UNKNOWN)
-
-        val result = HealthDriverRegistry(listOf(notPaired, unknown, adapterOff)).discover()
-
-        assertEquals(DeviceReason.ADAPTER_OFF, result.failure)
-    }
-
-    @Test
-    fun `任一驱动扫到设备则整体成功`() = runTest {
-        val failing = StubDriver(vendorId = "a", failure = DeviceReason.PERMISSION_MISSING)
-        val found = StubDriver(vendorId = "b", devices = listOf(device("d1", "b")))
-
-        val result = HealthDriverRegistry(listOf(failing, found)).discover()
-
-        assertEquals(1, result.devices.size)
+        val device = result.devices.first()
+        assertNull("尚未认领 ⇒ vendorId 必须是 null", device.vendorId)
+        assertEquals("Test Device", device.modelName)
+        assertEquals("AA:BB:CC:DD:EE:01", device.identity?.address)
+        assertTrue(device.capabilities.isEmpty())
         assertNull(result.failure)
     }
 
     @Test
-    fun `某个驱动抛异常不影响其它驱动的设备且异常不外泄`() = runTest {
-        val boom = StubDriver(vendorId = "boom", error = IllegalStateException("boom"))
-        val ok = StubDriver(vendorId = "ok", devices = listOf(device("d1", "ok")))
+    fun `发现透传列举失败原因`() = runTest {
+        val registry = HealthDriverRegistry(
+            drivers = listOf(StubDriver(vendorId = "jring")),
+            lister = FakeBondedSource(emptyList(), failure = DeviceReason.NOT_PAIRED),
+        )
 
-        val result = HealthDriverRegistry(listOf(boom, ok)).discover()
-
-        assertEquals(1, result.devices.size)
-        assertEquals("d1", result.devices.first().deviceId)
-        assertNull(result.failure)
-    }
-
-    @Test
-    fun `抛异常的驱动视作未知原因`() = runTest {
-        val boom = StubDriver(vendorId = "boom", error = IllegalStateException("boom"))
-
-        val result = HealthDriverRegistry(listOf(boom)).discover()
+        val result = registry.discover()
 
         assertTrue(result.devices.isEmpty())
-        assertEquals(DeviceReason.UNKNOWN, result.failure)
+        assertEquals(DeviceReason.NOT_PAIRED, result.failure)
     }
 
     @Test
-    fun `所有驱动都成功但没设备时失败原因为扫不到`() = runTest {
-        val a = StubDriver(vendorId = "a")
-        val b = StubDriver(vendorId = "b")
+    fun `设备标识只按地址派生与认领前后一致`() = runTest {
+        val registry = registryOf(StubDriver(vendorId = "jring"))
 
-        val result = HealthDriverRegistry(listOf(a, b)).discover()
+        val listed = registry.discover().devices.first()
+        val session = registry.connect(listed)
 
-        assertTrue(result.devices.isEmpty())
-        assertEquals(DeviceReason.NOT_DISCOVERABLE, result.failure)
-    }
-
-    @Test
-    fun `driverFor 命中返回对应驱动`() {
-        val jring = StubDriver(vendorId = "jring")
-        val huawei = StubDriver(vendorId = "huawei")
-        val registry = HealthDriverRegistry(listOf(jring, huawei))
-
-        val found = registry.driverFor("huawei")
-
-        assertNotNull(found)
-        assertEquals(huawei, found)
-    }
-
-    @Test
-    fun `driverFor 未命中返回 null`() {
-        val registry = HealthDriverRegistry(listOf(StubDriver(vendorId = "jring")))
-
-        assertNull(registry.driverFor("huawei"))
+        // ⚠ 认领前后必须是**同一个 id** ⇒ 不能把厂商标识掺进 id
+        assertEquals(listed.deviceId, session.device.deviceId)
     }
 
     @Test
     fun `vendorIds 列出全部已注册厂商`() {
-        val registry = HealthDriverRegistry(
-            listOf(StubDriver(vendorId = "jring"), StubDriver(vendorId = "huawei")),
-        )
+        val registry = registryOf(StubDriver(vendorId = "jring"), StubDriver(vendorId = "huawei"))
 
         assertEquals(setOf("jring", "huawei"), registry.vendorIds)
     }
 
     @Test
-    fun `每个驱动的发现都被调用一次`() = runTest {
-        val first = StubDriver(vendorId = "a")
-        val second = StubDriver(vendorId = "b")
+    fun `driverFor 命中返回对应驱动未命中返回 null`() {
+        val jring = StubDriver(vendorId = "jring")
+        val registry = registryOf(jring)
 
-        HealthDriverRegistry(listOf(first, second)).discover()
-
-        assertEquals(1, first.discoverCount)
-        assertEquals(1, second.discoverCount)
+        assertEquals(jring, registry.driverFor("jring"))
+        assertNull(registry.driverFor("huawei"))
     }
 
-    @Test
-    fun `并发完成顺序不同但结果顺序仍按注册顺序`() = runTest {
-        // ⚠ 慢的那个先注册 ⇒ 但它**后完成** ⇒ 结果顺序仍必须是「注册顺序」
-        val slow = StubDriver(vendorId = "a", devices = listOf(device("d1", "a")), delayMs = 1_000L)
-        val fast = StubDriver(vendorId = "b", devices = listOf(device("d2", "b")), delayMs = 0L)
+    // ------------------------------------------------------------------ 辅助
 
-        val result = HealthDriverRegistry(listOf(slow, fast)).discover()
+    private fun registryOf(
+        vararg drivers: HealthDriver,
+        kind: BondedDeviceKind = BondedDeviceKind.LE_ONLY,
+    ): HealthDriverRegistry = HealthDriverRegistry(
+        drivers = drivers.toList(),
+        lister = FakeBondedSource(listOf(meta(kind = kind))),
+    )
 
-        assertEquals(listOf("d1", "d2"), result.devices.map { it.deviceId })
-    }
+    private fun meta(kind: BondedDeviceKind = BondedDeviceKind.LE_ONLY) = BondedDeviceMeta(
+        address = "AA:BB:CC:DD:EE:01",
+        name = "Test Device",
+        kind = kind,
+    )
 
-    @Test
-    fun `并发完成顺序不同时去重仍取注册顺序靠前的驱动`() = runTest {
-        val slow = StubDriver(
-            vendorId = "a",
-            devices = listOf(device("shared", "a", modelName = "A")),
-            delayMs = 1_000L,
-        )
-        val fast = StubDriver(
-            vendorId = "b",
-            devices = listOf(device("shared", "b", modelName = "B")),
-            delayMs = 0L,
-        )
-
-        val result = HealthDriverRegistry(listOf(slow, fast)).discover()
-
-        assertEquals(1, result.devices.size)
-        assertEquals("A", result.devices.first().modelName)
-        assertEquals("a", result.devices.first().vendorId)
-    }
-
-    @Test
-    fun `各驱动的发现并发执行总耗时取最大值而不是相加`() = runTest {
-        val slow = StubDriver(vendorId = "a", delayMs = 1_000L)
-        val fast = StubDriver(vendorId = "b", delayMs = 500L)
-
-        HealthDriverRegistry(listOf(slow, fast)).discover()
-
-        // ⚠ 并发 ⇒ 虚拟时间只走最慢的那条（1000 ms）；串行会是 1500 ms
-        assertEquals(1_000L, testScheduler.currentTime)
-    }
-
-    @Test
-    fun `驱动抛取消异常时向上抛而不是降级为未知`() = runTest {
-        val boom = StubDriver(vendorId = "boom", error = CancellationException("cancelled"))
-        val ok = StubDriver(vendorId = "ok", devices = listOf(device("d1", "ok")))
-
-        var thrown: Throwable? = null
-        try {
-            HealthDriverRegistry(listOf(boom, ok)).discover()
-        } catch (e: CancellationException) {
-            thrown = e
-        }
-
-        assertNotNull("取消必须向上抛，不得降级为 UNKNOWN", thrown)
-    }
-
-    /** 造一台指定 id / 厂商的设备。 */
     private fun device(
-        deviceId: String,
-        vendorId: String,
-        modelName: String = "Model-$deviceId",
-    ): HealthDevice = HealthDevice(
-        deviceId = deviceId,
+        address: String = "AA:BB:CC:DD:EE:01",
+        vendorId: String?,
+    ) = HealthDevice(
+        deviceId = "id-$address",
         vendorId = vendorId,
-        modelName = modelName,
-        identity = null,
-        firmwareVersion = 1,
-        capabilities = setOf(HealthCapability.HEART_RATE),
+        modelName = "Test Device",
+        identity = DeviceIdentity(
+            address = address,
+            serial = null,
+            vendorCode = null,
+            productCode = null,
+        ),
+        firmwareVersion = null,
+        capabilities = emptySet(),
         connection = DeviceConnectionState.IDLE,
     )
 
-    /**
-     * 可编排的假驱动：能返回设备 / 失败原因，也能**抛异常**（[FakeHealthDriver] 编不出异常）。
-     *
-     * @property delayMs 模拟该驱动**慢**（并发时后完成）—— 用于确定性地断言
-     *   「结果顺序按注册顺序」而不是「按完成顺序」。
-     */
+    /** 跑一段会抛 [DeviceConnectionException] 的代码，返回它携带的原因。 */
+    private suspend fun expectFailure(block: suspend () -> Unit): DeviceReason {
+        try {
+            block()
+        } catch (e: DeviceConnectionException) {
+            return e.reason
+        }
+        fail("期望抛出 DeviceConnectionException")
+        return DeviceReason.UNKNOWN
+    }
+
+    /** 可编排的假驱动（能抛指定原因、能记调用顺序）。 */
     private class StubDriver(
         override val vendorId: String,
-        private val devices: List<HealthDevice> = emptyList(),
+        override val transport: DeviceTransport = DeviceTransport.GATT,
+        private val claimHintScore: Int = 0,
         private val failure: DeviceReason? = null,
-        private val error: Throwable? = null,
-        private val delayMs: Long = 0L,
+        private val order: MutableList<String>? = null,
     ) : HealthDriver {
 
-        /** discover() 的调用次数（断言用）。 */
-        var discoverCount: Int = 0
+        /** connect() 的调用次数。 */
+        var connectCount: Int = 0
             private set
 
-        override suspend fun discover(): DeviceDiscoveryResult {
-            discoverCount++
-            if (delayMs > 0L) delay(delayMs)
-            error?.let { throw it }
-            return DeviceDiscoveryResult(devices = devices, failure = failure)
-        }
+        override fun claimHint(meta: BondedDeviceMeta): Int = claimHintScore
 
-        override suspend fun connect(device: HealthDevice): DeviceSession =
-            FakeHealthSession(device = device)
+        override suspend fun connect(device: HealthDevice): DeviceSession {
+            connectCount++
+            order?.add(vendorId)
+            failure?.let { throw DeviceConnectionException(it, "stub 失败：$it") }
+            return FakeHealthSession(device = device)
+        }
+    }
+
+    /** 假已配对设备来源（可数 `metaOf` 的调用次数）。 */
+    private class FakeBondedSource(
+        private val devices: List<BondedDeviceMeta>,
+        private val failure: DeviceReason? = null,
+    ) : BondedDeviceSource {
+
+        /** metaOf() 的调用次数（断言「快路径不探测」用）。 */
+        var metaOfCount: Int = 0
+            private set
+
+        override suspend fun list(): BondedListing = BondedListing(devices, failure)
+
+        override suspend fun metaOf(address: String): BondedDeviceMeta? {
+            metaOfCount++
+            return devices.firstOrNull { it.address == address }
+        }
     }
 }

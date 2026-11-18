@@ -33,9 +33,13 @@ interface BleGattClient {
     /**
      * 建立 GATT 连接并完成**服务发现**；成功返回 true。
      *
-     * 失败不抛异常，返回 false（权限被撤销 / 蓝牙关闭 / 服务发现失败都归到 false）。
+     * 失败不抛异常，返回 false（权限被撤销 / 蓝牙关闭 / 服务发现失败 / 超时都归到 false）。
+     *
+     * @param timeoutMs 连接超时上限（默认 [ConnectTimeouts.GATT_CONNECT_MS] = 8 s）。
+     *   ⚠ **超时实现在传输层内部** —— 不要在驱动层再包一层，否则会对同一个
+     *   `BluetoothGatt` 关两次（取消时已经关过一次）。
      */
-    suspend fun connect(): Boolean
+    suspend fun connect(timeoutMs: Long = ConnectTimeouts.GATT_CONNECT_MS): Boolean
 
     /**
      * 写特征值（**字节原样发出** —— 本层不做任何协议编解码）。

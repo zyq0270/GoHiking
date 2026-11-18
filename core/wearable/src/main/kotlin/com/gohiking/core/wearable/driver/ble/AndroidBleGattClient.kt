@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -89,14 +90,29 @@ class AndroidBleGattClient(
     override val catalog: BleGattServiceCatalog?
         get() = catalogRef.get()
 
-    override suspend fun connect(): Boolean {
+    /**
+     * 建立 GATT 连接并完成服务发现。
+     *
+     * ⚠ **超时实现在传输层内部**（这里），**不要在驱动层包** ——
+     * 否则会 `close()` 两次同一个 `BluetoothGatt`（`invokeOnCancellation` 已经关过一次）。
+     */
+    override suspend fun connect(timeoutMs: Long): Boolean {
         val adapter = bluetoothAdapter() ?: return false
         if (!adapter.isEnabled) return false
         // 新一次连接 ⇒ 清掉「已主动断开」标志并自增代次（旧连接的迟到回调一律作废）
         closed.set(false)
         val myEpoch = epoch.incrementAndGet()
         return try {
-            connectGatt(myEpoch)
+            // ⚠ 超时 ⇒ 取消挂起的连接 ⇒ `invokeOnCancellation` 会关掉 gatt ⇒ 视为连接失败
+            val connected = withTimeoutOrNull(timeoutMs) { connectGatt(myEpoch) }
+            if (connected == null) {
+                // ⚠ 超时 ⇒ 作废迟到的回调（与 close() 同款语义）+ 关掉连接
+                epoch.incrementAndGet()
+                closeGatt()
+                false
+            } else {
+                connected
+            }
         } catch (e: SecurityException) {
             // 权限在运行时被撤销（Android 12+ 的「附近设备」权限）
             Timber.w(e, "BLE 连接被拒：权限可能已被撤销")
@@ -180,13 +196,12 @@ class AndroidBleGattClient(
         closed.set(true)
         // 自增代次：本次连接之后迟到的回调一律作废
         epoch.incrementAndGet()
-        val gatt = gattRef.getAndSet(null)
         catalogRef.set(null)
         // 让在途的挂起操作立刻收场（否则连接 / 读写会一直挂着，调用方拿不到结果）
         resumeConnect(false)
         pendingWrite.getAndSet(null)?.resume(false)
         pendingRead.getAndSet(null)?.resume(null)
-        closeGatt(gatt)
+        closeGatt()
     }
 
     private suspend fun connectGatt(myEpoch: Long): Boolean = suspendCancellableCoroutine { continuation ->
@@ -201,7 +216,7 @@ class AndroidBleGattClient(
         pendingConnect.set(continuation)
         continuation.invokeOnCancellation {
             pendingConnect.compareAndSet(continuation, null)
-            closeGatt(gatt)
+            closeGatt()
         }
     }
 
@@ -498,8 +513,14 @@ class AndroidBleGattClient(
         continuation.resume(success)
     }
 
-    private fun closeGatt(gatt: BluetoothGatt?) {
-        if (gatt == null) return
+    /**
+     * 关闭 GATT 连接（**幂等**）。
+     *
+     * ⚠ 幂等是必须的：超时取消时 `invokeOnCancellation` 已经关过一次，
+     * 再关一次就是对同一个 `BluetoothGatt` 调两次 `close()`。
+     */
+    private fun closeGatt() {
+        val gatt = gattRef.getAndSet(null) ?: return
         try {
             gatt.disconnect()
             gatt.close()

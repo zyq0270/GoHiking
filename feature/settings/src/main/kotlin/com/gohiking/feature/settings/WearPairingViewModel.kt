@@ -15,9 +15,11 @@ import kotlinx.coroutines.launch
 /**
  * 配对流程的状态机（WEARABLE §9.3）。
  *
- * 四个子态：权限 → 扫描 → 配对 → 失败；扫不到是扫描态的一个终态（Empty）。
+ * 四个子态：权限 → **列举已配对设备** → 配对 → 失败；没有设备是列举态的一个终态（Empty）。
  * 失败**必须带原因**（[DeviceReason]）—— UI 按 `wear_reason_*` 映射短句 + 行动句，
  * 不允许只说「连接失败」（DEV §1.6：原因由 core 给，文案在 UI 映射）。
+ *
+ * ⚠ **不再扫描 BLE**（D-92）⇒ 原「Scanning」态改为「Listing」（列举系统已配对设备）。
  */
 class WearPairingViewModel(
     private val health: HealthRepository,
@@ -25,22 +27,22 @@ class WearPairingViewModel(
 
     /** 配对流程的子态。 */
     sealed interface Phase {
-        /** 需要蓝牙权限（还没开始扫描）。 */
+        /** 需要蓝牙权限（还没开始列举）。 */
         data object Permission : Phase
 
-        /** 正在扫描。 */
-        data object Scanning : Phase
+        /** 正在列举系统已配对设备。 */
+        data object Listing : Phase
 
-        /** 扫到了设备（可点其中一台开始配对）。 */
+        /** 列到了设备（可点其中一台开始配对）。 */
         data class Found(val devices: List<HealthDevice>) : Phase
 
-        /** 正在配对。 */
+        /** 正在配对（探测认领中）。 */
         data class Pairing(val device: HealthDevice) : Phase
 
         /** 配对失败（带原因）。 */
         data class Failed(val reason: DeviceReason) : Phase
 
-        /** 扫不到设备（[reason] 可空 = 不知道原因）。 */
+        /** 没有已配对设备（[reason] 可空 = 不知道原因）。 */
         data class Empty(val reason: DeviceReason?) : Phase
 
         /** 配对成功 ⇒ 回设备列表。 */
@@ -50,7 +52,7 @@ class WearPairingViewModel(
     private val _phase = MutableStateFlow<Phase>(Phase.Permission)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-    /** 扫描结果（供 UI 显示"找到 N 台设备"）。 */
+    /** 列举结果（供 UI 显示"找到 N 台设备"）。 */
     private val _foundCount = MutableStateFlow(0)
     val foundCount: StateFlow<Int> = _foundCount.asStateFlow()
 
@@ -58,9 +60,9 @@ class WearPairingViewModel(
     private val _pairedDevice = MutableStateFlow<HealthDevice?>(null)
     val pairedDevice: StateFlow<HealthDevice?> = _pairedDevice.asStateFlow()
 
-    /** 开始扫描。 */
+    /** 开始列举已配对设备。 */
     fun scan() {
-        _phase.value = Phase.Scanning
+        _phase.value = Phase.Listing
         _foundCount.value = 0
         viewModelScope.launch {
             val result = runCatching { health.discover() }

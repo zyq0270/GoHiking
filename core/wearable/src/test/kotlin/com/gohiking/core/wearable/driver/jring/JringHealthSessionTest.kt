@@ -179,7 +179,7 @@ private class FakeRingTransport : RingTransport {
     var disconnected: Boolean = false
         private set
 
-    override suspend fun connect(): Boolean = true
+    override suspend fun connect(timeoutMs: Long): RingConnectOutcome = RingConnectOutcome.CONNECTED
 
     override suspend fun write(frame: ByteArray): Boolean = true
 

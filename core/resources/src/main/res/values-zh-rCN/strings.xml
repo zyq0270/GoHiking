@@ -680,8 +680,6 @@
     <string name="wear_reason_permission_fix">在系统设置里允许「附近设备」</string>
     <string name="wear_reason_adapter">蓝牙已关闭</string>
     <string name="wear_reason_adapter_fix">打开手机蓝牙后再试</string>
-    <string name="wear_reason_notfound">扫不到设备</string>
-    <string name="wear_reason_notfound_fix">让设备靠近手机，并确认它已经开机</string>
     <string name="wear_reason_notpaired">设备还没有配对</string>
     <string name="wear_reason_notpaired_fix">先在设备的官方 App 里完成配对</string>
     <string name="wear_reason_bound">设备绑在另一台手机上</string>
@@ -727,23 +725,23 @@
     <!-- 配对流程（§9.3） -->
     <string name="wear_device_pair_title">添加设备</string>
     <string name="wear_pair_permission_title">需要蓝牙权限</string>
-    <string name="wear_pair_permission_desc">搜索手环、戒指和手表需要「附近设备」权限。</string>
-    <string name="wear_pair_permission_location_hint">在 Android 11 及更早的系统上，定位权限要改成「精确位置」，否则扫不到任何设备。</string>
-    <string name="wear_pair_permission_allow">允许扫描</string>
+    <string name="wear_pair_permission_desc">读取已配对的蓝牙设备需要「附近设备」权限。</string>
+    <string name="wear_pair_permission_location_hint">Android 11 及更早的系统不需要额外权限。</string>
+    <string name="wear_pair_permission_allow">允许</string>
     <string name="wear_pair_permission_open_settings">去系统设置</string>
-    <string name="wear_pair_scanning_title">正在搜索附近的设备…</string>
-    <string name="wear_pair_scanning_hint">请戴上设备，并让它靠近手机。</string>
-    <string name="wear_pair_found_count">找到 %1$d 台设备</string>
+    <string name="wear_pair_scanning_title">正在读取已配对设备…</string>
+    <string name="wear_pair_scanning_hint">在手机蓝牙设置里配对过的设备会显示在这里。</string>
+    <string name="wear_pair_found_count">已配对 %1$d 台设备</string>
     <string name="wear_pair_signal">信号 %1$d</string>
     <string name="wear_pair_stop">停止搜索</string>
-    <string name="wear_pair_again">重新搜索</string>
+    <string name="wear_pair_again">刷新</string>
     <string name="wear_pair_btn">配对</string>
     <string name="wear_pair_pairing">正在配对…</string>
     <string name="wear_pair_pairing_hint">如果设备有提示，请在它上面确认配对。</string>
     <string name="wear_pair_failed_title">配对失败</string>
     <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成配对。</string>
-    <string name="wear_pair_empty_title">没找到设备</string>
-    <string name="wear_pair_empty_desc">确认设备已开机、没有被其他应用占用，然后重新搜索。</string>
+    <string name="wear_pair_empty_title">还没有已配对的设备</string>
+    <string name="wear_pair_empty_desc">先在设备的官方 App 里完成配对，再回到这里。</string>
     <string name="wear_pair_success">配对成功</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">设备详情</string>

@@ -15,6 +15,8 @@ package com.gohiking.core.wearable.domain
  * @property firmwareVersion 固件版本；未知时为 null。
  * @property capabilities 该设备**已映射的健康能力**（表盘 / 通知 / 门禁卡类位不映射，§3.1）。
  * @property connection 当前连接状态。
+ * @property bondKind 设备的**系统传输类型**（已配对设备才有 ⇒ 其它来源为 null）——
+ *   配对页用它显示「这台设备支持哪种传输」，**未认领时**显示的就是它（不是 vendorId）。
  */
 data class HealthDevice(
     val deviceId: String,
@@ -24,6 +26,7 @@ data class HealthDevice(
     val firmwareVersion: Int?,
     val capabilities: Set<HealthCapability>,
     val connection: DeviceConnectionState,
+    val bondKind: BondedDeviceKind? = null,
 )
 
 /**

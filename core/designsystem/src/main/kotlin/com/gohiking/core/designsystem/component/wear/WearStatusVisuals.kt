@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -47,7 +46,6 @@ fun DeviceConnectionState.statusIcon(): ImageVector = when (this) {
 fun DeviceReason.reasonIcon(): ImageVector = when (this) {
     DeviceReason.PERMISSION_MISSING -> Icons.Filled.Lock
     DeviceReason.ADAPTER_OFF -> Icons.Filled.BluetoothDisabled
-    DeviceReason.NOT_DISCOVERABLE -> Icons.Filled.SearchOff
     DeviceReason.NOT_PAIRED -> Icons.Filled.LinkOff
     DeviceReason.NOT_BOUND_TO_THIS_PHONE -> Icons.Filled.PhoneAndroid
     DeviceReason.HOST_OCCUPIED -> Icons.Filled.Apps

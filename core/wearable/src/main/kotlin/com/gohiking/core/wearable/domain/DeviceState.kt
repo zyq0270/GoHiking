@@ -47,14 +47,11 @@ enum class DeviceConnectionState {
  * `wear_reason_*` 键，§9.0.3），core 层不放展示文案（DEV §1.6）。
  */
 enum class DeviceReason {
-    /** 运行时权限未授予（`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`）。 */
+    /** 运行时权限未授予（`BLUETOOTH_CONNECT`）。 */
     PERMISSION_MISSING,
 
     /** 蓝牙关闭。 */
     ADAPTER_OFF,
-
-    /** 扫不到（可能在充电 / 不在佩戴 / 已被占用）。 */
-    NOT_DISCOVERABLE,
 
     /** 未配对 / 未绑定。 */
     NOT_PAIRED,
@@ -70,7 +67,6 @@ enum class DeviceReason {
 
     /** 协议 / 固件版本不受支持（私有协议无版本协商 ⇒ 未知版本降级为 UNSUPPORTED，§13 陷阱 11）。 */
     UNSUPPORTED,
-
     /**
      * **没有任何驱动认领这台设备**（设备连得上、但没人认识它）。
      *
