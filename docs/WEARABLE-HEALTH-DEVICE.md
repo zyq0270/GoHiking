@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.13 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层 / HiChain3 握手流程**已落地；**截至 v2.13 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」，**v2.13 补「华为专有协议的鉴权流程口径」**（D2a：HiChain3 握手流程 + KDF 链，**只做协议层，不接传输层**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 文档版本 | v2.14 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层 / HiChain3 握手流程 / 驱动与会话**已落地；**截至 v2.14 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」，v2.13 补「华为专有协议的鉴权流程口径」（D2a：HiChain3 握手流程 + KDF 链，**只做协议层，不接传输层**），**v2.14 补「华为驱动的已知与未知边界」**（D2b：驱动 + 会话 + DI 接线，**链路已通、业务命令语义待确认**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.43** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.44** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -259,7 +259,8 @@ core:common（GhResult / GhError / Formatters）
 | `core/wearable/driver/ble/ConnectTimeouts.kt` | **连接超时的唯一口径**（DEV §9.3 D-91）：GATT / RFCOMM 各 **8 s**（真实连接 1~3 s ⇒ 留足余量）。⚠ **不要把超时散落到各驱动里**（= N 份各自漂移的 magic number） |
 | `core/wearable/driver/ble/BleGattCatalogProbe.kt` | **GATT 服务目录探测**（DEV §9.3 D-91）：连一次、取目录、**立刻断开**；**复用** `AndroidBleGattClient` 不重复写 GATT 逻辑。⚠ **绝不能挂在列表渲染 / `discover()` 路径上**（每次探测 = 一次真实 GATT 连接，1~8 s） |
 | `core/wearable/driver/rfcomm/` | **经典蓝牙（RFCOMM / SPP）传输层**（DEV §9.3 D-93，与 `driver/ble/` **平级**）：`RfcommTransport`（接口：`connect(timeoutMs)` / `write(bytes)` / `incoming(): Flow<ByteArray>` / `close()`）+ `AndroidRfcommTransport`（`createRfcommSocketToServiceRecord` → `BluetoothSocket`；服务 UUID `82ff3820-8411-400c-b85a-55bdb32cf060`）。**口径见 §5.5** |
-| `core/wearable/driver/huawei/` | **华为专有协议编解码层**（DEV §9.3 D-93，**厂商私有包**）：`HuaweiFrameCodec`（5A 帧 / CRC16 / 字节流拆帧 / 分片重组）+ `HuaweiTlv`（tag + VarInt + value）+ `HuaweiCrypto`（SHA-256 / HMAC / HKDF / AES-GCM）。**全部纯 Kotlin、零 Android 依赖 ⇒ 可 JVM 单测**。**口径见 §5.5** |
+| `core/wearable/driver/huawei/` | **华为专有协议编解码层**（DEV §9.3 D-93，**厂商私有包**）：`HuaweiFrameCodec`（5A 帧 / CRC16 / 字节流拆帧 / 分片重组）+ `HuaweiTlv`（tag + VarInt + value）+ `HuaweiCrypto`（SHA-256 / HMAC / HKDF / AES-GCM）+ `HuaweiJson`（最小有序 JSON）+ `HuaweiChannel`（通道接口）+ `HuaweiLinkParams` / `HuaweiPinCode` / `HuaweiHiChain` / `HuaweiSessionKeys` / `HuaweiCryptoChannel` / `HuaweiHandshake`（握手流程）。**口径见 §5.5 ~ §5.7** |
+| `core/wearable/driver/huawei/HuaweiHealthDriver.kt` + `HuaweiSession.kt` | **华为驱动与会话**（DEV §9.3 D-95）：`HuaweiHealthDriver`（`vendorId = "huawei-watch"`、`transport = RFCOMM`、`claimHint` 名字含 `watch`/`gt`/`band` ⇒ 100）+ `HuaweiSession`（`DeviceSession` 实现）+ `HuaweiRfcommChannel`（字节流 ⇄ 整帧）。**口径见 §5.7「已知与未知边界」** |
 | `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。⚠ **v2.11 删掉了 `BLUETOOTH_SCAN`**（不再扫描 BLE ⇒ 不需要「附近设备」里的扫描权限；Android ≤ 11 读 bond 列表也**不需要运行时权限**）。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
@@ -733,6 +734,51 @@ dataKey    = HKDF-SHA256( sessionKey, salt = randSelf||randPeer, info = "hichain
 ⇒ 单测改用**自洽的假设备**（按规格公式**独立重算**）⇒ 证明的是**接线正确**
 （哪个字节进哪个公式、message 怎么拼、两种顺序的兜底能生效），**不是**「真机上的绝对值一致」。
 ⇒ **D2b 拿到真机 pin code 后必须补一次真机回归**。
+
+### 5.7 华为驱动的**已知与未知边界**（D2b）
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-95**。落位 `driver/huawei/`（驱动 + 会话）与 `driver/rfcomm/`（传输层）。
+
+#### 5.7.1 已经打通的
+
+| 项 | 状态 |
+| --- | --- |
+| **RFCOMM 连接**（服务 `82ff3820-8411-400c-b85a-55bdb32cf060`） | ✅ 传输层就绪（超时 8 s） |
+| **HiChain3 握手**（0x0101 / 0x012C / 0x0133 / 0x0128 四步 + KDF） | ✅ 协议层就绪（PC 上用假通道验过） |
+| **加密数据通道**（`0x7c`/`0x7d`/`0x7e`） | ✅ 加解密就绪 |
+| **被注册表认领**（`vendorId = "huawei-watch"`、`transport = RFCOMM`） | ✅ 一条 `@Binds @IntoSet` 即可 |
+
+#### 5.7.2 还没弄清的（**不编造**）
+
+| 项 | 状态 | 现在的行为 |
+| --- | --- | --- |
+| **业务命令的语义**（健康数据在哪条命令里、字段怎么编码） | ❌ **未确证**（真实载荷从未解密过） | **命令表为空** ⇒ 未知命令**只记一条日志**（命令字 + 长度，**不记载荷内容**）、**不产出样本** |
+| **开测量**（要不要发命令才能开始推数据） | ❌ 没有确证过的命令 | `startMeasurement` 一律返回 `false` ⇒ **不假装开了** |
+| **本机 authId** | ⚠ 用 `SHA-256(ANDROID_ID)` 前 16 位（**跨会话稳定** ⇒ 重连能过） | 若手表侧存的是**华为账号体系**的 authId ⇒ 需换一套（T3 真机复测的检查点） |
+| **`linkLost`（断链信号）** | ⚠ 通道接口没有断链信号 | 会话用 `emptyFlow()` ⇒ **断链不会触发上层重连**（真机复测遗留项） |
+
+⚠ **PRD 红线：数据不编造** —— 产出**猜出来**的样本比没有样本**更糟**（用户会以为设备在测、界面却一直是「—」）。
+⇒ 命令表留空 + 只记日志，**确证一条就登记一条**（会话代码不用改）。
+
+#### 5.7.3 认领失败必须释放传输层
+
+SPI 的隐含契约：注册表认领失败后会**接着试别的驱动** ⇒ 这时若华为的 RFCOMM 连接还占着
+（**BLE / RFCOMM 都是单连接资源**），下一个驱动就**连不上**。
+⇒ 驱动在**任何失败路径**上都要 `channel.close()`（`HuaweiHealthDriver.connect` 已兜住）。
+
+#### 5.7.4 真机验证靠日志（**关键字前缀固定 `wearable.huawei.`**）
+
+| 关键字 | 内容 |
+| --- | --- |
+| `wearable.huawei.step` | `0101 deviceSupportType=4 authVersion=1 mtu=990` |
+| `wearable.huawei.step` | `012c pinCodeLen=16 decrypt=ok` |
+| `wearable.huawei.step` | `0128 token=OK` / `token=MISMATCH` |
+| `wearable.huawei.step` | `0128 returnCodeMac=OK` / `MISMATCH` |
+| `wearable.huawei.step` | `done`（握手完成） |
+| `wearable.huawei.frame` | 未知命令字 + 长度（**不含载荷内容**） |
+| `wearable.huawei.fail` | 失败原因（`DeviceReason` + 一句话） |
+
+⚠ **绝不打印密钥材料**（pinCode / psk / sessionKey / dataKey 的**值**）—— 只打**长度**与**校验结果**。
 
 ---
 
@@ -1992,6 +2038,33 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.14 (2026-11-18)
+
+- **变更类型**：新增（华为驱动与会话 + DI 接线，D2b）
+- **变更内容**：新增 **§5.7「华为驱动的已知与未知边界（D2b）」**，并在 §4.1 落位清单补
+  `HuaweiHealthDriver` / `HuaweiSession` 两行。① **新增 `driver/huawei/` 的驱动与会话层** ——
+  `HuaweiRfcommChannel`（把 `RfcommTransport`（**字节流**）适配成 `HuaweiChannel`（**整帧**）：
+  读用 `HuaweiFrameReader` 拆帧、写直接编码；⚠ **必须常驻一个收集协程** —— `incoming()` 是
+  `replay = 0` 的热流，「按需 `first()`」会**丢掉两次订阅之间的字节**）、
+  `HuaweiHealthDriver`（`vendorId = "huawei-watch"`、`transport = RFCOMM`、`claimHint` 名字含
+  `watch`/`gt`/`band` ⇒ 100）、`HuaweiSession`（`DeviceSession` 实现）。
+  ② **认领失败前必须释放传输层**（`channel.close()`）—— 否则注册表接着试别的驱动时这台设备的
+  RFCOMM 连接还占着（**单连接资源**）⇒ 这是 SPI 的隐含契约。③ **原因映射**：
+  **RFCOMM 连不上 ⇒ `DEVICE_NOT_POWERED`**（⚠ **不用 `NOT_BOUND_TO_THIS_PHONE`** —— 真机实测
+  「已配对但离线」也走这条路，报「绑在别的手机上」会把用户**误导**）；**协议层不认识**
+  （`deviceSupportType ≠ 4`）⇒ `UNSUPPORTED`；地址缺失 ⇒ `NOT_PAIRED`。
+  ④ **本机身份**：`authId` = `SHA-256(ANDROID_ID)` 前 16 个十六进制字符 ⇒ **跨会话稳定**
+  （重连时手表要认得出同一个 peerAuthId ⇒ 不能每次随机）；⚠ 与手表已有绑定记录不一致时需换一套
+  ⇒ **T3 真机复测的检查点**。⑤ ⚠ **业务命令语义仍未知**（真实载荷从未解密过）⇒ **命令表为空** ⇒
+  **未知命令只记一条日志（命令字 + 长度，不记载荷内容）、不产出样本**；`startMeasurement` 对尚未确证的
+  能力返回 `false` ⇒ **绝不编造数据**（PRD 红线）。⑥ **日志**（真机验证靠它，**关键字前缀固定
+  `wearable.huawei.`**）：`wearable.huawei.step`（`0101 …` / `012c pinCodeLen=… decrypt=ok` /
+  `0128 token=OK|MISMATCH` / `0128 returnCodeMac=OK|MISMATCH` / `done`）、
+  `wearable.huawei.frame`（未知命令字 + 长度）、`wearable.huawei.fail`（`DeviceReason` + 一句话）——
+  ⚠ **绝不打印密钥材料**，只打**长度**与**校验结果**。⑦ **DI**：`BluetoothModule` 增一条
+  `@Binds @IntoSet @Singleton bindHuaweiHealthDriver(...)` ⇒ 编排层（`:core:data`）**一行不用改**。
+  决策全文见 `docs/DEV-DESIGN.md` **D-95**。**PRD 不动**（仍 v1.33）—— 纯新增。
 
 ### V2.13 (2026-11-18)
 

@@ -1,0 +1,80 @@
+package com.gohiking.core.wearable.driver.huawei
+
+import com.gohiking.core.wearable.driver.rfcomm.RfcommTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import java.io.IOException
+
+/**
+ * 把 [RfcommTransport]（**字节流**）适配成 [HuaweiChannel]（**整帧**）。
+ *
+ * - **读**：[HuaweiFrameReader] 把字节流拆成 5A 帧（**帧可能跨多次读到达** —— RFCOMM
+ *   不保证包边界 ⇒ 拆帧缓冲在**这一层**，不放传输层）；
+ * - **写**：直接用 [HuaweiFrameCodec] 编码成 5A 帧字节。
+ *
+ * ⚠ **必须有一个常驻的收集协程**：`RfcommTransport.incoming()` 是 `replay = 0` 的热流 ⇒
+ * 「按需 `first()`」会**丢掉两次订阅之间到达的字节** ⇒ 这里在 [init] 里起一个收集协程，
+ * 把拆好的帧放进无界队列，`readFrame()` 从队列取。
+ */
+class HuaweiRfcommChannel(
+    private val transport: RfcommTransport,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) : HuaweiChannel {
+
+    private val reader = HuaweiFrameReader()
+    private val frames = Channel<HuaweiFrame>(Channel.UNLIMITED)
+    private val collector: Job
+
+    init {
+        collector = scope.launch {
+            try {
+                transport.incoming().collect { bytes ->
+                    for (raw in reader.push(bytes)) {
+                        val frame = HuaweiFrameCodec.decode(raw)
+                        if (frame != null) {
+                            frames.send(frame)
+                        } else {
+                            // ⚠ CRC / 长度不过 ⇒ 整帧丢弃（不把坏帧交给上层）
+                            Timber.w("wearable.huawei.frame crc-bad len=%d", raw.size)
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "wearable.huawei.fail 通道读取结束")
+            } finally {
+                frames.close()
+            }
+        }
+    }
+
+    /**
+     * 读一帧（**挂起直到有帧到达**）。
+     *
+     * @throws IOException 通道已关闭（链路结束）。
+     */
+    override suspend fun readFrame(): HuaweiFrame = try {
+        frames.receive()
+    } catch (e: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+        throw IOException("RFCOMM 通道已关闭", e)
+    }
+
+    /** 写一帧（编码成 5A 帧字节后交给传输层）。 */
+    override suspend fun writeFrame(frame: HuaweiFrame) {
+        transport.write(HuaweiFrameCodec.encodeRaw(frame.payload, frame.control))
+    }
+
+    /** 关闭（**幂等**、不抛异常）。 */
+    override fun close() {
+        collector.cancel()
+        frames.close()
+        transport.close()
+    }
+}

@@ -141,8 +141,3 @@ class HuaweiCryptoChannelTest {
 }
 
 
-/** 断言非空并**返回它**（JUnit 的 `assertNotNull` 返回 void；顶层 ⇒ 嵌套类也能用）。 */
-private fun <T> assertNotNull(value: T?): T {
-    org.junit.Assert.assertNotNull(value)
-    return value!!
-}

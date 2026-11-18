@@ -5,6 +5,7 @@ import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.bt.BondedDeviceLister
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
 import com.gohiking.core.wearable.driver.standard.StandardHrsDriver
 import dagger.Binds
@@ -51,6 +52,16 @@ abstract class BluetoothModule {
     @IntoSet
     @Singleton
     abstract fun bindStandardHrsDriver(driver: StandardHrsDriver): HealthDriver
+
+    /**
+     * 厂商驱动（**华为专有协议**，经典蓝牙 RFCOMM）进入驱动集合。
+     *
+     * ⚠ 作用域**只标在 `@Binds` 方法上**（Dagger 不允许 `@Binds` 的参数类型再带作用域）。
+     */
+    @Binds
+    @IntoSet
+    @Singleton
+    abstract fun bindHuaweiHealthDriver(driver: HuaweiHealthDriver): HealthDriver
 
     companion object {
 

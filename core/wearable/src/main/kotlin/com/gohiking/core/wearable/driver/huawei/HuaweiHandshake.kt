@@ -79,10 +79,25 @@ class HuaweiHandshake(
      *
      * @throws DeviceConnectionException 任一步失败。
      */
-    suspend fun handshake(): HuaweiHandshakeResult {
+    suspend fun handshake(): HuaweiHandshakeResult = try {
+        handshakeSteps()
+    } catch (e: DeviceConnectionException) {
+        // ⚠ 失败统一记一条（**只打原因与一句话，不打密钥材料**）
+        Timber.w("wearable.huawei.fail reason=%s %s", e.reason, e.message)
+        throw e
+    }
+
+    /** 握手的实际步骤（异常由 [handshake] 统一兜住并记日志）。 */
+    private suspend fun handshakeSteps(): HuaweiHandshakeResult {
         // ① 0x0101
         channel.writeFrame(HuaweiLinkParams.requestFrame())
         val linkParams = HuaweiLinkParams.parse(channel.readFrame())
+        Timber.i(
+            "wearable.huawei.step 0101 deviceSupportType=%d authVersion=%d mtu=%d",
+            linkParams.deviceSupportType,
+            linkParams.authVersion,
+            linkParams.mtu,
+        )
 
         // ② 0x012C（pin code 由手表回传 ⇒ 用户不需要账号 ID）
         channel.writeFrame(HuaweiPinCode.requestFrame())
@@ -91,6 +106,8 @@ class HuaweiHandshake(
             authVersion = linkParams.authVersion,
             encryptMethod = linkParams.encryptMethod,
         )
+        // ⚠ 只打**长度**，不打 pin code 的值
+        Timber.i("wearable.huawei.step 012c pinCodeLen=%d decrypt=ok", pinCode.size)
 
         // ③ 0x0133 安全协商
         channel.writeFrame(HuaweiHiChain.negotiationRequestFrame(localAuthId, localDeviceName))
@@ -113,15 +130,21 @@ class HuaweiHandshake(
         val step1 = HuaweiHiChain.parseStep1Response(channel.readFrame())
 
         // ⑤ KDF 派生（**token 必须与表侧给的逐字节相同** ⇒ 链的自检）
-        val keys = HuaweiSessionKeys.derive(
-            pinCode = pinCode,
-            seed = seed,
-            randSelf = randSelf,
-            randPeer = step1.randPeer,
-            authIdSelf = localAuthId.toByteArray(Charsets.US_ASCII),
-            authIdPeer = step1.peerAuthId,
-            expectedToken = step1.token,
-        )
+        val keys = try {
+            HuaweiSessionKeys.derive(
+                pinCode = pinCode,
+                seed = seed,
+                randSelf = randSelf,
+                randPeer = step1.randPeer,
+                authIdSelf = localAuthId.toByteArray(Charsets.US_ASCII),
+                authIdPeer = step1.peerAuthId,
+                expectedToken = step1.token,
+            )
+        } catch (e: DeviceConnectionException) {
+            Timber.w("wearable.huawei.step 0128 token=MISMATCH")
+            throw e
+        }
+        Timber.i("wearable.huawei.step 0128 token=OK")
 
         channel.writeFrame(
             HuaweiHiChain.step2RequestFrame(
@@ -135,11 +158,13 @@ class HuaweiHandshake(
 
         // ⑥ returnCodeMac 校验（**第二个自检**）
         if (!HuaweiSessionKeys.checkReturnCodeMac(keys.psk, step2.returnCodeMac)) {
+            Timber.w("wearable.huawei.step 0128 returnCodeMac=MISMATCH")
             throw DeviceConnectionException(
                 DeviceReason.DEVICE_NOT_POWERED,
                 "returnCodeMac 校验失败 ⇒ 派生链有误",
             )
         }
+        Timber.i("wearable.huawei.step 0128 returnCodeMac=OK")
 
         // step3（**仅 op=0x01 首配**）
         if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {

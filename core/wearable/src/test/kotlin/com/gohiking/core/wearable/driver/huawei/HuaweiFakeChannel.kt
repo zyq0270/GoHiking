@@ -1,0 +1,245 @@
+package com.gohiking.core.wearable.driver.huawei
+
+import com.gohiking.core.wearable.domain.DeviceReason
+import com.gohiking.core.wearable.driver.DeviceConnectionException
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import java.io.IOException
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * **假通道**：按**规格公式独立重算** token / returnCodeMac，让 HiChain 握手能自洽地跑完。
+ *
+ * ⚠ **故意使用第二种 message 顺序**（`SELF_PEER`）⇒ 验证实现的「两种顺序都算一遍」兜底。
+ *
+ * ⚠ 真实载荷从未解密过 ⇒ 这里的响应**形状**取自真机抓包（`HuaweiCaptureVectors`），
+ * **值**按规格公式重算 ⇒ 它证明的是**接线正确**，**不是**「真机上的绝对值一致」。
+ */
+internal class HuaweiFakeChannel(
+    private val pinCode: ByteArray = DEFAULT_PIN_CODE,
+    /** 0x0101 响应里的 deviceSupportType（**≠ 4 ⇒ 握手在第 ① 步就失败**）。 */
+    private val deviceSupportType: Int = 0x04,
+    /** 故意让 token 对不上（验证握手会失败）。 */
+    private val tamperToken: Boolean = false,
+) : HuaweiChannel {
+
+    /** 通道是否被关闭（断言「认领失败时释放传输层」用）。 */
+    var closed: Boolean = false
+        private set
+
+    /** 假设备算出的 token（测试用它与生产实现的结果对比）。 */
+    var expectedToken: ByteArray = ByteArray(0)
+        private set
+
+    /** 假设备算出的 returnCodeMac。 */
+    var expectedReturnCodeMac: ByteArray = ByteArray(0)
+        private set
+
+    /** 写出去的请求（断言请求顺序用）。 */
+    val written: MutableList<HuaweiFrame> = mutableListOf()
+
+    private var seed: ByteArray = ByteArray(0)
+    private val pending = ArrayDeque<HuaweiFrame>()
+
+    override suspend fun writeFrame(frame: HuaweiFrame) {
+        written += frame
+        pending += respondTo(frame)
+    }
+
+    override suspend fun readFrame(): HuaweiFrame = try {
+        pending.removeFirst()
+    } catch (e: NoSuchElementException) {
+        throw IOException("通道已关闭", e)
+    }
+
+    override fun close() {
+        closed = true
+    }
+
+    private fun respondTo(frame: HuaweiFrame): HuaweiFrame = when (frame.command) {
+        0x0101 -> linkParamsResponse()
+        0x012C -> pinCodeResponse()
+        0x0133 -> realFrame(HuaweiCaptureVectors.NEGOTIATION_RX_PAYLOAD, 0x0133)
+        0x0128 -> deviceAuthResponse(frame)
+        else -> error("意外的命令字：${frame.command.toString(16)}")
+    }
+
+    /** 0x0101 响应（deviceSupportType 可配置 ⇒ 验证「不是 HiChain3 ⇒ UNSUPPORTED」）。 */
+    private fun linkParamsResponse(): HuaweiFrame {
+        if (deviceSupportType == 0x04) {
+            return realFrame(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD, 0x0101)
+        }
+        val tlvs = HuaweiTlvCodec.parse(
+            HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD).copyOfRange(2, 43),
+        )!!.map {
+            if (it.tag == 0x07) HuaweiTlv(0x07, byteArrayOf(deviceSupportType.toByte())) else it
+        }
+        return HuaweiFrame(
+            command = 0x0101,
+            payload = byteArrayOf(0x01, 0x01) + HuaweiTlvCodec.build(tlvs),
+            control = HuaweiFrameControl.SINGLE,
+        )
+    }
+
+    /** 0x012C 响应：pin code 用 **AES/CBC**（真机 0x0101 响应没有 TLV 0x0C ⇒ encryptMethod = 0）。 */
+    private fun pinCodeResponse(): HuaweiFrame {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(HuaweiPinCode.DIGEST_SECRET_V1, "AES"),
+            IvParameterSpec(PIN_IV),
+        )
+        val cipherText = cipher.doFinal(pinCode)
+        return HuaweiFrame(
+            command = 0x012C,
+            payload = byteArrayOf(0x01, 0x2C) + HuaweiTlvCodec.build(
+                listOf(
+                    HuaweiTlv(0x01, cipherText),
+                    HuaweiTlv(0x02, PIN_IV),
+                ),
+            ),
+            control = HuaweiFrameControl.SINGLE,
+        )
+    }
+
+    /** 0x0128 响应：按 message 号给 step1 / step2 / step4 的响应。 */
+    private fun deviceAuthResponse(request: HuaweiFrame): HuaweiFrame {
+        val requestJson = request.jsonObject()
+        return when (requestJson.long("message")) {
+            17L -> step1Response(requestJson.obj("payload")!!)
+            18L -> step2Response()
+            19L -> realFrame(HuaweiCaptureVectors.DEVICE_AUTH_RX_STEP4_PAYLOAD, 0x0128)
+            else -> error("意外的 message：${requestJson.long("message")}")
+        }
+    }
+
+    private fun step1Response(requestPayload: HuaweiJsonValue.Obj): HuaweiFrame {
+        val randSelf = assertNotNull(requestPayload.str("isoSalt")).hexToBytes()!!
+        seed = assertNotNull(requestPayload.str("seed")).hexToBytes()!!
+        val psk = derivePsk(seed)
+        val message = HuaweiMessageOrder.SELF_PEER.buildMessage(
+            randPeer = RAND_PEER,
+            randSelf = randSelf,
+            authIdPeer = DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII),
+            authIdSelf = LOCAL_AUTH_ID.toByteArray(Charsets.US_ASCII),
+        )
+        expectedToken = HuaweiCrypto.hmacSha256(psk, message)
+        val token = if (tamperToken) {
+            expectedToken.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        } else {
+            expectedToken
+        }
+        val json = HuaweiJsonValue.Obj(
+            listOf(
+                "authForm" to HuaweiJsonValue.Num(0),
+                "payload" to HuaweiJsonValue.Obj(
+                    listOf(
+                        "isoSalt" to HuaweiJsonValue.Str(RAND_PEER.toHexUpper()),
+                        "token" to HuaweiJsonValue.Str(token.toHexUpper()),
+                        "peerAuthId" to HuaweiJsonValue.Str(
+                            DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII).toHexUpper(),
+                        ),
+                        "peerUserType" to HuaweiJsonValue.Num(0),
+                        "operationCode" to HuaweiJsonValue.Num(2),
+                        "version" to versionJson(),
+                    ),
+                ),
+                "message" to HuaweiJsonValue.Num(32785),
+                "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
+                "isDeviceLevel" to HuaweiJsonValue.Bool(false),
+            ),
+        )
+        return jsonResponse(json)
+    }
+
+    private fun step2Response(): HuaweiFrame {
+        val psk = derivePsk(seed)
+        expectedReturnCodeMac = HuaweiCrypto.hmacSha256(psk, byteArrayOf(0, 0, 0, 0))
+        val json = HuaweiJsonValue.Obj(
+            listOf(
+                "authForm" to HuaweiJsonValue.Num(0),
+                "payload" to HuaweiJsonValue.Obj(
+                    listOf(
+                        "peerAuthId" to HuaweiJsonValue.Str(
+                            DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII).toHexUpper(),
+                        ),
+                        "returnCodeMac" to HuaweiJsonValue.Str(expectedReturnCodeMac.toHexUpper()),
+                        "operationCode" to HuaweiJsonValue.Num(2),
+                        "version" to versionJson(),
+                    ),
+                ),
+                "message" to HuaweiJsonValue.Num(32786),
+                "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
+                "isDeviceLevel" to HuaweiJsonValue.Bool(false),
+            ),
+        )
+        return jsonResponse(json)
+    }
+
+    private fun versionJson(): HuaweiJsonValue.Obj = HuaweiJsonValue.Obj(
+        listOf(
+            "minVersion" to HuaweiJsonValue.Str("1.0.0"),
+            "currentVersion" to HuaweiJsonValue.Str("2.0.16"),
+        ),
+    )
+
+    private fun jsonResponse(json: HuaweiJsonValue): HuaweiFrame {
+        val bytes = HuaweiJson.render(json).toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+        return HuaweiFrame(
+            command = 0x0128,
+            payload = byteArrayOf(0x01, 0x28) + HuaweiTlvCodec.build(
+                listOf(
+                    HuaweiTlv(0x01, bytes),
+                    HuaweiTlv(0x02, byteArrayOf(0x02)),
+                    HuaweiTlv(0x03, REQUEST_ID),
+                ),
+            ),
+            control = HuaweiFrameControl.SINGLE,
+        )
+    }
+
+    /** 独立重算 psk（**规格公式**，与生产代码分开写）。 */
+    private fun derivePsk(seedBytes: ByteArray): ByteArray {
+        val pinHex = pinCode.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        val key = HuaweiCrypto.sha256(pinHex.toByteArray(Charsets.US_ASCII))
+        return HuaweiCrypto.hmacSha256(key, seedBytes)
+    }
+
+    private fun realFrame(payloadHex: String, command: Int) = HuaweiFrame(
+        command = command,
+        payload = HuaweiCaptureVectors.hex(payloadHex),
+        control = HuaweiFrameControl.SINGLE,
+    )
+
+    companion object {
+        const val LOCAL_AUTH_ID = "365ef28a15e17329"
+
+        const val DEVICE_AUTH_ID =
+            "172767E303601339D98F48979C1977DFCE600434A5A5E3F6D2A37CC3A67EA877"
+
+        val DEFAULT_PIN_CODE: ByteArray = "123456".toByteArray(Charsets.US_ASCII)
+
+        val PIN_IV: ByteArray = ByteArray(16) { it.toByte() }
+
+        /** 表侧随机盐（真机 step1 响应的 isoSalt）。 */
+        val RAND_PEER: ByteArray = HuaweiCaptureVectors.hex("FDB6B8407453281C2D55FDF1A79C4B33")
+
+        /** requestId（真机 0x0128 的 TLV 0x03）。 */
+        val REQUEST_ID: ByteArray = HuaweiCaptureVectors.hex("000001a1ecf59ac8")
+    }
+}
+
+/** 从帧的 TLV 0x01 里取 JSON 对象（顶层 ⇒ 嵌套的假通道也能用）。 */
+internal fun HuaweiFrame.jsonObject(): HuaweiJsonValue.Obj {
+    val tlvs = HuaweiTlvCodec.parse(tlvBytes)!!
+    val json = HuaweiJson.parse(tlvs.first { it.tag == 0x01 }.asString())
+        ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "JSON 解析失败")
+    return json
+}
+
+/** 断言非空并**返回它**（JUnit 的 `assertNotNull` 返回 void）。 */
+internal fun <T> assertNotNull(value: T?): T {
+    if (value == null) throw AssertionError("期望非空")
+    return value
+}
