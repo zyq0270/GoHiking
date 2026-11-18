@@ -3,7 +3,7 @@
 一款面向徒步登山爱好者的 Android 记录应用：离线可用、数据私有、专为山区场景设计。
 从选点规划、沿途记录到回顾分析，覆盖登山出行的完整闭环。
 
-> 当前版本 **0.7.0**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
+> 当前版本 **0.8.0**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
 
 ## 功能特性
 
@@ -93,8 +93,8 @@ AMAP_KEY_RELEASE=你的发布Key
 打印每个 `p_align < 16384` 的 LOAD 段（ABI / 文件名 / `p_align`）并汇总：
 
 ```bash
-# 直接查 release APK（版本 0.7.0 → 产物名 GoHiking-release-v0-7-0.apk）
-python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk
+# 直接查 release APK（版本 0.8.0 → 产物名 GoHiking-release-v0-8-0.apk）
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-8-0.apk
 
 # 也可扫已解压的 lib/ 目录
 python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
@@ -143,4 +143,5 @@ python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so
 - ✅ 两轮审查修复与文档体系收尾（v0.5.0，非里程碑批次）
 - ✅ 盲步特色功能：随机目的地 + 方向箭头 + 语音播报 + 独立记录类型（v0.6.0 / v0.6.1）
 - ✅ **v0.7.0** 计划 / 记录 / 盲步 / 回顾与导出全量补齐，发布工程化（16 KB 检查脚本、CI 门禁、插桩基线）与文档定版（PRD v1.28 / DEV v1.24）
+- ✅ **v0.8.0** 可穿戴健康设备接入（JRing 直连 / 健康数据落库与回看 / 断链自动重连），Room v7 与隐私双开关
 - ⏳ 真机回归（M1 全流程 / 提醒 + TTS / 导出导入往返 / 照片地图 / 语言切换）与 v1.0 收尾

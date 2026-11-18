@@ -3,7 +3,7 @@
 An Android hiking recorder for mountain lovers: fully offline-capable, private by design, and built for real terrain.
 From route planning to on-trail recording to post-hike analysis — the complete loop for a day in the mountains.
 
-> Current version **0.7.0** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
+> Current version **0.8.0** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
 
 ## Features
 
@@ -124,6 +124,7 @@ red because of this upstream issue. Until resolved, mark distributions as
 - ✅ Two review rounds & documentation wrap-up (v0.5.0)
 - ✅ Blind walk: random destination + direction arrow + voice + own record type (v0.6.0 / v0.6.1)
 - ✅ **v0.7.0** Planning / recording / blind-walk / review & export completed, release engineering (16 KB check script, CI gates, instrumentation baseline) and docs finalized (PRD v1.28 / DEV v1.24)
+- ✅ **v0.8.0** Wearable health devices (direct JRing link, health samples stored with trips and reviewable, auto-reconnect), Room v7 and privacy switches
 - ⏳ On-device regression (full recording flow / alerts + TTS / export-import round trip / photo map / language switch) and v1.0 wrap-up
 
 ## License
