@@ -13,18 +13,27 @@ package com.gohiking.core.wearable.driver.huawei
  * |---|---|---|
  * | `appId` | op=1 首配 JSON 外层 | **哪个 App** 拥有这个分组 |
  * | `groupId` | op=1 首配 JSON 外层 | 分组 id = `SHA256("health_group_name|" + appId)` 大写 hex |
- * | `serviceType` | 0x0128 请求的 `payload` 内 | **== `groupId`**（native：`Failed to add serviceType to json with groupId!`） |
+ * | `serviceType` | 0x0128 请求的 `payload` 内（**op=0x02 才有**） | **== `groupId`**（native：`Failed to add serviceType to json with groupId!`） |
  *
  * ⇒ 三者**必须一致**（`groupId == serviceType`），且由 `appId` 唯一决定。
  *
- * ## 为什么把它做成「可注入」而不是写死常量
+ * ## 默认值为什么是**官方的** `com.huawei.health`
  *
- * ① **生产**用我们**自己的** `appId`（`com.gohiking.app`）⇒ 拿到**自己的分组**，
- *    与华为运动健康**共存**（HiChain3 的设计本意）—— 而不是往**官方 App 已拥有的分组**里塞自己；
- * ② **一致性测试**用**官方**的 `appId`（`com.huawei.health`）⇒ 才能与真机抓包**逐字节比对**
- *    （协议本身没变，变的只是「我们是谁」）。
+ * ⚠ **2026-11-18 订正**：曾短暂改成我们自己的 `com.gohiking.app`，理由是
+ * 「别往华为运动健康已拥有的分组里塞自己」⇒ **该假设已被真机实测证伪**：
  *
- * ⚠ 这条纪律来自 D-84「**协议事实必须用真实帧复核**」：协议字段不能因为「我们换了身份」就跟着变。
+ * - 用我们自己的 appId 时，表侧弹的是「**打开华为运动健康扫描二维码添加设备**」的
+ *   **未绑定横幅**，**不是**给我们的 HiChain 确认框 ⇒ 表**仍在忽略**我们的 op=1 首配请求；
+ * - `groupId = SHA256("health_group_name|" + appId)` ⇒ **换 appId 就换 groupId**
+ *   ⇒ 表侧的 **group 服务对不上** ⇒ op=0x01 首配请求被**静默丢弃**；
+ * - 与「**已跑通的开源实现**」对齐时，它用的就是官方 appId ⇒ 逐字节对齐的前提是**同一个身份**。
+ *
+ * ⇒ 默认值 = **官方那套**（`com.huawei.health` + `7B0BC0CB…E989`）。
+ *
+ * ## 为什么仍然做成「可注入」
+ *
+ * 身份 ≠ 协议：把它做成可注入 ⇒ ① 以后要 A/B（自有分组 vs 官方分组）时**只改配置**，
+ * ② 一致性测试仍能与真机抓包**逐字节**比对（守住 D-84「协议事实必须用真实帧复核」）。
  */
 data class HuaweiIdentity(
     /** op=1 首配 JSON 外层的 `appId`（step4 响应也回显它）。 */
@@ -34,16 +43,14 @@ data class HuaweiIdentity(
 ) {
     companion object {
 
-        /** **生产默认**：GoHiking 自己的身份（自己的分组）。 */
+        /**
+         * **默认身份** = **官方的**（`com.huawei.health` / `7B0BC0CB…E989`）。
+         *
+         * ⚠ 与 [HuaweiHiChain.APP_ID] / [HuaweiHiChain.SERVICE_TYPE] 同源 ⇒ 改那两处即改这里。
+         */
         val DEFAULT: HuaweiIdentity = HuaweiIdentity(
             appId = HuaweiHiChain.APP_ID,
             serviceType = HuaweiHiChain.SERVICE_TYPE,
-        )
-
-        /** **官方 App 的身份**（仅用于与真机抓包做逐字节一致性比对）。 */
-        val OFFICIAL: HuaweiIdentity = HuaweiIdentity(
-            appId = "com.huawei.health",
-            serviceType = "7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989",
         )
     }
 }

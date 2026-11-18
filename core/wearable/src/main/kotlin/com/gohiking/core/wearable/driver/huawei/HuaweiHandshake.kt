@@ -58,7 +58,7 @@ class HuaweiHandshake(
     /**
      * 首配（op=0x01）step1 等响应的超时（毫秒）。
      *
-     * ⚠ **比普通步骤长**：首配可能要等**用户在手表上确认**（表不弹确认时就是纯等）。
+     * ⚠ **比普通步骤长**：首配要等**用户在手表上确认配对**（表不弹确认时就是纯等）。
      */
     private val firstPairTimeoutMs: Long = DEFAULT_FIRST_PAIR_TIMEOUT_MS,
 ) {
@@ -157,7 +157,11 @@ class HuaweiHandshake(
         Timber.i("wearable.huawei.step 012c pinCodeLen=%d decrypt=ok", pinCode.size)
 
         // ④ 0x0128 四步
-        val requestId = random().copyOf(8)
+        //
+        // ⚠ **requestId = 毫秒时间戳**（不是随机数）：8 字节大端，
+        //   TLV 0x03 与 JSON 里的 `requestId`（十进制字符串）是**同一个值**。
+        //   一次 operation 的四个 step **共用**同一个 requestId。
+        val requestId = HuaweiHiChain.requestIdFrom(System.currentTimeMillis())
         val randSelf = random().copyOf(HuaweiHiChain.RAND_SALT_BYTES)
         val seed = random().copyOf(HuaweiHiChain.SEED_BYTES)
 
@@ -176,12 +180,17 @@ class HuaweiHandshake(
             responseTimeoutMs
         }
         if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
-            // ⚠ 首配可能要等**用户在手表上确认** ⇒ 单独用更长的超时，并留痕
-            Timber.i("wearable.huawei.step 0128 等待手表首配确认（最多 %d ms）", step1TimeoutMs)
+            // ⚠ 首配要等**用户在手表上确认配对** ⇒ 单独用更长的超时，并留痕
+            Timber.i("wearable.huawei.step 0128 等待在手表上确认配对（最多 %d ms）", step1TimeoutMs)
         }
-        val step1 = HuaweiHiChain.parseStep1Response(
-            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, step1TimeoutMs),
-        )
+        val step1Frame = readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, step1TimeoutMs)
+        val step1 = try {
+            HuaweiHiChain.parseStep1Response(step1Frame)
+        } catch (e: DeviceConnectionException) {
+            // ⚠ **先把原始字节记进日志再抛**：表侧回了我们看不懂的东西时，原文是唯一的线索
+            logStep1ParseFailure(step1Frame)
+            throw e
+        }
 
         // ⑤ KDF 派生（**token 必须与表侧给的逐字节相同** ⇒ 链的自检）
         val keys = try {
@@ -263,6 +272,36 @@ class HuaweiHandshake(
     }
 
     /**
+     * step1 响应**解析失败** ⇒ 把**原始字节**记进日志（真机排查全靠它）。
+     *
+     * 记两样：**原始 payload 的 hex** + **JSON 原文（前 400 字）**。
+     *
+     * ⚠ 只记响应内容（表侧给的东西），**不打任何密钥材料**。
+     * ⚠ **行为不变**：本方法只记录日志，抛异常由调用方原样抛出（DeviceReason 不变）。
+     */
+    private fun logStep1ParseFailure(frame: HuaweiFrame) {
+        val raw = HuaweiTlvCodec.parse(frame.tlvBytes)
+            ?.firstOrNull { it.tag == 0x01 }
+            ?.value
+        if (raw == null) {
+            // ⚠ 连 JSON TLV 都没有 ⇒ 只能记整帧 payload
+            Timber.w(
+                "wearable.huawei.step 0128 解析失败 cmd=%04x payloadHex=%s json=<无 JSON TLV>",
+                frame.command,
+                frame.payload.toHexUpper(),
+            )
+            return
+        }
+        val end = if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size
+        Timber.w(
+            "wearable.huawei.step 0128 解析失败 cmd=%04x payloadHex=%s json=%s",
+            frame.command,
+            raw.toHexUpper(),
+            String(raw, 0, end, Charsets.UTF_8).take(400),
+        )
+    }
+
+    /**
      * 等待**指定命令字**的响应帧。
      *
      * ⚠ **绝不能盲取「下一帧」** —— 真机实测（2026-11-18 17:24）：手表在握手期间会**主动推送**
@@ -337,8 +376,13 @@ class HuaweiHandshake(
         /** 普通步骤等响应的超时（毫秒）。 */
         const val DEFAULT_RESPONSE_TIMEOUT_MS: Long = 30_000L
 
-        /** 首配 step1 等响应的超时（毫秒）—— 比普通步骤长（要等用户在表上确认）。 */
-        const val DEFAULT_FIRST_PAIR_TIMEOUT_MS: Long = 90_000L
+        /**
+         * 首配 step1 等响应的超时（毫秒）—— 比普通步骤长（要等用户在表上确认配对）。
+         *
+         * ⚠ **180 s**（2026-11-18 真机实测订正）：表侧弹配对提示后，用户走到表前
+         *   再按确认，实际可能超过 90 s ⇒ 90 s 时会误判「手表不回」而中断。
+         */
+        const val DEFAULT_FIRST_PAIR_TIMEOUT_MS: Long = 180_000L
 
         /**
          * 0x0116（QueryAvailable）等响应的超时（毫秒）—— **短**：

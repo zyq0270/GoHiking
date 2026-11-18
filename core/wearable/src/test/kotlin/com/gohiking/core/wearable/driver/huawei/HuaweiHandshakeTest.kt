@@ -136,6 +136,43 @@ class HuaweiHandshakeTest {
         )
     }
 
+    @Test
+    fun `op 为 0x01 时四步都走通且 requestId 四步共用`() = runTest {
+        val channel = HuaweiFakeChannel()
+        val subject = HuaweiHandshake(
+            channel = channel,
+            localAuthId = HuaweiFakeChannel.LOCAL_AUTH_ID,
+            localDeviceName = "hxzhang的手机",
+            operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
+            random = deterministicRandom(),
+        )
+
+        val result = subject.handshake()
+
+        assertEquals("com.huawei.health", result.appId)
+        // op=0x01 **要走** step3 ⇒ 0x0128 共 4 帧
+        val deviceAuth = channel.written.filter { it.command == HuaweiHiChain.DEVICE_AUTH_COMMAND }
+        assertEquals(4, deviceAuth.size)
+        // ⚠ 四个 step **共用同一个 requestId**（TLV 0x03）
+        //   ⚠ ByteArray 不覆写 equals ⇒ 必须比内容（hex），不能用 distinct()
+        val requestIds = deviceAuth.map { frame ->
+            HuaweiTlvCodec.parse(frame.tlvBytes)!!.first { it.tag == 0x03 }.value.toHex()
+        }
+        assertEquals(1, requestIds.distinct().size)
+        // ⚠ requestId = **毫秒时间戳的大端 8 字节**
+        assertEquals(8, requestIds.first().length / 2)
+        // JSON 里的 requestId 是同一个值的十进制字符串
+        val json = HuaweiJson.parse(
+            HuaweiTlvCodec.parse(deviceAuth.first().tlvBytes)!!.first { it.tag == 0x01 }.asString(),
+        )!!
+        assertEquals(
+            HuaweiHiChain.requestIdText(
+                HuaweiCaptureVectors.hex(requestIds.first()),
+            ),
+            json.str("requestId"),
+        )
+    }
+
     // ------------------------------------------------------------------ 辅助
 
     private suspend fun handshake(channel: HuaweiChannel): HuaweiHandshakeResult = HuaweiHandshake(

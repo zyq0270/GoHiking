@@ -2,6 +2,7 @@ package com.gohiking.core.wearable.driver.huawei
 
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.driver.DeviceConnectionException
+import java.nio.ByteBuffer
 
 /**
  * **0x0133 安全协商 + 0x0128 HiChain deviceAuth**（协议层）。
@@ -17,10 +18,24 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
  *
  * ## 0x0128 deviceAuth（**明文 JSON**）
  *
- * TLV 布局：`0x01` = JSON（**NUL 结尾**）、`0x02` = operationCode（1 字节）、`0x03` = requestId（8 字节）。
+ * TLV 布局：`0x01` = JSON、`0x02` = operationCode（1 字节）、`0x03` = requestId（8 字节）。
  *
  * ⚠ **JSON 的字段顺序逐步不同**（真机抓包：step1/step2 是 `authForm,payload,message,...`，
  * step4 是 `payload,message,authForm,...`）⇒ 本实现**逐步固定顺序**，不靠通用序列化。
+ *
+ * ## ⚠ op=0x01（首配）与 op=0x02（绑定/复连）的 JSON **字段集不一样**
+ *
+ * | | op=0x01（首配，group-manage 模块） | op=0x02（绑定/复连，device-auth 模块） |
+ * |---|---|---|
+ * | `payload` | `version` / `isoSalt` / `peerAuthId` / `operationCode` / `seed` / `peerUserType` | `isoSalt` / `peerAuthId` / `operationCode` / `seed` / `peerUserType` / **`pkgName`** / **`serviceType`** / **`keyLength`** / `version` |
+ * | 外层 | `authForm` / `payload` / `groupAndModuleVersion` / `message` / **9 个分组字段** | `authForm` / `payload` / `message` / `groupAndModuleVersion` / `isDeviceLevel` |
+ *
+ * ⚠ **op=0x01 的 payload 里没有 `pkgName` / `serviceType` / `keyLength`；
+ * 外层没有 `isDeviceLevel`** —— 之前两支共用一套字段 ⇒ 表侧走错分支 ⇒ **静默丢弃**
+ * （2026-11-18 真机实测：op=0x01 时表 90 s 内一个字节都不回）。
+ *
+ * ⚠ **JSON TLV 的结尾 NUL 也按 op 分支**：op=0x02（真机抓包）**带** NUL；
+ *   op=0x01（与已跑通的开源实现逐字节一致）**不带**。
  */
 object HuaweiHiChain {
 
@@ -40,29 +55,32 @@ object HuaweiHiChain {
     /**
      * `appId`（op=0x01 首配用；step4 响应也回显它）。
      *
-     * ⚠⚠ **必须用本 App 自己的包名**（2026-11-18 真机实测订正）：
+     * ⚠⚠ **必须用官方的 `com.huawei.health`**（2026-11-18 订正）：
      *
-     * 官方 App 用 `com.huawei.health`，**但** `groupId = SHA256("health_group_name|" + appId)`
-     * ⇒ 用官方的 appId ＝ **往华为运动健康已经拥有的那个分组里塞自己**
-     * ⇒ 表侧把我们的 op=0x01 首配请求**静默丢弃**（实测：表 90 s 内一个字节都不回）。
+     * `groupId = SHA256("health_group_name|" + appId)` ⇒ **appId 一变，groupId 就变**
+     * ⇒ 表侧的 **group 服务对不上** ⇒ op=0x01 首配请求被**静默丢弃**
+     * （实测：表 90 s 内一个字节都不回）。
      *
-     * ⇒ 用我们自己的 appId ⇒ 拿到**自己的分组**，与官方 App **共存**
-     * （HiChain3 的设计本意就是「一组设备可被多个 peer 共享」）。
+     * ⚠ **「用我们自己的 appId 共存」这个假设已被证伪**：真机实测用 `com.gohiking.app`
+     * 时表侧弹的是「打开华为运动健康扫描二维码添加设备」的**未绑定横幅**，
+     * **不是**给我们的 HiChain 确认框 ⇒ 表仍在忽略我们的 op=1 请求。
+     *
+     * ⇒ 与「已跑通的开源实现」**保持一致**（它用的也是官方 appId）。
      */
-    const val APP_ID: String = "com.gohiking.app"
+    const val APP_ID: String = "com.huawei.health"
 
     /**
      * `serviceType`（**== `groupId`**）= `SHA256("health_group_name|" + appId)` 大写 hex。
      *
      * | appId | groupId == serviceType |
      * |---|---|
-     * | `com.huawei.health`（官方） | `7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989` |
-     * | `com.gohiking.app`（我们） | `88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103` |
+     * | `com.huawei.health`（**本实现用的**） | `7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989` |
+     * | `com.gohiking.app`（**不用**：group 服务对不上） | `88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103` |
      *
      * ⚠ **改了 [APP_ID] 必须同步改这里**（公式由 `HuaweiDeviceAuthFrameTest` 钉死）。
      */
     const val SERVICE_TYPE: String =
-        "88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103"
+        "7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989"
 
     /** `groupName`（op=0x01 首配用）。 */
     const val GROUP_NAME: String = "health_group_name"
@@ -105,6 +123,37 @@ object HuaweiHiChain {
 
     /** step4 的 `encResult` 长度（字节）。 */
     const val ENC_RESULT_BYTES: Int = 20
+
+    /** requestId 的长度（字节；TLV 0x03 的值）。 */
+    const val REQUEST_ID_BYTES: Int = 8
+
+    // ------------------------------------------------------------------ requestId
+
+    /**
+     * **毫秒时间戳 → requestId**（8 字节**大端**）。
+     *
+     * ⚠ requestId **不是随机数**（2026-11-18 订正）：它是 `System.currentTimeMillis()`，
+     * 且 **TLV 0x03 与 JSON 里的 `requestId` 是同一个值的两种写法**：
+     *
+     * | 位置 | 写法 |
+     * |---|---|
+     * | TLV 0x03 | 8 字节**大端**（`0000018bcfe56800`） |
+     * | JSON `requestId` | **十进制字符串**（`"1700000000000"`，**不是 hex**） |
+     *
+     * ⇒ 一次 operation 的四个 step **共用同一个 requestId**。
+     */
+    fun requestIdFrom(millis: Long): ByteArray =
+        ByteBuffer.allocate(REQUEST_ID_BYTES).putLong(millis).array()
+
+    /**
+     * requestId 的 8 字节**大端** → JSON 里的**十进制字符串**。
+     */
+    fun requestIdText(requestId: ByteArray): String {
+        require(requestId.size == REQUEST_ID_BYTES) {
+            "requestId 必须是 $REQUEST_ID_BYTES 字节，实际 ${requestId.size}"
+        }
+        return ByteBuffer.wrap(requestId).long.toString()
+    }
 
     // ------------------------------------------------------------------ message 号
 
@@ -190,11 +239,15 @@ object HuaweiHiChain {
     /**
      * 0x0128 **step1** 请求帧（JSON 明文）。
      *
+     * ⚠ **op=0x01（首配）与 op=0x02（绑定/复连）的字段集不同** ⇒ 这里**按 op 分支**构造：
+     * op=0x01 的 payload 里**没有** `pkgName` / `serviceType` / `keyLength`，
+     * 外层**没有** `isDeviceLevel`，而是**多** 9 个分组字段。
+     *
      * @param randSelf 本机随机盐（16 B ⇒ JSON 里是 **32 个 hex 字符**）。
      * @param seed 本机随机种子（32 B ⇒ **64 个 hex 字符**）。
      * @param authIdSelf 本机 authId（ASCII ⇒ JSON 里是 **它的 hex 字符串**）。
      * @param operationCode 0x01 首配 / 0x02 绑定复连。
-     * @param requestId 8 字节 requestId（JSON 外层 `requestId` 字符串 = 它的 hex）。
+     * @param requestId 8 字节 requestId（**大端毫秒时间戳**；JSON 里是**十进制字符串**）。
      */
     fun step1RequestFrame(
         randSelf: ByteArray,
@@ -204,36 +257,54 @@ object HuaweiHiChain {
         requestId: ByteArray,
         identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
     ): HuaweiFrame {
-        val payload = HuaweiJsonValue.Obj(
-            listOf(
-                "isoSalt" to HuaweiJsonValue.Str(randSelf.toHexUpper()),
-                "peerAuthId" to HuaweiJsonValue.Str(authIdSelf.toByteArray(Charsets.US_ASCII).toHexUpper()),
-                "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
-                "seed" to HuaweiJsonValue.Str(seed.toHexUpper()),
-                "peerUserType" to HuaweiJsonValue.Num(PEER_USER_TYPE.toLong()),
-                "pkgName" to HuaweiJsonValue.Str(PKG_NAME),
-                "serviceType" to HuaweiJsonValue.Str(identity.serviceType),
-                "keyLength" to HuaweiJsonValue.Num(KEY_LENGTH.toLong()),
-                "version" to versionJson(),
-            ),
-        )
-        val json = HuaweiJsonValue.Obj(
-            buildList {
-                add("authForm" to HuaweiJsonValue.Num(0))
-                add("payload" to payload)
-                add("message" to HuaweiJsonValue.Num(messageNumber(1, operationCode).toLong()))
-                add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
-                add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
-                if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId, identity))
-                }
-            },
-        )
+        val payload = if (operationCode == OPERATION_FIRST_PAIR) {
+            // ⚠ op=0x01：`version` 在**最前面**，且**没有** pkgName / serviceType / keyLength
+            HuaweiJsonValue.Obj(
+                listOf(
+                    "version" to versionJson(),
+                    "isoSalt" to HuaweiJsonValue.Str(randSelf.toHexUpper()),
+                    "peerAuthId" to HuaweiJsonValue.Str(peerAuthIdHex(authIdSelf)),
+                    "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
+                    "seed" to HuaweiJsonValue.Str(seed.toHexUpper()),
+                    "peerUserType" to HuaweiJsonValue.Num(PEER_USER_TYPE.toLong()),
+                ),
+            )
+        } else {
+            HuaweiJsonValue.Obj(
+                listOf(
+                    "isoSalt" to HuaweiJsonValue.Str(randSelf.toHexUpper()),
+                    "peerAuthId" to HuaweiJsonValue.Str(peerAuthIdHex(authIdSelf)),
+                    "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
+                    "seed" to HuaweiJsonValue.Str(seed.toHexUpper()),
+                    "peerUserType" to HuaweiJsonValue.Num(PEER_USER_TYPE.toLong()),
+                    "pkgName" to HuaweiJsonValue.Str(PKG_NAME),
+                    "serviceType" to HuaweiJsonValue.Str(identity.serviceType),
+                    "keyLength" to HuaweiJsonValue.Num(KEY_LENGTH.toLong()),
+                    "version" to versionJson(),
+                ),
+            )
+        }
+        val json = if (operationCode == OPERATION_FIRST_PAIR) {
+            firstPairJson(payload, messageNumber(1, operationCode), authIdSelf, requestId, identity)
+        } else {
+            HuaweiJsonValue.Obj(
+                buildList {
+                    add("authForm" to HuaweiJsonValue.Num(0))
+                    add("payload" to payload)
+                    add("message" to HuaweiJsonValue.Num(messageNumber(1, operationCode).toLong()))
+                    add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
+                    add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
+                },
+            )
+        }
         return deviceAuthFrame(json, operationCode, requestId)
     }
 
     /**
      * 0x0128 **step2** 请求帧（JSON 明文）：`peerAuthId` + `token`。
+     *
+     * ⚠ payload 的字段集两支相同；**外层**按 op 分支（op=0x01 没有 `isDeviceLevel`，
+     * 多 9 个分组字段）。
      */
     fun step2RequestFrame(
         authIdSelf: String,
@@ -244,23 +315,24 @@ object HuaweiHiChain {
     ): HuaweiFrame {
         val payload = HuaweiJsonValue.Obj(
             listOf(
-                "peerAuthId" to HuaweiJsonValue.Str(authIdSelf.toByteArray(Charsets.US_ASCII).toHexUpper()),
+                "peerAuthId" to HuaweiJsonValue.Str(peerAuthIdHex(authIdSelf)),
                 "token" to HuaweiJsonValue.Str(token.toHexUpper()),
                 "version" to versionJson(),
             ),
         )
-        val json = HuaweiJsonValue.Obj(
-            buildList {
-                add("authForm" to HuaweiJsonValue.Num(0))
-                add("payload" to payload)
-                add("message" to HuaweiJsonValue.Num(messageNumber(2, operationCode).toLong()))
-                add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
-                add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
-                if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId, identity))
-                }
-            },
-        )
+        val json = if (operationCode == OPERATION_FIRST_PAIR) {
+            firstPairJson(payload, messageNumber(2, operationCode), authIdSelf, requestId, identity)
+        } else {
+            HuaweiJsonValue.Obj(
+                buildList {
+                    add("authForm" to HuaweiJsonValue.Num(0))
+                    add("payload" to payload)
+                    add("message" to HuaweiJsonValue.Num(messageNumber(2, operationCode).toLong()))
+                    add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
+                    add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
+                },
+            )
+        }
         return deviceAuthFrame(json, operationCode, requestId)
     }
 
@@ -268,7 +340,7 @@ object HuaweiHiChain {
      * 0x0128 **step3** 请求帧（**仅 op=0x01 首配**；op=0x02 跳过这一步）。
      *
      * ⚠ **字段顺序未经真机验证**（抓包只有 op=0x02，而 op=0x02 不走 step3）⇒
-     * 这里沿用 step1 的外层顺序。
+     * 这里沿用 op=0x01 的外层顺序（与 op=0x01 step1 的黄金向量一致）。
      */
     fun step3RequestFrame(
         nonce: ByteArray,
@@ -285,24 +357,30 @@ object HuaweiHiChain {
                 "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
                 "version" to versionJson()),
         )
-        val json = HuaweiJsonValue.Obj(
-            buildList {
-                add("authForm" to HuaweiJsonValue.Num(0))
-                add("payload" to payload)
-                add("message" to HuaweiJsonValue.Num(messageNumber(3, operationCode).toLong()))
-                add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
-                add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
-                addAll(firstPairFields(authIdSelf, requestId, identity))
-            },
-        )
+        val json = if (operationCode == OPERATION_FIRST_PAIR) {
+            firstPairJson(payload, messageNumber(3, operationCode), authIdSelf, requestId, identity)
+        } else {
+            HuaweiJsonValue.Obj(
+                buildList {
+                    add("authForm" to HuaweiJsonValue.Num(0))
+                    add("payload" to payload)
+                    add("message" to HuaweiJsonValue.Num(messageNumber(3, operationCode).toLong()))
+                    add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
+                    add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
+                },
+            )
+        }
         return deviceAuthFrame(json, operationCode, requestId)
     }
 
     /**
      * 0x0128 **step4** 请求帧（JSON 明文）：`nonce` + `encResult` + `operationCode`。
      *
-     * ⚠ **外层字段顺序与 step1/step2 不同**（真机抓包：`payload,message,authForm,groupAndModuleVersion`，
+     * ⚠ **op=0x02 的外层字段顺序与 step1/step2 不同**（真机抓包：`payload,message,authForm,groupAndModuleVersion`，
      * **且没有 `isDeviceLevel`**）⇒ 这里**逐字节照抄抓包**。
+     *
+     * ⚠ **op=0x01 走 op=0x01 的固定外层顺序**（与 op=0x01 step1 的黄金向量一致）——
+     * group-manage 模块的首配报文四步用同一套外层字段。
      */
     fun step4RequestFrame(
         nonce: ByteArray,
@@ -319,17 +397,18 @@ object HuaweiHiChain {
                 "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
                 "version" to versionJson()),
         )
-        val json = HuaweiJsonValue.Obj(
-            buildList {
-                add("payload" to payload)
-                add("message" to HuaweiJsonValue.Num(messageNumber(4, operationCode).toLong()))
-                add("authForm" to HuaweiJsonValue.Num(0))
-                add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
-                if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId, identity))
-                }
-            },
-        )
+        val json = if (operationCode == OPERATION_FIRST_PAIR) {
+            firstPairJson(payload, messageNumber(4, operationCode), authIdSelf, requestId, identity)
+        } else {
+            HuaweiJsonValue.Obj(
+                buildList {
+                    add("payload" to payload)
+                    add("message" to HuaweiJsonValue.Num(messageNumber(4, operationCode).toLong()))
+                    add("authForm" to HuaweiJsonValue.Num(0))
+                    add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
+                },
+            )
+        }
         return deviceAuthFrame(json, operationCode, requestId)
     }
 
@@ -394,15 +473,24 @@ object HuaweiHiChain {
 
     // ------------------------------------------------------------------ 内部
 
-    /** 0x0128 的帧外壳：TLV 0x01 = JSON（NUL 结尾）、0x02 = operationCode、0x03 = requestId（8 B）。 */
+    /** 0x0128 的帧外壳：TLV 0x01 = JSON、0x02 = operationCode、0x03 = requestId（8 B）。 */
     private fun deviceAuthFrame(
         json: HuaweiJsonValue,
         operationCode: Int,
         requestId: ByteArray,
     ): HuaweiFrame {
-        val jsonBytes = HuaweiJson.render(json).toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+        val jsonBytes = HuaweiJson.render(json).toByteArray(Charsets.UTF_8)
+        // ⚠ **JSON 的结尾 NUL 按 op 分支**：
+        //   op=0x02（device-auth 模块）—— **带** NUL（真机抓包：491 字符 + 1 个 0x00 = 492）；
+        //   op=0x01（group-manage 模块）—— **不带**（与已跑通的开源实现逐字节一致
+        //   ⇒ op=0x01 step1 的帧体 = 689 字节，见 `HuaweiHiChainFirstPairGoldenTest`）。
+        val jsonTlvValue = if (operationCode == OPERATION_FIRST_PAIR) {
+            jsonBytes
+        } else {
+            jsonBytes + byteArrayOf(0)
+        }
         val tlvs = listOf(
-            HuaweiTlv(0x01, jsonBytes),
+            HuaweiTlv(0x01, jsonTlvValue),
             HuaweiTlv(0x02, byteArrayOf(operationCode.toByte())),
             HuaweiTlv(0x03, requestId),
         )
@@ -421,13 +509,37 @@ object HuaweiHiChain {
         ),
     )
 
+    /**
+     * op=0x01（首配）的**外层** JSON（**字段与顺序固定**，与已跑通的开源实现逐字节一致）。
+     *
+     * 顺序：`authForm` → `payload` → `groupAndModuleVersion` → `message` → 9 个分组字段。
+     *
+     * ⚠ **没有 `isDeviceLevel`**（op=0x02 才有）。
+     */
+    private fun firstPairJson(
+        payload: HuaweiJsonValue.Obj,
+        message: Int,
+        authIdSelf: String,
+        requestId: ByteArray,
+        identity: HuaweiIdentity,
+    ): HuaweiJsonValue.Obj = HuaweiJsonValue.Obj(
+        buildList {
+            add("authForm" to HuaweiJsonValue.Num(0))
+            add("payload" to payload)
+            add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
+            add("message" to HuaweiJsonValue.Num(message.toLong()))
+            addAll(firstPairFields(authIdSelf, requestId, identity))
+        },
+    )
+
     /** op=0x01（首配）**外层额外字段**（与 `authForm` / `message` 同级）。 */
     private fun firstPairFields(
         authIdSelf: String,
         requestId: ByteArray,
         identity: HuaweiIdentity,
     ): List<Pair<String, HuaweiJsonValue>> = listOf(
-        "requestId" to HuaweiJsonValue.Str(requestId.toHexUpper()),
+        // ⚠ JSON 里是**十进制字符串**（不是 hex！）；TLV 0x03 里才是 8 字节大端
+        "requestId" to HuaweiJsonValue.Str(requestIdText(requestId)),
         "groupId" to HuaweiJsonValue.Str(identity.serviceType),
         "groupName" to HuaweiJsonValue.Str(GROUP_NAME),
         "groupOp" to HuaweiJsonValue.Num(2),
@@ -437,6 +549,10 @@ object HuaweiHiChain {
         "appId" to HuaweiJsonValue.Str(identity.appId),
         "ownerName" to HuaweiJsonValue.Str(""),
     )
+
+    /** `peerAuthId` = **hex(UTF-8(authId))**（大写）。 */
+    private fun peerAuthIdHex(authIdSelf: String): String =
+        authIdSelf.toByteArray(Charsets.US_ASCII).toHexUpper()
 
     /**
      * 表侧**明确拒绝**时的原因（真机实测 2026-11-18：`{"groupErrorMsg":"32896"}` = 0x8080）。

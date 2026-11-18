@@ -74,15 +74,15 @@ class HuaweiHiChainTest {
         val realJson = real.jsonText()
 
         // 从真机请求里取出随机量 ⇒ 用同样的量重建 ⇒ JSON 必须**逐字节相同**
-        // ⚠ 用**官方身份**重建：这一条断言的是**协议**（字段名/顺序/长度），
-        //   而「我们是谁」（appId/groupId/serviceType）是**客户端配置**，生产用我们自己的。
+        // ⚠ 用**官方身份**（`HuaweiIdentity.DEFAULT`）重建：这一条断言的是**协议**（字段名/顺序/长度），
+        //   而「我们是谁」（appId/groupId/serviceType）是**客户端配置**（默认 = 官方，可注入）。
         val built = HuaweiHiChain.step1RequestFrame(
             randSelf = realJson.hexField("isoSalt"),
             seed = realJson.hexField("seed"),
             authIdSelf = "365ef28a15e17329",
             operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
             requestId = real.requestId(),
-            identity = HuaweiIdentity.OFFICIAL,
+            identity = HuaweiIdentity.DEFAULT,
         )
 
         assertEquals(realJson, built.jsonText())
