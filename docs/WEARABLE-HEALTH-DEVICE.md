@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.7 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持已落地；**截至 v2.7 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，**v2.7 补「厂商驱动注册表」**（多品牌接入的实现层落地：发现走聚合、连接按 `vendorId` 路由）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 文档版本 | v2.8 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层**已落地；**截至 v2.8 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」（多品牌接入的实现层落地：发现走聚合、连接按 `vendorId` 路由），**v2.8 补「通用 BLE 层与厂商驱动的边界」**（传输层上提到 `driver/ble/`，协议字节留在厂商私有包）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.37** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.38** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -253,6 +253,7 @@ core:common（GhResult / GhError / Formatters）
 | `core/wearable/build.gradle.kts` | 以 `core/elevation/build.gradle.kts` 为模板；依赖 `core:common` + coroutines + hilt + ksp + timber + junit4 + coroutines-test；**不引 amap / play-services / core:database / core:location** |
 | `core/wearable/di/` | Hilt 绑定（参考 `core/elevation/di/ElevationModule.kt`）：**abstract class** 形态 —— 各厂商驱动用 **`@Binds @IntoSet`** 进集合，**厂商驱动注册表**（`HealthDriverRegistry`）由 `@Provides` 收集集合而成 |
 | `core/wearable/driver/HealthDriverRegistry.kt` | **厂商驱动注册表**（DEV §9.3 D-88）：持有全部 `HealthDriver`，对外 `vendorIds` / `driverFor(vendorId)` / `discover()` 聚合。**发现走聚合、连接按 `vendorId` 路由** ⇒ 新增品牌只加一个实现类 + 一条 `@Binds @IntoSet`，编排层（`:core:data`）一行不用改 |
+| `core/wearable/driver/ble/` | **厂商无关 BLE 层**（DEV §9.3 D-89）：把 BLE 的**机械活**（GATT 连接 / 服务发现 / 特征定位 / 读写 / 订阅 / 写 CCC / 断链事件 / 关闭）上提成通用层。**接口与纯数据类零 Android 依赖 ⇒ 可 JVM 单测**；真机实现另立 `AndroidBleGattClient`。**协议字节仍留在厂商私有包**（见 §5.2「通用 BLE 层与厂商驱动的边界」）。**本步不改 JRing** —— `driver/jring/` 一行未动，JRing 仍用自己那套（迁移是后续独立步骤），两层并存 |
 | `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_SCAN`(+`neverForLocation`) / `BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
@@ -363,6 +364,80 @@ fun provideHealthDriverRegistry(
 
 **新增一个品牌要做的事**：① 写一个 `HealthDriver` 实现；② 加一条 `@Binds @IntoSet`。
 **编排层（`:core:data`）与界面层都不用改。**
+
+### 5.2 通用 BLE 层与厂商驱动的边界（协议字节留在厂商私有包，传输层上提）
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-89**。本节只讲**边界在哪、什么归通用层、什么归厂商包**。
+
+#### 5.2.1 为什么会有这一层
+
+BLE 的**机械活**（连接 / 服务发现 / 找特征 / 读写 / 订阅 / 写 CCC / 断链 / 关闭）此前全写在
+`driver/jring/AndroidBleRingTransport.kt` 与 `RingBleScanner.kt` 里，**写死了 JRing 的 UUID 与
+20 字节帧语义**。下一个品牌（华为手表）与标准 BLE 服务驱动（标准心率 HRS `0x180D`）**都要用通用
+GATT 能力** ⇒ 不上提就得把传输层再复制一遍。
+
+#### 5.2.2 分界线（**纪律**）
+
+| 归通用层（`driver/ble/`） | 归厂商私有包（`driver/jring/`、`driver/huawei/` …） |
+| --- | --- |
+| GATT 连接 / 断开 / 服务发现 | **协议字节布局**（帧长、命令码、字段偏移） |
+| 特征定位（UUID + 可写 / 可通知 / 是否要写 CCCD） | **厂商私有 UUID**（JRing 的 `000033f3` / `000033f4` …） |
+| 读写原样字节、订阅通知、写 CCC 描述符 | **编解码**（组帧 / 解析 / CRC） |
+| 断链事件、主动关闭语义、代次作废 | **能力位图**的语义与映射 |
+| UUID 规范化、服务目录解析、API 版本分支判定 | 厂商指纹的**私有知识**（广播名片段 / companyId） |
+
+一句话：**通用层只认「特征 UUID + 读写 / 订阅动作 + 字节数组」**，**不出现「20 字节帧」「JRing UUID」
+「华为 5A 帧」这类协议语义**；上提的只是**传输**，**不做通用编解码 SPI**（各家私有协议差异极大，
+提前抽象只会造一个谁都不合适的中间层）。
+
+#### 5.2.3 通用层的形状
+
+```kotlin
+// driver/ble/BleGattClient.kt —— 接口（纯 Kotlin，零 Android 依赖 ⇒ 可 JVM 单测）
+interface BleGattClient {
+    val catalog: BleGattServiceCatalog?                 // 连接后枚举到的全部服务 / 特征
+    suspend fun connect(): Boolean                      // 连接 + 服务发现
+    suspend fun write(spec: BleCharacteristicSpec, value: ByteArray): Boolean
+    suspend fun read(spec: BleCharacteristicSpec): ByteArray?
+    suspend fun subscribe(spec: BleCharacteristicSpec): Boolean
+    fun notifications(spec: BleCharacteristicSpec): Flow<ByteArray>
+    fun linkLost(): Flow<Unit>                         // ⚠ 主动 close() 不触发
+    fun close()
+}
+```
+
+- **接口与纯数据类零 Android 依赖** ⇒ `BleGattServiceCatalogTest` / `BleCharacteristicSpecTest` /
+  `BleDeviceMatcherTest` / `BleApiLevelTest` / `BleScanHitTest` 全部是 **JVM 单测**；
+- **真机实现另立** `AndroidBleGattClient`（`BluetoothGatt`）—— 接口形状与实现分离；
+- **厂商指纹**用 `BleDeviceMatcher` 表达：通用层只给**通用积木**（广播名片段 / 广播服务 /
+  厂商数据 companyId / `anyOf` / `allOf` / `fingerprint(...)`），**厂商私有知识由厂商驱动在自己的
+  私有包里组装**（通用层不出现厂商私有 UUID）；
+- **UUID 规范化**：16 位短格式（`180d`）与 32 位格式补全成 128 位 ⇒ **「同一个服务不会认成两个」**。
+
+#### 5.2.4 三处 API 分支（**必须原样搬运**）
+
+真机只有一条分支能命中 ⇒ 另两条**在真机上永远走不到、也验不到** ⇒ 必须逐条钉在单测里：
+
+| 分支 | API 33+（`Build.VERSION_CODES.TIRAMISU`） | API 32 及以下 |
+| --- | --- | --- |
+| 写特征值 | `writeCharacteristic(char, byte[], int)` 返回**状态码 int** | 先 `setValue(bytes)` 再调 1 参重载（返回 boolean） |
+| 写 CCC 描述符 | `writeDescriptor(desc, byte[])` | **反射**调 `setValue(String)`（`"0100"`）—— `setValue(String)` 在新 SDK 里已不存在 |
+| 取通知 / 读回字节 | 字节随回调的 `byte[]` 给出 | **逐字节** `getIntValue(FORMAT_UINT8, i)` —— `getValue()` 按默认字符集解码 ⇒ 二进制失真 |
+
+三条判定抽成**纯函数** `BleApiLevel.writeStrategy / readStrategy / descriptorWriteStrategy(sdkInt)`，
+分界点（**API 33**）由 `BleApiLevelTest` 锁住。
+
+#### 5.2.5 断链语义（**沿用既有做法**）
+
+- **主动 `close()` 不触发 `linkLost`** —— 否则用户自己断开会被上层当成故障、立刻连回去
+  （`AndroidBleRingTransport` 的 `closed` 标志做法，通用层照搬）；
+- **连接代次**：每次连接 / 主动断开自增 ⇒ **迟到的旧回调一律作废**（D-87 的口径）。
+
+#### 5.2.6 本步**不改 JRing**（**两层并存**）
+
+`driver/jring/` 一行未动：JRing **仍用自己那套**（`RingBleScanner` / `AndroidBleRingTransport`），
+**迁移是后续独立步骤**。JRing 侧**不向新层加任何引用**（不出现半迁移状态）。本次只**新增**通用层，
+**不改任何现有行为** ⇒ PRD 不动。
 
 ---
 
@@ -1621,6 +1696,25 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.8 (2026-11-18)
+
+- **变更类型**：新增（传输层上提的边界裁定）
+- **变更内容**：新增 **§5.2「通用 BLE 层与厂商驱动的边界（协议字节留在厂商私有包，传输层上提）」**，
+  并在 §4.1 落位清单补 `core/wearable/driver/ble/` 一行。① **上提的只是传输层**（GATT 连接 / 服务发现 /
+  特征定位 / 读写 / 订阅 / 写 CCC / 断链事件 / 关闭），**协议字节布局仍留在厂商私有包**、**不做通用编解码
+  SPI**（§5 的纪律）—— 通用层只认「特征 UUID + 读写 / 订阅动作 + 字节数组」，**不出现「20 字节帧」
+  「JRing UUID」「华为 5A 帧」** 这类协议语义；② **接口与纯数据类零 Android 依赖** ⇒ 可 JVM 单测，
+  真机实现（`AndroidBleGattClient`）另立文件；③ **厂商指纹**用 `BleDeviceMatcher` 表达，通用层只给通用
+  积木（广播名片段 / 广播服务 / 厂商数据 companyId / `anyOf` / `allOf` / `fingerprint(...)`），
+  **厂商私有知识由厂商驱动在自己的私有包里组装**；④ **三处 API 分支原样搬运**（API 33+ 写特征值返回状态码
+  int / 旧系统 `setValue(bytes)`；写 CCC 在 API 33+ 用 `writeDescriptor(desc, byte[])`、旧系统**反射**调
+  `setValue(String)`；旧系统取字节**逐字节** `getIntValue(FORMAT_UINT8, i)`），判定抽成纯函数
+  `BleApiLevel.*Strategy(sdkInt)`，分界点（API 33）由单测锁住 —— 真机只有一条分支能命中，另两条
+  永远走不到也验不到；⑤ **断链语义沿用既有做法**：主动 `close()` **不触发** `linkLost`（`closed` 标志），
+  另加**连接代次**作废迟到的旧回调。**本步不改 JRing** —— `driver/jring/` 一行未动，JRing 仍用自己那套
+  （迁移是后续独立步骤），两层并存且 JRing 侧不向新层加任何引用。决策全文见 `docs/DEV-DESIGN.md`
+  **D-89**。**PRD 不动**（仍 v1.33）—— 纯新增，不改任何现有行为。
 
 ### V2.7 (2026-11-18)
 

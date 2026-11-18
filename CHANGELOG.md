@@ -24,6 +24,9 @@
 
 ## [Unreleased]
 
+### Added
+- **厂商无关 BLE 层**（`:core:wearable` 新增 `driver/ble/` 包，**纯新增，不改任何现有行为**）：把 BLE 的**机械活**（GATT 连接 / 服务发现 / 特征定位 / 读写 / 订阅 / 写 CCC / 断链事件 / 关闭）从 JRing 私有包**上提**成通用层，为**第二个品牌（华为手表）**与**标准 BLE 服务驱动（标准心率 HRS `0x180D`）**铺路 —— 此前这些活全写在 `driver/jring/` 里且写死了 JRing 的 UUID 与 20 字节帧语义，每接一个品牌就得复制一遍传输层。**边界**：**协议字节布局仍留在厂商私有包，不做通用编解码 SPI**（通用层只认「特征 UUID + 读写 / 订阅动作 + 字节数组」，不出现「20 字节帧」「JRing UUID」这类协议语义）；厂商私有指纹由各厂商驱动在自己的私有包里组装。**接口与纯数据类零 Android 依赖 ⇒ 可 JVM 单测**（新增 5 个测试文件 / **35 条**用例：服务目录解析 / 特征定位与选择规则 / 厂商指纹判定 / API 分支判定 / 扫描命中数据）。**三处 API 分支原样搬运**（API 33+ 写特征值返回状态码 int vs 旧系统 `setValue(bytes)`；写 CCC 在 API 33+ 用 `writeDescriptor(desc, byte[])` vs 旧系统**反射**调 `setValue(String)`；旧系统取字节**逐字节**取无损值），判定抽成**纯函数** `BleApiLevel.*Strategy(sdkInt)`，分界点（API 33）由单测锁住 —— 真机只有一条分支能命中，另两条永远走不到也验不到。**主动关闭不触发断链回调**（沿用 `closed` 标志，另加连接代次作废迟到的旧回调）。**本步不改 JRing** —— `driver/jring/` 一行未动，JRing 仍用自己那套（迁移是后续独立步骤）
+
 ### Changed
 - **多厂商驱动注册表**（`:core:wearable` / `:core:data`，**纯实现层重构，不新增用户可见功能**）：新增 `HealthDriverRegistry` —— 持有全部厂商驱动，**发现走注册表聚合**（各驱动依次扫描，设备取并集并按 `deviceId` 去重；单个驱动异常不中断整体，降级为 `UNKNOWN`；失败原因按「权限缺失 / 蓝牙关闭优先，其余越具体越优先」取优先级最高者），**连接按设备 `vendorId` 路由**到对应驱动（查不到该厂商 ⇒ `UNSUPPORTED`）。`di/BluetoothModule` 改 abstract class，各厂商驱动经 `@Binds @IntoSet` 进集合；`HealthRepositoryImpl` 的注入参数由单个 `HealthDriver` 改为注册表。新增 `HealthDriverRegistryTest` 15 条 JVM 单测（含「单驱动时与直接调驱动完全一致」的回归保证）。**新增一个品牌 = 一个实现类 + 一条 `@Binds @IntoSet`**，编排层与界面层不用改
 
