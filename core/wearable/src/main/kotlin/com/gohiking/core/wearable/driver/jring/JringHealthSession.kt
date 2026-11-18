@@ -80,7 +80,16 @@ internal class JringHealthSession(
         ) != null
 
         // 设备信息是连接阶段读到的，不存在「开测量」
-        HealthCapability.DEVICE_INFO, HealthCapability.UNKNOWN -> false
+        // ⚠ 戒指**不报**睡眠 / 压力 / 体温（2026-11-18 扩展能力集合后新增的三项）⇒ 无对应命令
+        HealthCapability.DEVICE_INFO,
+        HealthCapability.UNKNOWN,
+        HealthCapability.SLEEP,
+        HealthCapability.STRESS,
+        HealthCapability.TEMPERATURE,
+        // ⚠ 戒指的步数随 0x03 今日汇总 / 心率历史块的步数字段一起上报（**不是独立测量**）
+        //   ⇒ 由仲裁把「设备步数」与「手机计步链」一起选源，**这里不开测量窗口**。
+        HealthCapability.STEPS,
+        -> false
     }
 
     override fun close() {
