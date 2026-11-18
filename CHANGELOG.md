@@ -22,6 +22,11 @@
 5. 里程碑定义见 `docs/PRD.md` §10 路线图；文档修订另见各文档自身的版本记录。
 6. 打 `v*` tag 推送后，CI 自动提取本文件对应版本小节生成 GitHub Release 说明。
 
+## [Unreleased]
+
+### Changed
+- **多厂商驱动注册表**（`:core:wearable` / `:core:data`，**纯实现层重构，不新增用户可见功能**）：新增 `HealthDriverRegistry` —— 持有全部厂商驱动，**发现走注册表聚合**（各驱动依次扫描，设备取并集并按 `deviceId` 去重；单个驱动异常不中断整体，降级为 `UNKNOWN`；失败原因按「权限缺失 / 蓝牙关闭优先，其余越具体越优先」取优先级最高者），**连接按设备 `vendorId` 路由**到对应驱动（查不到该厂商 ⇒ `UNSUPPORTED`）。`di/BluetoothModule` 改 abstract class，各厂商驱动经 `@Binds @IntoSet` 进集合；`HealthRepositoryImpl` 的注入参数由单个 `HealthDriver` 改为注册表。新增 `HealthDriverRegistryTest` 15 条 JVM 单测（含「单驱动时与直接调驱动完全一致」的回归保证）。**新增一个品牌 = 一个实现类 + 一条 `@Binds @IntoSet`**，编排层与界面层不用改
+
 ## [v0.8.0] - 2026-11-18
 
 > 本版主线：可穿戴健康设备接入（JRing 私有协议直连、健康数据落库与回看、断链自动重连），并补齐记录期采集链路与 Room v7 迁移。

@@ -13,6 +13,8 @@ import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
 import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.session.ClockSyncPolicy
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
 import timber.log.Timber
 import java.util.TimeZone
 import java.util.UUID
@@ -23,15 +25,33 @@ import java.util.UUID
  * 固定流程（§6.1）：**连接 → 服务/能力发现 → 读设备时间 → 偏差判定 → 必要时写同步命令 → 复读确认**
  * → 能力复核。写入 ≠ 生效 ⇒ **以复读确认为准**。
  *
- * @property context 应用上下文（BLE 入口）。
- * @property clock 手机时钟（默认系统时钟；测试可注入）。
+ * ⚠ **本类通过 `di/BluetoothModule` 的 `@Binds @IntoSet` 进入厂商驱动注册表**
+ * （[com.gohiking.core.wearable.driver.HealthDriverRegistry]）——
+ * 新增第二个品牌时**加一条 `@Binds` 即可**，编排层不用改。
+ *
+ * @property context 应用上下文（BLE 入口；Hilt 注入）。
+ * @property clock 手机时钟（默认系统时钟；**测试可注入** —— 时间同步是唯一需要「换一口钟」的逻辑）。
  * @property scanner 扫描器（默认真机扫描；测试可注入）。
  */
 class JringHealthDriver(
     private val context: Context,
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val scanner: RingBleScanner = RingBleScanner(context),
+    private val clock: () -> Long,
+    private val scanner: RingBleScanner,
 ) : HealthDriver {
+
+    /**
+     * Hilt 注入入口（生产路径）：系统时钟 + 真机扫描器。
+     *
+     * ⚠ 主构造器的三个参数**不带默认值** —— 带默认值的 `@Inject` 构造器 Dagger 不认
+     * （Kotlin 的默认值是编译期展开，Dagger 仍要求为全部参数提供绑定 ⇒ `MissingBinding`）。
+     * 故拆成「主构造器（显式三参，可注入）+ 本 `@Inject` 次构造器（生产默认）」两段。
+     */
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        context = context,
+        clock = System::currentTimeMillis,
+        scanner = RingBleScanner(context),
+    )
 
     override val vendorId: String = "jring"
 

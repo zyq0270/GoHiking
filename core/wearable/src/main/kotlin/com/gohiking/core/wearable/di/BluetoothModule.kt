@@ -1,32 +1,57 @@
 package com.gohiking.core.wearable.di
 
-import android.content.Context
 import com.gohiking.core.wearable.driver.HealthDriver
+import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
+import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
-import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import javax.inject.Singleton
 
 /**
  * 蓝牙 / 可穿戴设备的 Hilt 绑定（docs/WEARABLE-HEALTH-DEVICE.md §4.1 / §6）。
  *
  * v1 只有 **JRing 一个厂商实现**（BLE-RING-INTEGRATION §10 M5）；
- * 将来新增品牌时改成「驱动注册表」，不要在这里堆第二个 [HealthDriver] 绑定。
+ * **已改为「驱动注册表」**：各厂商驱动通过 `@Binds @IntoSet` 进入集合，
+ * 由 [HealthDriverRegistry] 统一承载 —— **发现走聚合、连接按 `vendorId` 路由**。
+ * 新增品牌（华为手表等）时**只加一个实现类 + 一条 `@Binds @IntoSet`**，
+ * 编排层（`:core:data`）一行都不用改。
+ *
+ * ⚠ **作用域只标在 `@Binds` 方法上**：[JringHealthDriver] 类本身**不标** `@Singleton`
+ * （Dagger 不允许 `@Binds` 的参数类型再带作用域）。
  */
 @Module
 @InstallIn(SingletonComponent::class)
-object BluetoothModule {
+abstract class BluetoothModule {
 
     /**
-     * 厂商驱动（JRing 私有协议）。
+     * 厂商驱动（JRing 私有协议）进入驱动集合。
      *
      * 驱动本身无状态（每次连接新建会话），用 [Singleton] 复用扫描器配置即可。
      */
-    @Provides
+    @Binds
+    @IntoSet
     @Singleton
-    fun provideHealthDriver(@ApplicationContext context: Context): HealthDriver =
-        JringHealthDriver(context)
+    abstract fun bindJringHealthDriver(driver: JringHealthDriver): HealthDriver
+
+    companion object {
+
+        /**
+         * 厂商驱动注册表（把驱动集合收成注册表，供编排层发现 / 路由用）。
+         *
+         * ⚠ 放在 `companion object` 里：Dagger **不允许**同一个抽象模块里既有抽象的
+         * `@Binds` 方法、又有实例的 `@Provides` 方法（companion 里的方法按静态方法处理）。
+         * ⚠ `@JvmSuppressWildcards`：Kotlin 的 `Set<E>` 声明为协变（`Set<out E>`），
+         * 用作参数类型时会生成 `Set<? extends E>` ⇒ Dagger 匹配不到多绑定产出的
+         * `Set<HealthDriver>`（MissingBinding），必须显式抑制通配符。
+         */
+        @Provides
+        @Singleton
+        fun provideHealthDriverRegistry(
+            drivers: Set<@JvmSuppressWildcards HealthDriver>,
+        ): HealthDriverRegistry = HealthDriverRegistry(drivers.toList())
+    }
 }

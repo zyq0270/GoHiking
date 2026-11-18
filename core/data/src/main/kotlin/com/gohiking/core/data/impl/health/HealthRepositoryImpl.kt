@@ -19,7 +19,7 @@ import com.gohiking.core.wearable.domain.MetricSummary
 import com.gohiking.core.wearable.driver.DeviceConnectionException
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
-import com.gohiking.core.wearable.driver.HealthDriver
+import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.session.FreshnessPolicy
 import com.gohiking.core.wearable.session.MeasurementArmingPolicy
 import com.gohiking.core.wearable.session.ReconnectPolicy
@@ -51,11 +51,15 @@ import timber.log.Timber
  * 三处若各自去 connect，会互相把对方的会话踢掉（BLE 单连接）。
  * feature 只订阅状态、发起命令（见 [HealthRepository]）。
  *
+ * ⚠ **不直接持有某一个厂商驱动**，而是持有**厂商驱动注册表** [HealthDriverRegistry]：
+ * **发现**走注册表聚合，**连接**按设备的 `vendorId` 路由到对应驱动 ——
+ * 新增第二个品牌时本类不用改（DEV §9.3 D-88）。
+ *
  * ⚠ **文案不在这里**：状态与原因一律用枚举透传，UI 按 `wear_reason_*` 键本地化（DEV §1.6）。
  */
 @Singleton
 class HealthRepositoryImpl @Inject constructor(
-    private val driver: HealthDriver,
+    private val registry: HealthDriverRegistry,
     private val settings: SettingsRepository,
     private val db: GhDatabase,
 ) : HealthRepository {
@@ -118,7 +122,7 @@ class HealthRepositoryImpl @Inject constructor(
     }
 
     override suspend fun discover(): DeviceDiscoveryResult = withContext(Dispatchers.IO) {
-        driver.discover()
+        registry.discover()
     }
 
     /**
@@ -160,6 +164,17 @@ class HealthRepositoryImpl @Inject constructor(
             state = DeviceConnectionState.CONNECTING,
             deviceName = device.modelName,
         )
+        // 按厂商路由到对应驱动（多厂商注册表）：没有该厂商的驱动 ⇒ 不支持
+        val driver = registry.driverFor(device.vendorId)
+        if (driver == null) {
+            Timber.w("没有该厂商的驱动（vendorId=%s），按不支持处理", device.vendorId)
+            _connection.value = HealthConnection(
+                state = DeviceConnectionState.UNAVAILABLE,
+                reason = DeviceReason.UNSUPPORTED,
+                deviceName = device.modelName,
+            )
+            return@withContext HealthResult.Failure(DeviceReason.UNSUPPORTED)
+        }
         try {
             val opened = driver.connect(device)
             bindSession(opened, epoch)
@@ -356,6 +371,14 @@ class HealthRepositoryImpl @Inject constructor(
             if (epoch != sessionEpoch) return
             delay(ReconnectPolicy.backoffMs(attempt))
             if (epoch != sessionEpoch) return
+            // 按厂商路由到对应驱动（多厂商注册表）
+            val driver = registry.driverFor(connectedDevice?.vendorId ?: device.vendorId)
+            if (driver == null) {
+                // 厂商驱动不在注册表里 ⇒ 无从重连 ⇒ 与「重连耗尽」同等处理
+                Timber.w("健康设备重连找不到厂商驱动（vendorId=%s），置为不可用", device.vendorId)
+                markUnavailable(device)
+                return
+            }
             try {
                 val opened = driver.connect(device)
                 if (epoch != sessionEpoch) {
@@ -377,6 +400,11 @@ class HealthRepositoryImpl @Inject constructor(
         // 能走到这里说明「刚才是连上过的」⇒ 不可能是「绑在别的手机上」：
         // 最贴近事实的原因是设备不再工作（离开范围 / 没电 / 关机，§6.3）
         Timber.w("健康设备重连耗尽（%d 次），置为不可用", ReconnectPolicy.MAX_ATTEMPTS)
+        markUnavailable(device)
+    }
+
+    /** 置为不可用（[DeviceReason.DEVICE_NOT_POWERED]）：**重连耗尽 / 驱动缺失共用**这一条失败路径。 */
+    private fun markUnavailable(device: HealthDevice) {
         _connection.value = HealthConnection(
             state = DeviceConnectionState.UNAVAILABLE,
             reason = DeviceReason.DEVICE_NOT_POWERED,

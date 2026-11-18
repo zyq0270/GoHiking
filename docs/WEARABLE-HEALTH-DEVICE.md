@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.6 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持已落地；**截至 v2.6 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
-| 最后更新 | 2026-11-17 |
+| 文档版本 | v2.7 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持已落地；**截至 v2.7 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，**v2.7 补「厂商驱动注册表」**（多品牌接入的实现层落地：发现走聚合、连接按 `vendorId` 路由）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.36** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.37** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -251,7 +251,8 @@ core:common（GhResult / GhError / Formatters）
 | --- | --- |
 | `settings.gradle.kts` | 新增 `include(":core:wearable")`（`:core:*` 组内按字母序，排在 `:core:resources` 之后） |
 | `core/wearable/build.gradle.kts` | 以 `core/elevation/build.gradle.kts` 为模板；依赖 `core:common` + coroutines + hilt + ksp + timber + junit4 + coroutines-test；**不引 amap / play-services / core:database / core:location** |
-| `core/wearable/di/` | Hilt 绑定（参考 `core/elevation/di/ElevationModule.kt`） |
+| `core/wearable/di/` | Hilt 绑定（参考 `core/elevation/di/ElevationModule.kt`）：**abstract class** 形态 —— 各厂商驱动用 **`@Binds @IntoSet`** 进集合，**厂商驱动注册表**（`HealthDriverRegistry`）由 `@Provides` 收集集合而成 |
+| `core/wearable/driver/HealthDriverRegistry.kt` | **厂商驱动注册表**（DEV §9.3 D-88）：持有全部 `HealthDriver`，对外 `vendorIds` / `driverFor(vendorId)` / `discover()` 聚合。**发现走聚合、连接按 `vendorId` 路由** ⇒ 新增品牌只加一个实现类 + 一条 `@Binds @IntoSet`，编排层（`:core:data`）一行不用改 |
 | `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_SCAN`(+`neverForLocation`) / `BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
@@ -307,6 +308,61 @@ interface DeviceSession : AutoCloseable {
 
 > v1 **不做**：`HealthRecord`（睡眠/分段历史 = 独立域，见 §12 M7）、通用 `FrameCodec` SPI、`IntegrationPath` 枚举、
 > `CapabilityDescriptor` 单元数据。
+
+### 5.1 厂商驱动注册表（多品牌接入的实现层）
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-88**。**SPI 本身不变** —— 变的是「**谁持有驱动**」。
+
+```kotlin
+/** 厂商驱动注册表：持有全部驱动，发现走聚合、连接按 vendorId 路由。 */
+class HealthDriverRegistry(private val drivers: List<HealthDriver>) {
+
+    /** 已注册的厂商标识。 */
+    val vendorIds: Set<String>
+
+    /** 按厂商标识找驱动；没有该厂商的驱动时返回 null。 */
+    fun driverFor(vendorId: String): HealthDriver?
+
+    /** 聚合发现（规则见下）。 */
+    suspend fun discover(): DeviceDiscoveryResult
+}
+```
+
+**编排层（`:core:data`）持有的是注册表，不是某一个驱动**：
+
+- **发现**：`registry.discover()` —— 各驱动依次扫，结果取**并集**；
+- **连接**：`registry.driverFor(device.vendorId)` —— 按设备自带的 `vendorId` **路由**；查不到 ⇒ `UNSUPPORTED`。
+
+**聚合规则（行为契约，原样写在注册表 KDoc 里）**：
+
+1. 按注册顺序**依次**调用每个驱动的 `discover()`；
+2. **单个驱动抛异常不得中断整体** —— 捕获后该驱动视作 `failure = DeviceReason.UNKNOWN`（Timber 记日志，带 `vendorId`）；
+3. 设备列表 = 各驱动 devices 的**并集**，按 `deviceId` **去重（先到先得，列表顺序靠前的驱动优先）**；
+4. 最终失败原因：**任一驱动扫到设备 ⇒ 成功（`failure = null`）**；否则取各驱动 failure 中**优先级最高**者 ——
+   `PERMISSION_MISSING > ADAPTER_OFF > HOST_OCCUPIED > NOT_DISCOVERABLE > NOT_PAIRED > NOT_BOUND_TO_THIS_PHONE > DEVICE_NOT_POWERED > UNSUPPORTED > UNKNOWN`
+   （**权限缺失 / 蓝牙关闭是全局阻塞，必须优先暴露；其余越具体越优先**）；各驱动都没给失败原因（都「成功但没扫到」）⇒ `NOT_DISCOVERABLE`。
+
+**Hilt 绑定**（`core/wearable/di/BluetoothModule.kt`，**abstract class** 形态）：
+
+```kotlin
+@Binds
+@IntoSet
+@Singleton
+abstract fun bindJringHealthDriver(driver: JringHealthDriver): HealthDriver
+
+@Provides
+@Singleton
+fun provideHealthDriverRegistry(
+    drivers: Set<@JvmSuppressWildcards HealthDriver>,
+): HealthDriverRegistry = HealthDriverRegistry(drivers.toList())
+```
+
+⚠ 两条 Dagger 约束（踩过一次）：① **同一模块里不能既有抽象 `@Binds` 又有实例 `@Provides`** ⇒ `@Provides` 放进
+`companion object`；② Kotlin 的 `Set<E>` 声明为协变（`Set<out E>`）⇒ 参数处生成 `Set<? extends E>`，
+**必须 `@JvmSuppressWildcards`**，否则 Dagger 报 `MissingBinding`。
+
+**新增一个品牌要做的事**：① 写一个 `HealthDriver` 实现；② 加一条 `@Binds @IntoSet`。
+**编排层（`:core:data`）与界面层都不用改。**
 
 ---
 
@@ -1565,6 +1621,19 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.7 (2026-11-18)
+
+- **变更类型**：新增（多品牌接入的实现层落地）
+- **变更内容**：新增 **§5.1「厂商驱动注册表」**，并在 §4.1 落位清单补 `core/wearable/driver/HealthDriverRegistry.kt`
+  与 `core/wearable/di/` 两条。① 编排层（`:core:data`）**不再直接持有某一个 `HealthDriver`**，改为持有
+  `HealthDriverRegistry`：**发现走注册表聚合、连接按设备 `vendorId` 路由**（查不到该厂商 ⇒ `UNSUPPORTED`）；
+  ② `di/BluetoothModule` 改 abstract class，各厂商驱动走 `@Binds @IntoSet`，注册表由 `@Provides` 收集集合；
+  ③ 聚合规则（依次发现 / 单驱动异常不中断整体并降级 `UNKNOWN` / 设备按 `deviceId` 去重先到先得 / 失败原因按
+  `PERMISSION_MISSING > ADAPTER_OFF > HOST_OCCUPIED > NOT_DISCOVERABLE > NOT_PAIRED > NOT_BOUND_TO_THIS_PHONE >
+  DEVICE_NOT_POWERED > UNSUPPORTED > UNKNOWN` 取优先级最高者 / 全空 ⇒ `NOT_DISCOVERABLE`）**原样写进注册表 KDoc**，
+  属行为契约。决策全文见 `docs/DEV-DESIGN.md` **D-88**。**PRD 不动**（仍 v1.33）——纯实现层重构，
+  **不新增任何用户可见功能**。
 
 ### V2.6 (2026-11-17)
 
