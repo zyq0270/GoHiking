@@ -123,12 +123,15 @@ class HuaweiHandshakeTest {
     }
 
     @Test
-    fun `握手发出的请求顺序是 0101 012C 0133 0128 0128 0128`() = runTest {
+    fun `握手发出的请求顺序是 0101 0116 0133 012C 0128 0128 0128`() = runTest {
         val channel = HuaweiFakeChannel()
         handshake(channel)
 
+        // ⚠ 顺序**对齐官方 App**（2026-11-18 反编译实证）：
+        //   0x0101 → 0x0116(QueryAvailable) → 0x0133 → 0x012C(pin code) → 0x0128 四步
+        //   （op=0x02 跳过 step3 ⇒ 0x0128 共 3 帧）
         assertEquals(
-            listOf(0x0101, 0x012C, 0x0133, 0x0128, 0x0128, 0x0128),
+            listOf(0x0101, 0x0116, 0x0133, 0x012C, 0x0128, 0x0128, 0x0128),
             channel.written.map { it.command },
         )
     }

@@ -123,7 +123,30 @@ class HuaweiHandshake(
             linkParams.mtu,
         )
 
-        // ② 0x012C（pin code 由手表回传 ⇒ 用户不需要账号 ID）
+        // ② 0x0116 QueryAvailable（**官方握手的第 2 步** —— 2026-11-18 反编译实证）
+        //
+        // ⚠ **做成「软步骤」**：表不答也不阻断流程（继续往下走）——
+        //   理由：① 官方确实有这一步，缺它可能是表**静默丢弃**后续请求的原因；
+        //   ② 但我们**不能确定**这台表一定会答 ⇒ 万一不答，不能把整条握手卡死在这里。
+        channel.writeFrame(HuaweiQueryAvailable.requestFrame())
+        val available = readExpectingOrNull(HuaweiQueryAvailable.COMMAND, QUERY_AVAILABLE_TIMEOUT_MS)
+        if (available == null) {
+            Timber.w("wearable.huawei.step 0116 表未响应（继续）")
+        } else {
+            val status = HuaweiQueryAvailable.parseResponse(available)
+            Timber.i("wearable.huawei.step 0116 status=%d", status)
+        }
+
+        // ③ 0x0133 安全协商
+        channel.writeFrame(HuaweiHiChain.negotiationRequestFrame(localAuthId, localDeviceName))
+        val negotiation = HuaweiHiChain.parseNegotiationResponse(
+            readExpecting(HuaweiHiChain.NEGOTIATION_COMMAND, responseTimeoutMs),
+        )
+
+        // ④ 0x012C（pin code 由手表回传 ⇒ 用户不需要账号 ID）
+        //
+        // ⚠ **位置在 0x0133 之后**（官方 op=1 流程：0x0101 → 0x0116 → 0x0133 → 0x012C → 0x0128）——
+        //   此前我们放在 0x0133 之前，与官方不一致。
         channel.writeFrame(HuaweiPinCode.requestFrame())
         val pinCode = HuaweiPinCode.decrypt(
             frame = readExpecting(HuaweiPinCode.COMMAND, responseTimeoutMs),
@@ -132,12 +155,6 @@ class HuaweiHandshake(
         )
         // ⚠ 只打**长度**，不打 pin code 的值
         Timber.i("wearable.huawei.step 012c pinCodeLen=%d decrypt=ok", pinCode.size)
-
-        // ③ 0x0133 安全协商
-        channel.writeFrame(HuaweiHiChain.negotiationRequestFrame(localAuthId, localDeviceName))
-        val negotiation = HuaweiHiChain.parseNegotiationResponse(
-            readExpecting(HuaweiHiChain.NEGOTIATION_COMMAND, responseTimeoutMs),
-        )
 
         // ④ 0x0128 四步
         val requestId = random().copyOf(8)
@@ -287,12 +304,47 @@ class HuaweiHandshake(
         }
     }
 
+    /**
+     * 等待**指定命令字**的响应帧；**等不到就返回 null**（**软步骤**用）。
+     *
+     * ⚠ 与 [readExpecting] 的差别只在于「超时 ⇒ null 而不是抛错」。
+     *   用于**不确定表会不会答**的步骤（如 0x0116）⇒ 不能因为它不答就把整条握手卡死。
+     */
+    private suspend fun readExpectingOrNull(
+        expectedCommand: Int,
+        timeoutMs: Long,
+    ): HuaweiFrame? {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (true) {
+            val remainMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainMs <= 0L) return null
+            val frame = try {
+                withTimeout(remainMs) { channel.readFrame() }
+            } catch (e: TimeoutCancellationException) {
+                return null
+            }
+            if (frame.command == expectedCommand) return frame
+            Timber.w(
+                "wearable.huawei.skip cmd=%04x expect=%04x len=%d",
+                frame.command,
+                expectedCommand,
+                frame.payload.size,
+            )
+        }
+    }
+
     companion object {
         /** 普通步骤等响应的超时（毫秒）。 */
         const val DEFAULT_RESPONSE_TIMEOUT_MS: Long = 30_000L
 
         /** 首配 step1 等响应的超时（毫秒）—— 比普通步骤长（要等用户在表上确认）。 */
         const val DEFAULT_FIRST_PAIR_TIMEOUT_MS: Long = 90_000L
+
+        /**
+         * 0x0116（QueryAvailable）等响应的超时（毫秒）—— **短**：
+         * 它是「软步骤」，等太久只是白等。
+         */
+        const val QUERY_AVAILABLE_TIMEOUT_MS: Long = 5_000L
 
         /** 命令字 → 四位十六进制（不带 Locale 依赖）。 */
         private fun hex4(value: Int): String =

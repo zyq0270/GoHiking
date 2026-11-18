@@ -120,10 +120,29 @@ data class HuaweiLocalIdentity(
         const val AUTH_ID_LENGTH: Int = 16
 
         /**
+         * authId 的**盐**（⚠ **关键**：不加盐会与其它 App 撞车）。
+         *
+         * ## 为什么必须加盐（2026-11-18 真机抓包实证）
+         *
+         * 华为运动健康发的 step1 请求里 `peerAuthId` = **`365ef28a15e17329`**；
+         * 而**不加盐**的 `SHA-256(ANDROID_ID)` 前 16 位**恰好也是这个值**
+         * ⇒ **两个 App 在这台设备上算出同一个 peer 身份**。
+         *
+         * ⇒ 后果实测为：手表那边这个 peer **已经绑定着华为运动健康**，
+         * 我们却拿同一个 `peerAuthId` 去发「首配」⇒ **状态自相矛盾 ⇒ 手表静默丢弃**
+         * （一个字节都不回；换成 op=2 则被挡在分组检查上，回 `groupErrorMsg 32896`）。
+         *
+         * ⚠ 这台设备上的 `ANDROID_ID` **没有按应用签名隔离** ⇒ 光靠 `ANDROID_ID` 不够，
+         * **必须显式加应用自己的盐**。
+         */
+        const val AUTH_ID_SALT: String = "gohiking"
+
+        /**
          * 从系统派生本机身份（**不依赖华为账号**）。
          *
-         * - `authId` = `SHA-256(ANDROID_ID)` 的前 16 个十六进制字符 ⇒ **跨会话稳定**
-         *   （重连时手表要认得出同一个 peerAuthId ⇒ **不能每次随机**）；
+         * - `authId` = `SHA-256(ANDROID_ID + 盐)` 的前 16 个十六进制字符 ⇒ **跨会话稳定**
+         *   （重连时手表要认得出同一个 peerAuthId ⇒ **不能每次随机**），
+         *   且**与其它 App 不同**（见 [AUTH_ID_SALT]）；
          * - `deviceName` = `Build.MODEL`。
          *
          * ⚠ **真机上若与手表已有的绑定记录不一致**（例如手表侧存的是华为账号体系的 authId），
@@ -131,18 +150,26 @@ data class HuaweiLocalIdentity(
          */
         @SuppressLint("HardwareIds")
         fun of(context: Context): HuaweiLocalIdentity {
-            // ⚠ `ANDROID_ID` 是**按应用签名隔离**的 ID（不是硬件序列号）⇒
-            //   只作本地稳定句柄用，**不导出、不上传**（PRD §9.5）。
+            // ⚠ `ANDROID_ID` 只作本地稳定句柄用，**不导出、不上传**（PRD §9.5）。
             val androidId = runCatching {
                 Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
             }.getOrNull().orEmpty()
-            val digest = HuaweiCrypto.sha256(androidId.toByteArray(Charsets.UTF_8))
-            val authId = digest.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
-                .take(AUTH_ID_LENGTH)
             return HuaweiLocalIdentity(
-                authId = authId,
+                authId = authIdOf(androidId),
                 deviceName = Build.MODEL ?: "Android",
             )
+        }
+
+        /**
+         * 由 `ANDROID_ID` 派生 peer 身份（**纯函数** ⇒ 可 JVM 单测）。
+         *
+         * ⚠ **加了盐**（见 [AUTH_ID_SALT]）⇒ 不会与其它 App 算出同一个 peer 身份。
+         */
+        fun authIdOf(androidId: String): String {
+            val salted = androidId + AUTH_ID_SALT
+            val digest = HuaweiCrypto.sha256(salted.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+                .take(AUTH_ID_LENGTH)
         }
     }
 }

@@ -59,11 +59,19 @@ internal class HuaweiFakeChannel(
 
     private fun respondTo(frame: HuaweiFrame): HuaweiFrame = when (frame.command) {
         0x0101 -> linkParamsResponse()
+        0x0116 -> queryAvailableResponse()
         0x012C -> pinCodeResponse()
         0x0133 -> realFrame(HuaweiCaptureVectors.NEGOTIATION_RX_PAYLOAD, 0x0133)
         0x0128 -> deviceAuthResponse(frame)
         else -> error("意外的命令字：${frame.command.toString(16)}")
     }
+
+    /** 0x0116 响应（**真机 RX 逐字节**：TLV 0x01 = 1 ⇒ 可用）。 */
+    private fun queryAvailableResponse(): HuaweiFrame = HuaweiFrame(
+        command = 0x0116,
+        payload = byteArrayOf(0x01, 0x16, 0x01, 0x01, 0x01),
+        control = HuaweiFrameControl.SINGLE,
+    )
 
     /** 0x0101 响应（deviceSupportType 可配置 ⇒ 验证「不是 HiChain3 ⇒ UNSUPPORTED」）。 */
     private fun linkParamsResponse(): HuaweiFrame {
