@@ -2,6 +2,8 @@ package com.gohiking.core.wearable.driver.huawei
 
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.driver.DeviceConnectionException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import timber.log.Timber
 import java.security.SecureRandom
 
@@ -47,6 +49,18 @@ class HuaweiHandshake(
     private val random: () -> ByteArray = { ByteArray(32).also { SecureRandom().nextBytes(it) } },
     /** step4 的 `encResult` 计算（**协议规格未定义该字段的推导** ⇒ 可替换）。 */
     private val encResultFactory: EncResultFactory = EncResultFactory.Default,
+    /**
+     * 普通步骤等响应的超时（毫秒）。
+     *
+     * ⚠ **不给无限等待** —— 真机实测（2026-11-18）：手表不回时会让界面一直转圈。
+     */
+    private val responseTimeoutMs: Long = DEFAULT_RESPONSE_TIMEOUT_MS,
+    /**
+     * 首配（op=0x01）step1 等响应的超时（毫秒）。
+     *
+     * ⚠ **比普通步骤长**：首配可能要等**用户在手表上确认**（表不弹确认时就是纯等）。
+     */
+    private val firstPairTimeoutMs: Long = DEFAULT_FIRST_PAIR_TIMEOUT_MS,
 ) {
 
     /**
@@ -99,7 +113,9 @@ class HuaweiHandshake(
     private suspend fun handshakeSteps(): HuaweiHandshakeResult {
         // ① 0x0101
         channel.writeFrame(HuaweiLinkParams.requestFrame())
-        val linkParams = HuaweiLinkParams.parse(channel.readFrame())
+        val linkParams = HuaweiLinkParams.parse(
+            readExpecting(HuaweiLinkParams.COMMAND, responseTimeoutMs),
+        )
         Timber.i(
             "wearable.huawei.step 0101 deviceSupportType=%d authVersion=%d mtu=%d",
             linkParams.deviceSupportType,
@@ -110,7 +126,7 @@ class HuaweiHandshake(
         // ② 0x012C（pin code 由手表回传 ⇒ 用户不需要账号 ID）
         channel.writeFrame(HuaweiPinCode.requestFrame())
         val pinCode = HuaweiPinCode.decrypt(
-            frame = channel.readFrame(),
+            frame = readExpecting(HuaweiPinCode.COMMAND, responseTimeoutMs),
             authVersion = linkParams.authVersion,
             encryptMethod = linkParams.encryptMethod,
         )
@@ -119,7 +135,9 @@ class HuaweiHandshake(
 
         // ③ 0x0133 安全协商
         channel.writeFrame(HuaweiHiChain.negotiationRequestFrame(localAuthId, localDeviceName))
-        val negotiation = HuaweiHiChain.parseNegotiationResponse(channel.readFrame())
+        val negotiation = HuaweiHiChain.parseNegotiationResponse(
+            readExpecting(HuaweiHiChain.NEGOTIATION_COMMAND, responseTimeoutMs),
+        )
 
         // ④ 0x0128 四步
         val requestId = random().copyOf(8)
@@ -135,7 +153,18 @@ class HuaweiHandshake(
                 requestId = requestId,
             ),
         )
-        val step1 = HuaweiHiChain.parseStep1Response(channel.readFrame())
+        val step1TimeoutMs = if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
+            firstPairTimeoutMs
+        } else {
+            responseTimeoutMs
+        }
+        if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
+            // ⚠ 首配可能要等**用户在手表上确认** ⇒ 单独用更长的超时，并留痕
+            Timber.i("wearable.huawei.step 0128 等待手表首配确认（最多 %d ms）", step1TimeoutMs)
+        }
+        val step1 = HuaweiHiChain.parseStep1Response(
+            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, step1TimeoutMs),
+        )
 
         // ⑤ KDF 派生（**token 必须与表侧给的逐字节相同** ⇒ 链的自检）
         val keys = try {
@@ -162,7 +191,9 @@ class HuaweiHandshake(
                 requestId = requestId,
             ),
         )
-        val step2 = HuaweiHiChain.parseStep2Response(channel.readFrame())
+        val step2 = HuaweiHiChain.parseStep2Response(
+            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs),
+        )
 
         // ⑥ returnCodeMac 校验（**第二个自检**）
         if (!HuaweiSessionKeys.checkReturnCodeMac(keys.psk, step2.returnCodeMac)) {
@@ -186,7 +217,7 @@ class HuaweiHandshake(
                 ),
             )
             // step3 的响应内容本批次不解析（协议规格未给出字段结构）⇒ 只确认「收到了」
-            channel.readFrame()
+            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs)
         }
 
         // step4：证明持有密钥 ⇒ 表侧回显 appId
@@ -201,7 +232,9 @@ class HuaweiHandshake(
                 requestId = requestId,
             ),
         )
-        val appId = HuaweiHiChain.parseStep4Response(channel.readFrame())
+        val appId = HuaweiHiChain.parseStep4Response(
+            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs),
+        )
         Timber.i("HiChain 握手完成（appId=%s, message 顺序=%s）", appId, keys.messageOrder.name)
 
         return HuaweiHandshakeResult(
@@ -210,6 +243,60 @@ class HuaweiHandshake(
             keys = keys,
             appId = appId,
         )
+    }
+
+    /**
+     * 等待**指定命令字**的响应帧。
+     *
+     * ⚠ **绝不能盲取「下一帧」** —— 真机实测（2026-11-18 17:24）：手表在握手期间会**主动推送**
+     * 其它命令（实测见过 `0x0138` / `0x070F` / `0x0F03`），盲取会把它们当成 step1 响应去解析，
+     * 表现为「0x0128 响应缺少 JSON」这种看不懂的错。
+     *
+     * ⚠ **也必须给上限** —— 表不回时不能让界面一直转圈（实测表可以沉默好几分钟）。
+     *
+     * @param expectedCommand 期望的命令字（如 `0x0128`）。
+     * @param timeoutMs 总超时（毫秒，**含跳过噪声帧的时间**）。
+     * @throws DeviceConnectionException 超时未等到期望命令。
+     */
+    private suspend fun readExpecting(expectedCommand: Int, timeoutMs: Long): HuaweiFrame {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+        while (true) {
+            val remainMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainMs <= 0L) {
+                throw DeviceConnectionException(
+                    DeviceReason.DEVICE_NOT_POWERED,
+                    "手表未响应 " + hex4(expectedCommand) + "（等待 " + timeoutMs + " ms）",
+                )
+            }
+            val frame = try {
+                withTimeout(remainMs) { channel.readFrame() }
+            } catch (e: TimeoutCancellationException) {
+                throw DeviceConnectionException(
+                    DeviceReason.DEVICE_NOT_POWERED,
+                    "手表未响应 " + hex4(expectedCommand) + "（等待 " + timeoutMs + " ms）",
+                )
+            }
+            if (frame.command == expectedCommand) return frame
+            // ⚠ 跳过的帧也要留痕（真机排查全靠它）
+            Timber.w(
+                "wearable.huawei.skip cmd=%04x expect=%04x len=%d",
+                frame.command,
+                expectedCommand,
+                frame.payload.size,
+            )
+        }
+    }
+
+    companion object {
+        /** 普通步骤等响应的超时（毫秒）。 */
+        const val DEFAULT_RESPONSE_TIMEOUT_MS: Long = 30_000L
+
+        /** 首配 step1 等响应的超时（毫秒）—— 比普通步骤长（要等用户在表上确认）。 */
+        const val DEFAULT_FIRST_PAIR_TIMEOUT_MS: Long = 90_000L
+
+        /** 命令字 → 四位十六进制（不带 Locale 依赖）。 */
+        private fun hex4(value: Int): String =
+            "0x" + value.toString(16).padStart(4, '0')
     }
 }
 

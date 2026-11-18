@@ -103,18 +103,33 @@ internal class HuaweiFakeChannel(
         )
     }
 
-    /** 0x0128 响应：按 message 号给 step1 / step2 / step4 的响应。 */
+    /** 0x0128 响应：按 message 号给 step1 / step2 / step3 / step4 的响应。 */
     private fun deviceAuthResponse(request: HuaweiFrame): HuaweiFrame {
         val requestJson = request.jsonObject()
+        val operationCode = requestJson.obj("payload")?.long("operationCode")?.toInt() ?: 0
+        // ⚠ **message 号随 operationCode 变**：op=0x01（首配）⇒ 1/2/3/4；
+        //   op=0x02（绑定复连）⇒ 17/18/19。两种都要认（生产默认是 op=0x01）。
         return when (requestJson.long("message")) {
-            17L -> step1Response(requestJson.obj("payload")!!)
-            18L -> step2Response()
-            19L -> realFrame(HuaweiCaptureVectors.DEVICE_AUTH_RX_STEP4_PAYLOAD, 0x0128)
+            1L, 17L -> step1Response(requestJson.obj("payload")!!, operationCode)
+            2L, 18L -> step2Response(operationCode)
+            3L -> step3Response(operationCode)
+            4L, 19L -> realFrame(HuaweiCaptureVectors.DEVICE_AUTH_RX_STEP4_PAYLOAD, 0x0128)
             else -> error("意外的 message：${requestJson.long("message")}")
         }
     }
 
-    private fun step1Response(requestPayload: HuaweiJsonValue.Obj): HuaweiFrame {
+    /**
+     * 响应 message 号（**独立算**，不调生产代码 —— 假通道要能证伪生产实现）。
+     *
+     * 规则：`message = step | (op=0x02 ? 0x10 : 0)`，响应再加 `0x8000`。
+     */
+    private fun responseMessage(step: Int, operationCode: Int): Int =
+        (if (operationCode == 2) step + 0x10 else step) or 0x8000
+
+    private fun step1Response(
+        requestPayload: HuaweiJsonValue.Obj,
+        operationCode: Int,
+    ): HuaweiFrame {
         val randSelf = assertNotNull(requestPayload.str("isoSalt")).hexToBytes()!!
         seed = assertNotNull(requestPayload.str("seed")).hexToBytes()!!
         val psk = derivePsk(seed)
@@ -141,19 +156,19 @@ internal class HuaweiFakeChannel(
                             DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII).toHexUpper(),
                         ),
                         "peerUserType" to HuaweiJsonValue.Num(0),
-                        "operationCode" to HuaweiJsonValue.Num(2),
+                        "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
                         "version" to versionJson(),
                     ),
                 ),
-                "message" to HuaweiJsonValue.Num(32785),
+                "message" to HuaweiJsonValue.Num(responseMessage(1, operationCode).toLong()),
                 "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
                 "isDeviceLevel" to HuaweiJsonValue.Bool(false),
             ),
         )
-        return jsonResponse(json)
+        return jsonResponse(json, operationCode)
     }
 
-    private fun step2Response(): HuaweiFrame {
+    private fun step2Response(operationCode: Int): HuaweiFrame {
         val psk = derivePsk(seed)
         expectedReturnCodeMac = HuaweiCrypto.hmacSha256(psk, byteArrayOf(0, 0, 0, 0))
         val json = HuaweiJsonValue.Obj(
@@ -165,16 +180,32 @@ internal class HuaweiFakeChannel(
                             DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII).toHexUpper(),
                         ),
                         "returnCodeMac" to HuaweiJsonValue.Str(expectedReturnCodeMac.toHexUpper()),
-                        "operationCode" to HuaweiJsonValue.Num(2),
+                        "operationCode" to HuaweiJsonValue.Num(operationCode.toLong()),
                         "version" to versionJson(),
                     ),
                 ),
-                "message" to HuaweiJsonValue.Num(32786),
+                "message" to HuaweiJsonValue.Num(responseMessage(2, operationCode).toLong()),
                 "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
                 "isDeviceLevel" to HuaweiJsonValue.Bool(false),
             ),
         )
-        return jsonResponse(json)
+        return jsonResponse(json, operationCode)
+    }
+
+    /** step3 响应（**仅 op=0x01 走这一步**）—— 生产代码只确认「收到了」，不解析内容。 */
+    private fun step3Response(operationCode: Int): HuaweiFrame {
+        val json = HuaweiJsonValue.Obj(
+            listOf(
+                "authForm" to HuaweiJsonValue.Num(0),
+                "payload" to HuaweiJsonValue.Obj(
+                    listOf("operationCode" to HuaweiJsonValue.Num(operationCode.toLong())),
+                ),
+                "message" to HuaweiJsonValue.Num(responseMessage(3, operationCode).toLong()),
+                "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
+                "isDeviceLevel" to HuaweiJsonValue.Bool(false),
+            ),
+        )
+        return jsonResponse(json, operationCode)
     }
 
     private fun versionJson(): HuaweiJsonValue.Obj = HuaweiJsonValue.Obj(
@@ -184,14 +215,15 @@ internal class HuaweiFakeChannel(
         ),
     )
 
-    private fun jsonResponse(json: HuaweiJsonValue): HuaweiFrame {
+    private fun jsonResponse(json: HuaweiJsonValue, operationCode: Int): HuaweiFrame {
         val bytes = HuaweiJson.render(json).toByteArray(Charsets.UTF_8) + byteArrayOf(0)
         return HuaweiFrame(
             command = 0x0128,
             payload = byteArrayOf(0x01, 0x28) + HuaweiTlvCodec.build(
                 listOf(
                     HuaweiTlv(0x01, bytes),
-                    HuaweiTlv(0x02, byteArrayOf(0x02)),
+                    // ⚠ TLV 0x02 = operationCode ⇒ **回显请求的那个**（别写死 2）
+                    HuaweiTlv(0x02, byteArrayOf(operationCode.toByte())),
                     HuaweiTlv(0x03, REQUEST_ID),
                 ),
             ),

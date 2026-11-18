@@ -316,6 +316,9 @@ object HuaweiHiChain {
      */
     fun parseStep1Response(frame: HuaweiFrame): HuaweiStep1Response {
         val json = parseJson(frame)
+        groupError(json)?.let {
+            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "手表拒绝握手：" + it)
+        }
         val payload = json.obj("payload")
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step1 响应缺少 payload")
         val isoSalt = payload.str("isoSalt")?.hexToBytes()
@@ -339,6 +342,9 @@ object HuaweiHiChain {
      */
     fun parseStep2Response(frame: HuaweiFrame): HuaweiStep2Response {
         val json = parseJson(frame)
+        groupError(json)?.let {
+            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "手表拒绝握手：" + it)
+        }
         val payload = json.obj("payload")
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step2 响应缺少 payload")
         val returnCodeMac = payload.str("returnCodeMac")?.hexToBytes()
@@ -406,6 +412,18 @@ object HuaweiHiChain {
         "appId" to HuaweiJsonValue.Str(APP_ID),
         "ownerName" to HuaweiJsonValue.Str(""),
     )
+
+    /**
+     * 表侧**明确拒绝**时的原因（真机实测 2026-11-18：`{"groupErrorMsg":"32896"}` = 0x8080）。
+     *
+     * @return 可读的原因；**没有拒绝标记 ⇒ null**。
+     */
+    private fun groupError(json: HuaweiJsonValue.Obj): String? {
+        val msg = json.str("groupErrorMsg") ?: return null
+        val code = msg.toIntOrNull()
+        val hex = if (code != null) "0x" + code.toString(16) else msg
+        return "groupErrorMsg=" + msg + "（" + hex + "）"
+    }
 
     /** 取出 TLV 0x01 里的 JSON（**去掉结尾 NUL**）。 */
     private fun parseJson(frame: HuaweiFrame): HuaweiJsonValue.Obj {
