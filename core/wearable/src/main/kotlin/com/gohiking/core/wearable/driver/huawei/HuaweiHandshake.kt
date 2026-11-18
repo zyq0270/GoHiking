@@ -33,8 +33,16 @@ class HuaweiHandshake(
     private val localAuthId: String,
     /** 本机设备名（**UTF-8**，真机如 `hxzhang的手机`）。 */
     private val localDeviceName: String,
-    /** 认证方式：0x01 首配 / 0x02 绑定复连（**真机抓包是 0x02**）。 */
-    private val operationCode: Int = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
+    /**
+     * 认证方式：0x01 首配 / 0x02 绑定复连。
+     *
+     * ⚠ **默认必须是 0x01（首配）** —— 真机实测（2026-11-18）：
+     * 用 0x02 时手表**直接拒绝**，回 `{"groupErrorMsg":"32896"}`（= 0x8080），
+     * **且手表不弹确认**（它根本没进入首配流程 —— 0x02 的语义是「我已绑过你，重新认一下」，
+     * 而我们从没绑过 ⇒ 手表不认识我们的 peerAuthId）。
+     * ⇒ 0x02 只适用于「本机此前已绑过该表」的复连场景。
+     */
+    private val operationCode: Int = HuaweiHiChain.OPERATION_FIRST_PAIR,
     /** 随机源（**测试可注入** ⇒ 流程可确定复现）。 */
     private val random: () -> ByteArray = { ByteArray(32).also { SecureRandom().nextBytes(it) } },
     /** step4 的 `encResult` 计算（**协议规格未定义该字段的推导** ⇒ 可替换）。 */

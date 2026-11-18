@@ -38,10 +38,19 @@ class HuaweiRfcommChannel(
                     for (raw in reader.push(bytes)) {
                         val frame = HuaweiFrameCodec.decode(raw)
                         if (frame != null) {
+                            // ⚠ 记下**收到的原始帧** —— 协议层出问题时（比如响应结构与预期不符），
+                            //   没有原始字节就只能猜；这一行是握手排查的最后依据。
+                            Timber.w(
+                                "wearable.huawei.raw cmd=%04x ctl=%d len=%d %s",
+                                frame.command,
+                                frame.control.value,
+                                frame.payload.size,
+                                frame.payload.toHex().take(400),
+                            )
                             frames.send(frame)
                         } else {
                             // ⚠ CRC / 长度不过 ⇒ 整帧丢弃（不把坏帧交给上层）
-                            Timber.w("wearable.huawei.frame crc-bad len=%d", raw.size)
+                            Timber.w("wearable.huawei.frame crc-bad len=%d %s", raw.size, raw.toHex().take(200))
                         }
                     }
                 }
