@@ -156,6 +156,16 @@ class HealthRepositoryImpl @Inject constructor(
         connectAndBind(device)
     }
 
+    /**
+     * **作废失败负缓存**（用户主动重试前调用 ⇒ 让下一次连接**真的去试**）。
+     *
+     * @see HealthRepository.invalidateConnectCache
+     */
+    override suspend fun invalidateConnectCache(device: HealthDevice) {
+        val address = device.identity?.address ?: return
+        registry.invalidateFailure(address)
+    }
+
     override suspend fun connectAndBind(device: HealthDevice): HealthResult = withContext(Dispatchers.IO) {
         // 先断开旧会话（v1 只绑定一台 ⇒ 换设备即替换）
         disconnectQuietly()

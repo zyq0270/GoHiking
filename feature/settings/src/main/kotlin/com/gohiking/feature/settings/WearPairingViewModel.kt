@@ -53,8 +53,21 @@ class WearPairingViewModel(
         /** 正在连接（探测认领中）。 */
         data class Connecting(val device: HealthDevice) : Phase
 
-        /** 连接失败（带原因）。 */
-        data class Failed(val reason: DeviceReason) : Phase
+        /**
+         * 连接失败（带原因 + **失败的那台设备** + 失败时刻）。
+         *
+         * @property reason 失败原因（UI 按 `wear_reason_*` 映射短句 + 行动句）。
+         * @property device 刚才连的那台设备（**可空** = 拿不到）。
+         *   ⇒ 界面要靠它给出**这台设备的**解绑指引（PRD §6.11.5 / F-WEAR-31）。
+         * @property failedAtMs 失败时刻（毫秒）。
+         *   ⇒ 界面据此给「刚失败过、稍等再试」的冷却提示（失败负缓存 60 s，见
+         *   `HealthDriverRegistry.FAILURE_CACHE_MS`）。
+         */
+        data class Failed(
+            val reason: DeviceReason,
+            val device: HealthDevice?,
+            val failedAtMs: Long,
+        ) : Phase
 
         /** 没有可连接的设备（[reason] 可空 = 不知道原因）。 */
         data class Empty(val reason: DeviceReason?) : Phase
@@ -155,14 +168,39 @@ class WearPairingViewModel(
 
     /** 选一台设备开始连接。 */
     fun connect(device: HealthDevice) {
+        startConnect(device)
+    }
+
+    /**
+     * **重试连接同一台设备**（失败态指引卡上的「重试」按钮）。
+     *
+     * ⚠ **不自动重试** —— 反复连接对端没有意义（PRD §6.11.5 / F-WEAR-31）：
+     * 只能由用户在卡上点。
+     */
+    fun retryConnect(device: HealthDevice) {
+        startConnect(device, clearFailureCache = true)
+    }
+
+    /** 发起连接（连接 → 成功则回列表，失败则进失败态）。 */
+    private fun startConnect(device: HealthDevice, clearFailureCache: Boolean = false) {
         _phase.value = Phase.Connecting(device)
         viewModelScope.launch {
+            if (clearFailureCache) {
+                // ⚠ **必须先作废失败负缓存**：它防的是**手抖连点**（一次探测要逐个驱动试、
+                //   每个传输层 8 s 超时），**不是**用户的**主动重试**
+                //   ⇒ 不作废的话，PRD §6.11.5 写的「解绑后**一键重试**」会被挡 60 s。
+                health.invalidateConnectCache(device)
+            }
             when (val result = health.connectAndBind(device)) {
                 is HealthResult.Success -> {
                     _connectedDevice.value = device
                     _phase.value = Phase.Done
                 }
-                is HealthResult.Failure -> _phase.value = Phase.Failed(result.reason)
+                is HealthResult.Failure -> _phase.value = Phase.Failed(
+                    reason = result.reason,
+                    device = device,
+                    failedAtMs = System.currentTimeMillis(),
+                )
             }
         }
     }

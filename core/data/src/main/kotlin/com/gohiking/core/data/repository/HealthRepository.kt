@@ -78,6 +78,15 @@ interface HealthRepository {
      */
     suspend fun connectAndBind(device: HealthDevice): HealthResult
 
+    /**
+     * **作废某台设备的连接失败负缓存**（**用户主动重试前**必须调用）。
+     *
+     * ⚠ 负缓存是**防手抖连点**的（一次探测要逐个驱动试、每个传输层 8 s 超时），
+     * **不是**为了阻止用户**主动**重试 ⇒ 不作废它，PRD §6.11.5 写的
+     * 「去官方 App 解绑后**一键重试**」会被负缓存挡 60 s。
+     */
+    suspend fun invalidateConnectCache(device: HealthDevice)
+
     /** 断开连接（**不解除绑定**）；已写入行程的健康样本不受影响（F-WEAR-19）。 */
     suspend fun disconnect(): HealthResult
 

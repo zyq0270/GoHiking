@@ -750,10 +750,32 @@
     <string name="wear_pair_pairing">Connecting…</string>
     <string name="wear_pair_pairing_hint">If the device shows a prompt, follow it.</string>
     <string name="wear_pair_failed_title">Connection failed</string>
-    <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may need to be connected in its own app first.</string>
+    <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may have to be unbound in its own app first.</string>
     <string name="wear_pair_empty_title">No device to connect yet</string>
-    <string name="wear_pair_empty_desc">Connect it in the vendor app first, then come back here.</string>
+    <string name="wear_pair_empty_desc">Add the device in the Bluetooth settings of your phone first, then come back here.</string>
     <string name="wear_pair_success">Connected</string>
+    <!-- 首次连接须知与解绑指引（PRD §6.11.5 / F-WEAR-31 / F-WEAR-32） -->
+    <string name="wear_pair_notice_title">Before your first connection</string>
+    <string name="wear_pair_notice_expand">Read the notes on the first connection</string>
+    <string name="wear_pair_notice_collapse">Hide the notes on the first connection</string>
+    <string name="wear_pair_notice_why">A device can only be bound through the official app of its brand. GoHiking connects in its own name, so the device has to be unbound there before the first connection.</string>
+    <string name="wear_pair_notice_steps_title">How to unbind, by brand</string>
+    <string name="wear_pair_notice_data">Unbinding does not touch the data you have in the official app. Once connected, GoHiking and the official app keep their data apart, so the data on both sides is unaffected.</string>
+    <string name="wear_unbind_vendor_huawei">Huawei</string>
+    <string name="wear_unbind_vendor_generic">Other brands</string>
+    <string name="wear_unbind_app_huawei">HUAWEI Health</string>
+    <string name="wear_unbind_steps_huawei">Open HUAWEI Health → Devices → pick this device → Unbind</string>
+    <string name="wear_unbind_steps_generic">Open the official app of the brand → Devices → Unbind (menu names differ by brand)</string>
+    <string name="wear_pair_unbind_card_title">One step before the first connection</string>
+    <string name="wear_pair_unbind_card_body">Before you connect “%1$s” for the first time, unbind it in %2$s (otherwise the watch refuses third-party connections). Once connected, the data on both sides stays separate.</string>
+    <string name="wear_pair_unbind_card_body_generic">Before you connect “%1$s” for the first time, unbind it in the official app of its brand (otherwise the device refuses third-party connections). Once connected, the data on both sides stays separate.</string>
+    <string name="wear_pair_unbind_steps_label">Steps: %1$s</string>
+    <string name="wear_pair_unbind_open_app">Unbind in %1$s</string>
+    <string name="wear_pair_unbind_app_missing">%1$s (%2$s) is not installed on this phone. Unbinding has to be done inside that app — install it first, then try again.</string>
+    <string name="wear_pair_unbind_retry">Try connecting again</string>
+    <string name="wear_pair_unbind_cooldown">The device just failed: you can try again in about %1$d seconds (until then a retry only repeats the previous result instead of connecting to the device again).</string>
+    <string name="wear_pair_back_to_list">Back to the device list</string>
+    <string name="wear_device_unnamed">This device</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">Device details</string>
     <string name="wear_device_info_section">Device information</string>

@@ -61,6 +61,7 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.driver.bt.DeviceLinkGroup
 import com.gohiking.core.wearable.driver.bt.DeviceLinkVerdict
+import com.gohiking.core.wearable.driver.bt.VendorUnbindGuides
 
 /**
  * P-24 添加设备 / **连接**流程（WEARABLE §9.3）。
@@ -71,6 +72,11 @@ import com.gohiking.core.wearable.driver.bt.DeviceLinkVerdict
  *
  * ⚠ **术语**：界面上一律说「**连接**」不说「配对」——
  * 系统蓝牙层面早已配对并连通，本页做的是**应用层会话**（2026-11-18 所有者裁定）。
+ *
+ * ⚠ **首次连接的前置条件**（PRD §6.11.5 / F-WEAR-31 / F-WEAR-32）：
+ * 设备若已被厂商官方 App 绑定，本 App 的首配请求会被**手表静默丢弃** ⇒
+ * - 页顶挂一条**「首次连接须知」**（默认收起，讲清楚为什么要解绑、怎么解绑、数据互不影响）；
+ * - 首次连接**没连上**时，失败面板里多一张**解绑指引卡**（去官方 App 解绑 + 重试）。
  */
 @Composable
 fun WearPairingScreen(
@@ -82,6 +88,9 @@ fun WearPairingScreen(
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val deviceLinks by viewModel.deviceLinks.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    // 「首次连接须知」默认**收起**（不打扰）；点标题才展开。
+    var noticeExpanded by rememberSaveable { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -105,6 +114,15 @@ fun WearPairingScreen(
             title = stringResource(CoreR.string.wear_device_pair_title),
             onBack = onBack,
         )
+        // ⚠ 失败态**不挂须知条** —— 那里已经有解绑指引卡（内容重叠）。
+        if (phase !is WearPairingViewModel.Phase.Failed &&
+            phase !is WearPairingViewModel.Phase.Done
+        ) {
+            WearFirstConnectNotice(
+                expanded = noticeExpanded,
+                onToggle = { noticeExpanded = !noticeExpanded },
+            )
+        }
         when (val p = phase) {
             is WearPairingViewModel.Phase.Permission -> PermissionState(
                 onAllow = {
@@ -124,8 +142,10 @@ fun WearPairingScreen(
             is WearPairingViewModel.Phase.Connecting -> ConnectingState(p.device)
             is WearPairingViewModel.Phase.Failed -> FailedState(
                 reason = p.reason,
-                onRetry = { viewModel.retry() },
-                onBack = onBack,
+                device = p.device,
+                failedAtMs = p.failedAtMs,
+                onRetry = { p.device?.let { viewModel.retryConnect(it) } },
+                onBackToList = { viewModel.retry() },
             )
             is WearPairingViewModel.Phase.Empty -> EmptyState(
                 reason = p.reason,
@@ -488,26 +508,39 @@ private fun ConnectingState(device: HealthDevice) {
     }
 }
 
-/** D 连接失败：原因短句 + 行动句 + 重试。 */
+/**
+ * D 连接失败：原因短句 + 行动句 + **解绑指引卡** + 回列表。
+ *
+ * ⚠ **为什么失败面板里要有一张解绑卡**（PRD §6.11.5 / F-WEAR-31）：
+ * 手表被厂商官方 App 占用时，本 App 的首配请求会被**静默丢弃**（一个字节都不回）⇒
+ * 用户只看到「连接失败」，完全无从判断原因。
+ * ⇒ 这里**必须**给出可操作的下一步（去官方 App 解绑 → 回来重试），
+ * 而不是让用户对着「连接失败」发呆。
+ *
+ * ⚠ **不断言原因**：我们**无法区分**「被官方 App 占用」与「设备没响应 / 没开机」
+ * （两种都是「一个字节都不回」）⇒ 卡片标题只说「先做一步」，不说「一定是官方 App 占用了」。
+ */
 @Composable
 private fun FailedState(
     reason: DeviceReason,
+    device: HealthDevice?,
+    failedAtMs: Long,
     onRetry: () -> Unit,
-    onBack: () -> Unit,
+    onBackToList: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 48.dp),
+            .padding(horizontal = 16.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = Icons.Filled.Warning,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(64.dp),
+            modifier = Modifier.size(56.dp),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Text(
             text = stringResource(CoreR.string.wear_pair_failed_title),
             fontSize = 16.sp,
@@ -526,20 +559,23 @@ private fun FailedState(
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(22.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(CoreR.string.common_action_cancel))
-            }
-            Button(
-                onClick = onRetry,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(CoreR.string.common_action_retry))
-            }
+
+        // ⚠ **全局阻塞**（没权限 / 蓝牙关着 / 没配对）不给解绑卡 —— 那不是设备侧的问题。
+        if (shouldShowUnbindGuide(reason)) {
+            Spacer(Modifier.height(20.dp))
+            WearUnbindGuideCard(
+                deviceName = device?.modelName.orEmpty(),
+                guide = VendorUnbindGuides.guideFor(device?.vendorId, device?.modelName),
+                onRetry = onRetry,
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+        OutlinedButton(
+            onClick = onBackToList,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(CoreR.string.wear_pair_back_to_list))
         }
     }
 }

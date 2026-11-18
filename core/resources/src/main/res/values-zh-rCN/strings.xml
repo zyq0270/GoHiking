@@ -749,10 +749,32 @@
     <string name="wear_pair_pairing">正在连接…</string>
     <string name="wear_pair_pairing_hint">如果设备上有提示，请按提示确认。</string>
     <string name="wear_pair_failed_title">连接失败</string>
-    <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成连接。</string>
+    <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要先在它的官方 App 里解除绑定。</string>
     <string name="wear_pair_empty_title">还没有可连接的设备</string>
-    <string name="wear_pair_empty_desc">先在设备的官方 App 里完成连接，再回到这里。</string>
+    <string name="wear_pair_empty_desc">先在手机「设置 → 蓝牙」里添加这台设备，再回到这里。</string>
     <string name="wear_pair_success">连接成功</string>
+    <!-- 首次连接须知与解绑指引（PRD §6.11.5 / F-WEAR-31 / F-WEAR-32） -->
+    <string name="wear_pair_notice_title">首次连接须知</string>
+    <string name="wear_pair_notice_expand">展开首次连接须知</string>
+    <string name="wear_pair_notice_collapse">收起首次连接须知</string>
+    <string name="wear_pair_notice_why">设备的绑定归厂商官方 App 所有；本 App 要以自己的身份连接这台设备，所以首次连接前必须先在官方 App 里解除绑定。</string>
+    <string name="wear_pair_notice_steps_title">各厂商的解绑步骤</string>
+    <string name="wear_pair_notice_data">解除绑定不会动到你在官方 App 里的数据。连接成功后，GoHiking 与官方 App 各存各的，两边的数据互不影响。</string>
+    <string name="wear_unbind_vendor_huawei">华为</string>
+    <string name="wear_unbind_vendor_generic">其他品牌</string>
+    <string name="wear_unbind_app_huawei">华为运动健康</string>
+    <string name="wear_unbind_steps_huawei">打开「华为运动健康」→「设备」→ 选中这台设备 →「解除绑定」</string>
+    <string name="wear_unbind_steps_generic">打开该品牌的官方 App →「设备」→ 解除绑定（各家菜单名称略有不同）</string>
+    <string name="wear_pair_unbind_card_title">首次连接前，先做一步</string>
+    <string name="wear_pair_unbind_card_body">首次连接「%1$s」前，请先在 %2$s 里解除绑定这台设备（否则手表会拒绝第三方连接）。连接成功后两边的数据互不影响。</string>
+    <string name="wear_pair_unbind_card_body_generic">首次连接「%1$s」前，请先在该品牌的官方 App 里解除绑定这台设备（否则设备会拒绝第三方连接）。连接成功后两边的数据互不影响。</string>
+    <string name="wear_pair_unbind_steps_label">步骤：%1$s</string>
+    <string name="wear_pair_unbind_open_app">去 %1$s 解绑</string>
+    <string name="wear_pair_unbind_app_missing">手机上没有安装 %1$s（%2$s）—— 解绑要在它里面完成，请先安装后再试。</string>
+    <string name="wear_pair_unbind_retry">重试连接</string>
+    <string name="wear_pair_unbind_cooldown">设备刚失败过：约 %1$d 秒后可重新尝试（这期间点重试只会沿用上次的结果，不会真的重新连接设备）。</string>
+    <string name="wear_pair_back_to_list">返回设备列表</string>
+    <string name="wear_device_unnamed">这台设备</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">设备详情</string>
     <string name="wear_device_info_section">设备信息</string>

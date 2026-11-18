@@ -218,6 +218,22 @@ class HealthDriverRegistry(
         failureCache[address] = CachedFailure(reason = reason, atMs = clock())
     }
 
+    /**
+     * **作废某台设备的失败负缓存**（让下一次连接**真的去试**）。
+     *
+     * ⚠ 负缓存的目的是**防手抖连点**造成探测风暴（一次探测要逐个驱动试、每个传输层 8 s 超时），
+     * **不是**为了阻止用户**主动**重试 ⇒ 用户明确要求重试时**必须**先作废它。
+     *
+     * 典型场景（PRD §6.11.5 / `F-WEAR-31`）：用户按指引去厂商官方 App **解绑**后回到本 App
+     * 点「重试连接」—— 若不作废负缓存，这一下会被 60 s 负缓存直接挡掉
+     * ⇒ **与 PRD 写的「解绑后一键重试」自相矛盾**。
+     */
+    fun invalidateFailure(address: String) {
+        if (failureCache.remove(address) != null) {
+            Timber.i("已作废失败负缓存（address=%s）", address)
+        }
+    }
+
     /** 取有效的失败负缓存（超过 [FAILURE_CACHE_MS] 即失效）。 */
     private fun cachedFailure(address: String): CachedFailure? {
         val cached = failureCache[address] ?: return null
