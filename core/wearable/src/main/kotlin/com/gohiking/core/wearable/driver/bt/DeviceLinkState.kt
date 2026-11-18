@@ -24,40 +24,92 @@ enum class DeviceLinkState {
      * 1. **经典蓝牙（SPP / RFCOMM）**：系统**没有公开的 SPP profile 常量** ⇒
      *    `getDevicesMatchingConnectionStates` 查不到它，只能靠 ACL 广播；
      * 2. **冷启动错过广播**：ACL 连接事件发生在本 App 进程起来之前就收不到。
+     *
+     * ⚠⚠ **「没有证据」不等于「断开」** ——
+     * 真机反馈（华为手表在系统蓝牙设置里明明是「已连接」，界面却写「离线」）就是
+     * 把 `UNKNOWN` 当成「断开」的代价 ⇒ [DeviceLinkResolver] 把它归到**「未确认」**组，
+     * **绝不说成「离线」**。
      */
     UNKNOWN,
     ;
 }
 
 /**
- * **三条证据的合并口径**（纯函数 ⇒ 可 JVM 单测）。
+ * 设备列表的**三个分组**（界面分组用）。
  *
- * ## 证据从弱到强
+ * ⚠ **三态，不是二态** —— 公开 API **查不到**某些设备当前的链路状态，
+ * 把「查不到」说成「离线」是**假陈述** ⇒ 必须留一个「未确认」的位置给它。
+ */
+enum class DeviceLinkGroup {
+
+    /** 组 1 —— **已连接**：有**实时**证据说链路连上了。 */
+    CONNECTED,
+
+    /**
+     * 组 2 —— **未确认**：**没有任何实时证据**。
+     *
+     * ⚠ 这一组里**不许**出现「离线 / 已断开 / 未连接」这类**断言性**字眼 ——
+     * 我们**不知道**，只知道「没证据」。
+     */
+    UNCONFIRMED,
+
+    /** 组 3 —— **离线**：有**实时**证据说链路断开了。 */
+    OFFLINE,
+}
+
+/**
+ * 一台设备的归类结论（**分组 + 弱证据**）。
+ *
+ * @param group 归到哪一组 —— **只由实时证据决定**（口径见 [DeviceLinkResolver]）。
+ * @param appConnectedBefore 弱证据：本 App 此前成功连接过这台设备。
+ *   ⚠ **不参与分组**（历史事实 ≠ 当前状态）⇒ 只用于界面上的**辅助提示**。
+ */
+data class DeviceLinkVerdict(
+    val group: DeviceLinkGroup,
+    val appConnectedBefore: Boolean,
+)
+
+/**
+ * **证据 → 分组**的归类口径（纯函数 ⇒ 可 JVM 单测）。
+ *
+ * ## 证据分两类
  *
  * | # | 证据 | 来源 | 强度 |
  * |---|---|---|---|
  * | ① | ACL 连接 / 断开广播 | `BluetoothDevice.ACTION_ACL_CONNECTED` / `ACTION_ACL_DISCONNECTED`（protected 广播，第三方 App 可收） | **实时**，覆盖 BR/EDR 与 LE 的物理链路 |
  * | ② | GATT profile 状态 | `BluetoothManager.getDevicesMatchingConnectionStates(GATT, STATE_CONNECTED)` | **实时**，但**只覆盖 LE** |
- * | ③ | 本 App 此前成功连接过该设备 | 本地登记（`:core:datastore` 的绑定登记） | **弱**（历史事实，不是当前状态） |
+ * | ③ | 本 App 此前成功连接过该设备 | 本地登记（`:core:datastore` 的绑定登记） | **弱**（历史事实，**不是当前状态**） |
  *
- * ## 合并规则（**即语义**，别改顺序）
+ * ## 归类规则（**即语义**，别改顺序）
  *
- * - 实时证据说「连上」⇒ **已连接**（① ② 优先于 ③）；
- * - 实时证据说「断开」⇒ **离线**（**覆盖** ③ —— 见过它断开就不能再拿历史记录说它连着）；
- * - 没有实时证据 ⇒ 由 ③ 推定（历史记录说本 App 连过它 ⇒ 放进「已连接」组，
- *   否则落进「离线」折叠组）。
+ * ```
+ * classify(实时证据 = CONNECTED)   ⇒ 「已连接」组
+ * classify(实时证据 = DISCONNECTED) ⇒ 「离线」组
+ * classify(实时证据 = UNKNOWN)      ⇒ 「未确认」组   ← ⚠ 绝不判成「离线」
+ * ```
+ *
+ * ⚠ **③ 不参与分组**：本 App 此前连过这台设备是**历史事实**，
+ * 拿它去说「它现在连着」同样是断言 ⇒ 只能当**辅助提示**（界面上一行小字）。
+ *
+ * ⚠ **只有 ① ② 这类实时证据才能叫「已连接 / 离线」** ——
+ * 宁可说「未确认」，也不说假话。
  */
 object DeviceLinkResolver {
 
     /**
-     * 合并三条证据 ⇒ 这台设备现在算不算「已连接」。
+     * 把证据归成**三组**之一。
      *
      * @param realTime 实时证据（① ACL 广播 / ② GATT 轮询）。
-     * @param appConnectedBefore ③ 本 App 此前成功连接过该设备（本地登记）。
+     * @param appConnectedBefore ③ 本 App 此前成功连接过该设备（**弱证据**）。
+     *   ⚠ **不参与分组** —— 只作为辅助提示原样带出。
      */
-    fun isLinked(realTime: DeviceLinkState, appConnectedBefore: Boolean): Boolean = when (realTime) {
-        DeviceLinkState.CONNECTED -> true
-        DeviceLinkState.DISCONNECTED -> false
-        DeviceLinkState.UNKNOWN -> appConnectedBefore
-    }
+    fun classify(realTime: DeviceLinkState, appConnectedBefore: Boolean): DeviceLinkVerdict =
+        DeviceLinkVerdict(
+            group = when (realTime) {
+                DeviceLinkState.CONNECTED -> DeviceLinkGroup.CONNECTED
+                DeviceLinkState.DISCONNECTED -> DeviceLinkGroup.OFFLINE
+                DeviceLinkState.UNKNOWN -> DeviceLinkGroup.UNCONFIRMED
+            },
+            appConnectedBefore = appConnectedBefore,
+        )
 }

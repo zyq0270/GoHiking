@@ -723,12 +723,16 @@
     <string name="wear_device_connection">Connection</string>
     <string name="wear_battery_read_at">Read at %1$s</string>
     <string name="wear_capability_count">%1$d supported</string>
-    <!-- 设备分组：已连接（平铺在上方）/ 离线（折叠分组，默认收起） -->
+    <!-- Device groups: connected / not confirmed (flat on top) / offline (collapsed group, collapsed by default) -->
     <string name="wear_device_connected_group">Connected devices</string>
+    <string name="wear_device_unconfirmed_group">Connection status not confirmed</string>
+    <string name="wear_device_unconfirmed_badge">Not confirmed</string>
+    <string name="wear_device_unconfirmed_hint">Android does not expose the Bluetooth link status of these devices to apps (classic Bluetooth has no public way to ask), so they can only be marked as “not confirmed”. The Bluetooth settings of your phone show the actual state.</string>
+    <string name="wear_device_unconfirmed_prev_linked">GoHiking connected to this device before</string>
     <string name="wear_device_offline_group">Offline devices (%1$d)</string>
     <string name="wear_device_offline_expand">Expand offline devices</string>
     <string name="wear_device_offline_collapse">Collapse offline devices</string>
-    <string name="wear_device_offline_hint">Offline status is judged from the Bluetooth information the phone exposes, so it can be approximate.</string>
+    <string name="wear_device_offline_hint">“Offline” means the phone received a Bluetooth disconnect notice. The Bluetooth settings of your phone show the actual state.</string>
     <!-- 连接流程（§9.3） -->
     <string name="wear_device_pair_title">Add device</string>
     <string name="wear_pair_permission_title">Bluetooth permission needed</string>

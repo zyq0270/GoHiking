@@ -722,12 +722,16 @@
     <string name="wear_device_connection">连接状态</string>
     <string name="wear_battery_read_at">读取于 %1$s</string>
     <string name="wear_capability_count">已支持 %1$d 项</string>
-    <!-- 设备分组：已连接（平铺在上方）/ 离线（折叠分组，默认收起） -->
+    <!-- 设备分组：已连接 / 未确认（平铺在上方）/ 离线（折叠分组，默认收起） -->
     <string name="wear_device_connected_group">已连接的设备</string>
+    <string name="wear_device_unconfirmed_group">连接状态未确认</string>
+    <string name="wear_device_unconfirmed_badge">未确认</string>
+    <string name="wear_device_unconfirmed_hint">系统没有向 App 公开这类设备的蓝牙链路状态（经典蓝牙没有公开的查询方式），只能标「未确认」。实际状态以手机「设置 → 蓝牙」里显示的为准。</string>
+    <string name="wear_device_unconfirmed_prev_linked">本 App 此前连过这台设备</string>
     <string name="wear_device_offline_group">离线设备（%1$d）</string>
     <string name="wear_device_offline_expand">展开离线设备</string>
     <string name="wear_device_offline_collapse">折叠离线设备</string>
-    <string name="wear_device_offline_hint">离线状态依据手机公开的蓝牙信息判断，可能有偏差。</string>
+    <string name="wear_device_offline_hint">「离线」表示手机收到过蓝牙断开通知。实际状态以手机「设置 → 蓝牙」里显示的为准。</string>
     <!-- 连接流程（§9.3） -->
     <string name="wear_device_pair_title">添加设备</string>
     <string name="wear_pair_permission_title">需要蓝牙权限</string>

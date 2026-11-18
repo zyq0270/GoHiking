@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +59,8 @@ import com.gohiking.core.designsystem.component.wear.wearReasonText
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
+import com.gohiking.core.wearable.driver.bt.DeviceLinkGroup
+import com.gohiking.core.wearable.driver.bt.DeviceLinkVerdict
 
 /**
  * P-24 添加设备 / **连接**流程（WEARABLE §9.3）。
@@ -77,7 +80,7 @@ fun WearPairingScreen(
     modifier: Modifier = Modifier,
 ) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
-    val linkedIds by viewModel.linkedDeviceIds.collectAsStateWithLifecycle()
+    val deviceLinks by viewModel.deviceLinks.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -115,7 +118,7 @@ fun WearPairingScreen(
             is WearPairingViewModel.Phase.Listing -> ListingState()
             is WearPairingViewModel.Phase.Found -> FoundState(
                 devices = p.devices,
-                linkedDeviceIds = linkedIds,
+                deviceLinks = deviceLinks,
                 onPick = { viewModel.connect(it) },
             )
             is WearPairingViewModel.Phase.Connecting -> ConnectingState(p.device)
@@ -208,21 +211,33 @@ private fun ListingState() {
 }
 
 /**
- * 扫到了设备：**已连接的平铺在上方，离线的收进折叠分组（默认收起）**。
+ * 扫到了设备：**三个组** —— 已连接 / 未确认 平铺在上方，离线的收进折叠分组（默认收起）。
  *
- * ⚠ **离线判定是「尽力而为」**（三条证据合并，见 `WearPairingViewModel.linkedDeviceIds`）：
- * 经典蓝牙（华为手表的 RFCOMM）**没有公开的 profile 常量** ⇒ 当前链路状态公开 API 查不到；
- * 冷启动错过 ACL 广播时只能靠本地记录推定 ⇒ 判定**可能有偏差**
- * （所以离线分组里明确写了一句说明，且**默认收起而不是隐藏**）。
+ * | 组 | 依据 | 形态 |
+ * |---|---|---|
+ * | 1「已连接的设备」 | **有实时证据**说连上了（ACL 连接广播 / GATT 已连接） | 平铺 |
+ * | 2「连接状态未确认」 | **没有任何实时证据**（公开 API 查不到） | 平铺 + 每行标「未确认」+ 组下一行说明 |
+ * | 3「离线设备（N）」 | **有实时证据**说断开了（ACL 断开广播） | 折叠、**默认收起** |
+ *
+ * ⚠ **组 2 里不许出现「离线 / 已断开 / 未连接」这类断言性字眼** ——
+ * 经典蓝牙（华为手表的 RFCOMM）**没有公开的 profile 常量** ⇒
+ * 它的链路状态**公开 API 查不到**；冷启动错过 ACL 广播时同样查不到。
+ * 说它「离线」是**假陈述**（真机：系统蓝牙设置里明明是「已连接」）⇒
+ * 这一组只标「未确认」，并说明**以系统蓝牙设置为准**。
  */
 @Composable
 private fun FoundState(
     devices: List<HealthDevice>,
-    linkedDeviceIds: Set<String>,
+    deviceLinks: Map<String, DeviceLinkVerdict>,
     onPick: (HealthDevice) -> Unit,
 ) {
-    val linked = devices.filter { it.deviceId in linkedDeviceIds }
-    val offline = devices.filter { it.deviceId !in linkedDeviceIds }
+    // ⚠ 归类表里没有这台设备 ⇒ 按「没有实时证据」处理（**绝不**默认判成「离线」）。
+    fun groupOf(device: HealthDevice): DeviceLinkGroup =
+        deviceLinks[device.deviceId]?.group ?: DeviceLinkGroup.UNCONFIRMED
+
+    val connected = devices.filter { groupOf(it) == DeviceLinkGroup.CONNECTED }
+    val unconfirmed = devices.filter { groupOf(it) == DeviceLinkGroup.UNCONFIRMED }
+    val offline = devices.filter { groupOf(it) == DeviceLinkGroup.OFFLINE }
     // ⚠ **默认收起**（离线设备不该在第一屏抢注意力）；用户点标题才展开。
     var offlineExpanded by rememberSaveable { mutableStateOf(false) }
     // 设备列表换了（新的一次列举）⇒ 收起回到默认态。
@@ -237,13 +252,34 @@ private fun FoundState(
             modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
         )
 
-        if (linked.isNotEmpty()) {
+        if (connected.isNotEmpty()) {
             WearGroupHeader(text = stringResource(CoreR.string.wear_device_connected_group))
-            WearDeviceRows(devices = linked, onPick = onPick)
+            WearDeviceRows(devices = connected, onPick = onPick)
+        }
+
+        if (unconfirmed.isNotEmpty()) {
+            if (connected.isNotEmpty()) Spacer(Modifier.height(10.dp))
+            WearGroupHeader(text = stringResource(CoreR.string.wear_device_unconfirmed_group))
+            // ⚠ 组 2 的说明行：**始终可见**（这一组是平铺的，不能藏起来）。
+            Text(
+                text = stringResource(CoreR.string.wear_device_unconfirmed_hint),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+            )
+            WearDeviceRows(
+                devices = unconfirmed,
+                onPick = onPick,
+                badgeText = stringResource(CoreR.string.wear_device_unconfirmed_badge),
+                // 弱证据只做**辅助提示**（不参与分组）：本 App 此前连过这台设备。
+                prevLinkedDeviceId = deviceLinks.entries
+                    .firstOrNull { it.value.appConnectedBefore }
+                    ?.key,
+            )
         }
 
         if (offline.isNotEmpty()) {
-            if (linked.isNotEmpty()) Spacer(Modifier.height(10.dp))
+            if (connected.isNotEmpty() || unconfirmed.isNotEmpty()) Spacer(Modifier.height(10.dp))
             WearGroupHeader(
                 text = stringResource(CoreR.string.wear_device_offline_group, offline.size),
                 expanded = offlineExpanded,
@@ -262,11 +298,19 @@ private fun FoundState(
     }
 }
 
-/** 设备行组（一张卡里的若干行）。 */
+/**
+ * 设备行组（一张卡里的若干行）。
+ *
+ * @param badgeText 行内徽标文字（**null = 不带徽标**；组 2 用它标「未确认」）。
+ * @param prevLinkedDeviceId 「本 App 此前连过」的那台设备 id（**弱证据的辅助提示**，
+ *   **不参与分组**）；该行下面多一行小字说明。
+ */
 @Composable
 private fun WearDeviceRows(
     devices: List<HealthDevice>,
     onPick: (HealthDevice) -> Unit,
+    badgeText: String? = null,
+    prevLinkedDeviceId: String? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -291,12 +335,20 @@ private fun WearDeviceRows(
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = device.modelName,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = device.modelName,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (badgeText != null) {
+                                Spacer(Modifier.width(8.dp))
+                                WearStatusBadge(text = badgeText)
+                            }
+                        }
                         // ⚠ **未认领 ⇒ 不显示 vendorId**（D-92：`vendorId` 是认领的**结果**）。
                         //   认领之前显示**设备类型**（BLE / 双模 / 经典蓝牙 / 未知）——
                         //   ⚠ **语言中立的技术代号**（不为此新增文案键）。
@@ -311,6 +363,15 @@ private fun WearDeviceRows(
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        // ⚠ 弱证据（历史事实）的**辅助提示** —— 只说「本 App 此前连过」，
+                        //   **不说**「所以它现在连着」。
+                        if (prevLinkedDeviceId != null && device.deviceId == prevLinkedDeviceId) {
+                            Text(
+                                text = stringResource(CoreR.string.wear_device_unconfirmed_prev_linked),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     TextButton(
                         onClick = { onPick(device) },
@@ -321,6 +382,29 @@ private fun WearDeviceRows(
                 }
             }
         }
+    }
+}
+
+/**
+ * 行内状态小徽标（组 2 的「未确认」标注）。
+ *
+ * ⚠ **中性色**（secondaryContainer）—— 「未确认」既不是好也不是坏，
+ * 不能用 errorContainer（那在设计系统里代表「坏」，见 `WearStatusPill`）。
+ */
+@Composable
+private fun WearStatusBadge(text: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 

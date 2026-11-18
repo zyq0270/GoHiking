@@ -11,6 +11,7 @@ import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import com.gohiking.core.wearable.driver.bt.DeviceLinkResolver
 import com.gohiking.core.wearable.driver.bt.DeviceLinkState
+import com.gohiking.core.wearable.driver.bt.DeviceLinkVerdict
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,35 +78,44 @@ class WearPairingViewModel(
     private val _found = MutableStateFlow<List<HealthDevice>>(emptyList())
 
     /**
-     * **已连上**的候选设备 id 集合（界面据此把设备分成「已连接（平铺在上方）」与「离线（折叠）」）。
+     * 每台设备的**链路归类**（设备 id → 归类结论；界面据此渲染三个组）。
      *
-     * ## 三条证据（合并口径见 [DeviceLinkResolver]）
+     * ## 归类口径（[DeviceLinkResolver]，**三态**）
      *
-     * ① **ACL 连接 / 断开广播**（实时，覆盖 BR/EDR 与 LE）——
-     *    由 [BluetoothLinkTracker] 维护；
-     * ② **GATT 状态**（实时，只覆盖 LE）—— 同上；
-     * ③ **本 App 此前成功连接过这台设备** —— 复用**已有的绑定登记**
-     *    （`:core:datastore` 的 `wearDeviceId`；设备 id 由蓝牙地址派生 ⇒ 认领前后一致）。
+     * | 实时证据 | 归组 | 界面 |
+     * |---|---|---|
+     * | ACL 连接广播 / GATT 已连接 | `CONNECTED` | 组 1「已连接的设备」（**平铺在上方**） |
+     * | ACL 断开广播 | `DISCONNECTED` | 组 3「离线设备（N）」（**折叠、默认收起**） |
+     * | **什么都没有** | `UNKNOWN` | 组 2「连接状态未确认」（**平铺**，标「未确认」） |
      *
-     * ⚠ **已知局限**（公开 API 的硬限制，不是 bug）：
+     * ## ⚠「未确认」**绝不等于**「离线」
+     *
      * **经典蓝牙（SPP / RFCOMM，华为手表走的路）没有公开的 profile 常量** ⇒
-     * 它的当前链路状态**公开 API 查不到**；冷启动时若错过 ACL 广播，
-     * 只能靠 ③ 推定 ⇒ 设备可能落在「离线」折叠组（展开仍可见）。
+     * 它的链路状态**公开 API 查不到**；冷启动错过 ACL 广播时同样查不到。
+     * 这种情况下说它「离线」是**假陈述**（真机反馈：系统蓝牙设置里明明是「已连接」，
+     * 界面却写「离线」）⇒ 归到「未确认」组，**并说明以系统蓝牙设置为准**。
+     *
+     * ## 弱证据（③）**不参与分组**
+     *
+     * 「本 App 此前成功连接过这台设备」是**历史事实**，不是当前状态 ⇒
+     * 拿它去判「已连接」同样是断言 ⇒ 只作为**辅助提示**原样带出
+     * （界面上给这台设备加一行小字）。
      */
-    val linkedDeviceIds: StateFlow<Set<String>> = combine(
+    val deviceLinks: StateFlow<Map<String, DeviceLinkVerdict>> = combine(
         _found,
         linkTracker.linkStates,
         settings.settings,
     ) { devices, realTime, appSettings ->
-        devices.filter { device ->
+        devices.associate { device ->
             val address = device.identity?.address
+            // ⚠ 查不到地址 / 查不到这条记录 ⇒ 一律按「没有实时证据」处理。
             val state = address?.let { realTime[it] } ?: DeviceLinkState.UNKNOWN
-            DeviceLinkResolver.isLinked(
+            device.deviceId to DeviceLinkResolver.classify(
                 realTime = state,
                 appConnectedBefore = device.deviceId == appSettings.wearDeviceId,
             )
-        }.mapTo(mutableSetOf()) { it.deviceId }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
     /**
      * 重新进入本页时复位（回到「权限」起点）。
