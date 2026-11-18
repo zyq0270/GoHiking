@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
@@ -52,6 +53,7 @@ fun DeviceReason.reasonIcon(): ImageVector = when (this) {
     DeviceReason.HOST_OCCUPIED -> Icons.Filled.Apps
     DeviceReason.DEVICE_NOT_POWERED -> Icons.Filled.PowerOff
     DeviceReason.UNSUPPORTED -> Icons.Filled.ReportProblem
+    DeviceReason.NO_SUPPORTED_DRIVER -> Icons.Filled.Block
     DeviceReason.UNKNOWN -> Icons.AutoMirrored.Filled.HelpOutline
 }
 

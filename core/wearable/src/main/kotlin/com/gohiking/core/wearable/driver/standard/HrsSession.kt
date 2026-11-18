@@ -39,6 +39,9 @@ internal class HrsSession(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DeviceSession {
 
+    /** 认领本会话的驱动（**非空** = 已认领；见 [DeviceSession.vendorId]）。 */
+    override val vendorId: String = StandardHrsDiscovery.VENDOR_ID
+
     /**
      * 首帧补发槽（`replay = 1`）。
      *

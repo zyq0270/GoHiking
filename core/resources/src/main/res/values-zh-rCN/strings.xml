@@ -692,6 +692,8 @@
     <string name="wear_reason_notpowered_fix">确认设备已开机并连接；仍不可用可能是设备故障</string>
     <string name="wear_reason_unsupported">这个固件版本还不支持</string>
     <string name="wear_reason_unsupported_fix">在设备的官方 App 里升级固件后再试</string>
+    <string name="wear_reason_nodriver">这台设备暂不支持</string>
+    <string name="wear_reason_nodriver_fix">换一台，或先在官方 App 里完成配对</string>
     <string name="wear_reason_unknown">暂时用不了</string>
     <string name="wear_reason_unknown_fix">稍后再试，或换一台设备</string>
     <!-- 设备侧提示（与连接状态并列，不改连接状态） -->

@@ -60,6 +60,17 @@ interface DeviceSession : AutoCloseable {
     /** 本次会话对应的设备（能力 / 固件等已在连接阶段复核过）。 */
     val device: HealthDevice
 
+    /**
+     * ⭐ **认领本会话的驱动标识**（**非空**）。
+     *
+     * 一个会话只可能来自**一个**驱动 ⇒ 非空；由注册表在**认领成功**后**强制写入**
+     * （驱动不必操心这件事）。
+     *
+     * ⚠ 与 [HealthDevice.vendorId] 的区别：后者是**候选设备**的属性（**可空** = 尚未认领），
+     * 本成员是**会话**的属性（**恒非空** = 已认领）。
+     */
+    val vendorId: String
+
     /** 实时流 + 快照都走这一个流。 */
     fun samples(): Flow<HealthSample>
 

@@ -238,11 +238,18 @@ private fun FoundState(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                             )
-                            Text(
-                                text = device.vendorId,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            // ⚠ `vendorId` 现在**可空**（null = 尚未认领）：
+                            //   本批次**保持现有显示**（副标题 = 厂商标识），
+                            //   但**不用 `?: ""` 掩盖空值** ⇒ **提前判空**：
+                            //   未认领的设备**不显示**厂商副标题（T2 认领流程落地后，
+                            //   这里改成显示认领状态）。
+                            device.vendorId?.let { vendorId ->
+                                Text(
+                                    text = vendorId,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         TextButton(
                             onClick = { onPick(device) },

@@ -53,6 +53,7 @@ fun DeviceReason.reasonTextRes(): Int = when (this) {
     DeviceReason.HOST_OCCUPIED -> CoreR.string.wear_reason_occupied
     DeviceReason.DEVICE_NOT_POWERED -> CoreR.string.wear_reason_notpowered
     DeviceReason.UNSUPPORTED -> CoreR.string.wear_reason_unsupported
+    DeviceReason.NO_SUPPORTED_DRIVER -> CoreR.string.wear_reason_nodriver
     DeviceReason.UNKNOWN -> CoreR.string.wear_reason_unknown
 }
 
@@ -67,6 +68,7 @@ fun DeviceReason.reasonFixRes(): Int = when (this) {
     DeviceReason.HOST_OCCUPIED -> CoreR.string.wear_reason_occupied_fix
     DeviceReason.DEVICE_NOT_POWERED -> CoreR.string.wear_reason_notpowered_fix
     DeviceReason.UNSUPPORTED -> CoreR.string.wear_reason_unsupported_fix
+    DeviceReason.NO_SUPPORTED_DRIVER -> CoreR.string.wear_reason_nodriver_fix
     DeviceReason.UNKNOWN -> CoreR.string.wear_reason_unknown_fix
 }
 

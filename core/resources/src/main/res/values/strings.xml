@@ -693,6 +693,8 @@
     <string name="wear_reason_notpowered_fix">Make sure the device is on and connected; if it still fails, the device may be faulty</string>
     <string name="wear_reason_unsupported">This firmware version is not supported</string>
     <string name="wear_reason_unsupported_fix">Update the firmware in the vendor app and try again</string>
+    <string name="wear_reason_nodriver">This device isn\'t supported yet</string>
+    <string name="wear_reason_nodriver_fix">Try another device, or pair it in the vendor app first</string>
     <string name="wear_reason_unknown">Temporarily unavailable</string>
     <string name="wear_reason_unknown_fix">Try again later, or use another device</string>
     <!-- 设备侧提示（与连接状态并列，不改连接状态） -->

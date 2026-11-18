@@ -71,6 +71,14 @@ enum class DeviceReason {
     /** 协议 / 固件版本不受支持（私有协议无版本协商 ⇒ 未知版本降级为 UNSUPPORTED，§13 陷阱 11）。 */
     UNSUPPORTED,
 
+    /**
+     * **没有任何驱动认领这台设备**（设备连得上、但没人认识它）。
+     *
+     * ⚠ 与 [UNSUPPORTED] 的区别：`UNSUPPORTED` 是「协议 / 固件版本不认识」，
+     * 本项是「**这台设备压根没有对应的驱动**」（认领失败）。
+     */
+    NO_SUPPORTED_DRIVER,
+
     /** 其它 / 说不清的原因。 */
     UNKNOWN,
     ;

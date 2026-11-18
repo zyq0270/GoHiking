@@ -34,6 +34,9 @@ internal class JringHealthSession(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DeviceSession {
 
+    /** 认领本会话的驱动（**非空** = 已认领；见 [DeviceSession.vendorId]）。 */
+    override val vendorId: String = JringHealthDriver.VENDOR_ID
+
     /** 握手期回包的补发槽（`replay = 1` ⇒ 首个订阅者一定收到，晚到的订阅者也不会漏）。 */
     private val pendingSnapshots = MutableSharedFlow<ByteArray>(replay = 1)
 

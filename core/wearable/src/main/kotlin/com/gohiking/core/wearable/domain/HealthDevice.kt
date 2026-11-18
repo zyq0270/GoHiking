@@ -5,7 +5,11 @@ package com.gohiking.core.wearable.domain
  *
  * @property deviceId ⭐ **本地生成的稳定 UUID**：不用 MAC（Android 10+ 会随机化地址，
  *   且 MAC 属设备标识不得导出，PRD §9.5）。
- * @property vendorId 驱动标识（"jring" / "generic"…）。
+ * @property vendorId 驱动标识（"jring" / "standard-hrs"…）。
+ *   ⚠ **可空 = 尚未认领**（null）：`vendorId` 是「**探测认领**」的**结果**，不是连接的**输入**
+ *   —— 只有连上并完成服务发现之后才知道该由哪个驱动接手。
+ *   null **只出现在「从已配对列表里选、还没认领」的候选设备上**；
+ *   已建立会话的设备**恒有 vendorId**（见 `DeviceSession.vendorId`）。
  * @property modelName 设备自述型号（如 "Smart_Ring_01_18"）。
  * @property identity 设备身份信息（MAC / 序列号）：**仅本地留存，永不导出**。
  * @property firmwareVersion 固件版本；未知时为 null。
@@ -14,7 +18,7 @@ package com.gohiking.core.wearable.domain
  */
 data class HealthDevice(
     val deviceId: String,
-    val vendorId: String,
+    val vendorId: String?,
     val modelName: String,
     val identity: DeviceIdentity?,
     val firmwareVersion: Int?,

@@ -53,7 +53,7 @@ class JringHealthDriver(
         scanner = RingBleScanner(context),
     )
 
-    override val vendorId: String = "jring"
+    override val vendorId: String = VENDOR_ID
 
     /**
      * 扫描发现 JRing 设备。
@@ -228,6 +228,9 @@ class JringHealthDriver(
     )
 
     companion object {
+
+        /** 驱动标识（**唯一口径**：驱动、会话与编排层都用它）。 */
+        const val VENDOR_ID: String = "jring"
 
         /** 扫描时长（毫秒）。 */
         const val SCAN_TIMEOUT_MS: Long = 12_000L

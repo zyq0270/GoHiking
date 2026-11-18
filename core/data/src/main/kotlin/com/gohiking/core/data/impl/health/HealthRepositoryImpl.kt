@@ -165,9 +165,22 @@ class HealthRepositoryImpl @Inject constructor(
             deviceName = device.modelName,
         )
         // 按厂商路由到对应驱动（多厂商注册表）：没有该厂商的驱动 ⇒ 不支持
-        val driver = registry.driverFor(device.vendorId)
+        // ⚠ `vendorId` 现在**可空**（null = 尚未认领）：T2 引入「探测认领」流程前，
+        //   已登记 / 已发现的设备都带 vendorId ⇒ 这里**显式判空**并给出可解释的原因
+        //   （T2 之后这里会变成「认领失败 ⇒ NO_SUPPORTED_DRIVER」）。
+        val vendorId = device.vendorId
+        if (vendorId == null) {
+            Timber.w("设备尚未认领（vendorId=null），按无驱动处理")
+            _connection.value = HealthConnection(
+                state = DeviceConnectionState.UNAVAILABLE,
+                reason = DeviceReason.NO_SUPPORTED_DRIVER,
+                deviceName = device.modelName,
+            )
+            return@withContext HealthResult.Failure(DeviceReason.NO_SUPPORTED_DRIVER)
+        }
+        val driver = registry.driverFor(vendorId)
         if (driver == null) {
-            Timber.w("没有该厂商的驱动（vendorId=%s），按不支持处理", device.vendorId)
+            Timber.w("没有该厂商的驱动（vendorId=%s），按不支持处理", vendorId)
             _connection.value = HealthConnection(
                 state = DeviceConnectionState.UNAVAILABLE,
                 reason = DeviceReason.UNSUPPORTED,
@@ -180,15 +193,17 @@ class HealthRepositoryImpl @Inject constructor(
             bindSession(opened, epoch)
             // 登记（身份标识本地留存、不导出 —— SettingsBackupMapper 是显式白名单）
             // ⚠ 用握手后的设备：MAC 以设备自述为准，固件 / 能力也已复核
+            // ⚠ 厂商取**会话认领的** vendorId（`DeviceSession.vendorId`，恒非空）
+            //   而不是 `opened.device.vendorId`（**可空** = 尚未认领）
             settings.setWearDevice(
                 id = opened.device.deviceId,
-                vendor = opened.device.vendorId,
+                vendor = opened.vendorId,
                 name = opened.device.modelName,
                 identity = encodeIdentity(opened.device.identity),
             )
             _boundDevice.value = BoundHealthDevice(
                 deviceId = opened.device.deviceId,
-                vendorId = opened.device.vendorId,
+                vendorId = opened.vendorId,
                 displayName = opened.device.modelName,
             )
             HealthResult.Success
@@ -372,10 +387,14 @@ class HealthRepositoryImpl @Inject constructor(
             delay(ReconnectPolicy.backoffMs(attempt))
             if (epoch != sessionEpoch) return
             // 按厂商路由到对应驱动（多厂商注册表）
-            val driver = registry.driverFor(connectedDevice?.vendorId ?: device.vendorId)
+            // ⚠ `vendorId` 现在**可空**（null = 尚未认领）⇒ 这里显式收口：
+            //   没有厂商就没有驱动可找 ⇒ 与「厂商驱动不在注册表里」同等处理。
+            //   （T2 引入认领流程后，这里会变成「认领失败 ⇒ NO_SUPPORTED_DRIVER」。）
+            val vendorId = connectedDevice?.vendorId ?: device.vendorId
+            val driver = vendorId?.let { registry.driverFor(it) }
             if (driver == null) {
                 // 厂商驱动不在注册表里 ⇒ 无从重连 ⇒ 与「重连耗尽」同等处理
-                Timber.w("健康设备重连找不到厂商驱动（vendorId=%s），置为不可用", device.vendorId)
+                Timber.w("健康设备重连找不到厂商驱动（vendorId=%s），置为不可用", vendorId)
                 markUnavailable(device)
                 return
             }

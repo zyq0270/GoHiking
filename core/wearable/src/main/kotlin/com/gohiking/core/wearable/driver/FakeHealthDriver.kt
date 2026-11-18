@@ -29,7 +29,7 @@ class FakeHealthDriver(
     private val sessionFactory: (HealthDevice) -> DeviceSession = { FakeHealthSession(device = it) },
 ) : HealthDriver {
 
-    override val vendorId: String = "fake"
+    override val vendorId: String = VENDOR_ID
 
     /** 每次 discover() 的调用记录（断言用）。 */
     var discoverCount: Int = 0
@@ -49,10 +49,13 @@ class FakeHealthDriver(
     }
 
     companion object {
+        /** 驱动标识（**唯一口径**：驱动与会话都用它）。 */
+        const val VENDOR_ID: String = "fake"
+
         /** 默认假设备：四项健康能力齐备，连接态 [DeviceConnectionState.IDLE]。 */
         val DEFAULT_DEVICE: HealthDevice = HealthDevice(
             deviceId = "fake-device-0001",
-            vendorId = "fake",
+            vendorId = VENDOR_ID,
             modelName = "Fake Band",
             identity = null,
             firmwareVersion = 1,
@@ -78,6 +81,9 @@ class FakeHealthSession(
     private val sampleSource: Flow<HealthSample> = emptyFlow(),
     override val measurementRenewalMs: Long? = null,
 ) : DeviceSession {
+
+    /** 认领本会话的驱动（**非空** = 已认领；见 [DeviceSession.vendorId]）。 */
+    override val vendorId: String = FakeHealthDriver.VENDOR_ID
 
     /** 每次 [startMeasurement] 的调用记录（断言用）。 */
     val startedMeasurements: MutableList<HealthCapability> = mutableListOf()
