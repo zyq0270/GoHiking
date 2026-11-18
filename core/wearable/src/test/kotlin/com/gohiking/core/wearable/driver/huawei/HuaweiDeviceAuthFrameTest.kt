@@ -1,6 +1,7 @@
 package com.gohiking.core.wearable.driver.huawei
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,7 +110,7 @@ class HuaweiDeviceAuthFrameTest {
         assertEquals("2.0.1", json.str("groupAndModuleVersion"))
         assertEquals("health_group_name", json.str("groupName"))
         assertEquals(256L, json.long("groupType"))
-        assertEquals("com.huawei.health", json.str("appId"))
+        assertEquals(HuaweiIdentity.DEFAULT.appId, json.str("appId"))
         val payload = assertNotNull(json.obj("payload"))
         assertEquals(1L, payload.long("operationCode"))
         assertEquals("com.huawei.devicegroupmanage", payload.str("pkgName"))
@@ -139,11 +140,22 @@ class HuaweiDeviceAuthFrameTest {
     @Test
     fun `serviceType 等于 groupId 且等于官方抓包里的值`() {
         // 官方 native 的公式：groupId = SHA256("health_group_name" + "|" + appId) 大写 hex
-        // = 7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989（抓包实测）
+        // 官方 appId=com.huawei.health ⇒ 7B0BC0CB…E989（抓包实测）
+        // 我们 appId=com.gohiking.app ⇒ 88EB5D50…D2103（自己的分组，与官方 App 共存）
         assertEquals(
             "7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989",
+            expectedGroupId("com.huawei.health"),
+        )
+        assertEquals(
+            "88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103",
+            expectedGroupId("com.gohiking.app"),
+        )
+        assertEquals(
+            "我们的 SERVICE_TYPE 必须等于按公式算出的 groupId",
+            expectedGroupId(HuaweiHiChain.APP_ID),
             HuaweiHiChain.SERVICE_TYPE,
         )
+
         val frame = HuaweiHiChain.step1RequestFrame(
             randSelf = ByteArray(16) { 0x11 },
             seed = ByteArray(32) { 0x22 },
@@ -153,7 +165,26 @@ class HuaweiDeviceAuthFrameTest {
         )
         val json = HuaweiJson.parse(jsonOf(frame))!!
         assertEquals("groupId 必须等于 serviceType", HuaweiHiChain.SERVICE_TYPE, json.str("groupId"))
+        assertEquals("payload.serviceType 也必须等于 groupId", HuaweiHiChain.SERVICE_TYPE, assertNotNull(json.obj("payload")).str("serviceType"))
     }
+
+    @Test
+    fun `appId 必须是本 App 自己的包名而不是官方的`() {
+        // ⚠ **回归护栏**：用官方的 appId ⇒ groupId 与华为运动健康相同
+        //   ⇒ 我们在往**别人的分组**里塞自己 ⇒ 表侧静默丢弃（2026-11-18 真机实测）。
+        assertEquals("com.gohiking.app", HuaweiHiChain.APP_ID)
+        assertNotEquals(
+            "我们不能与官方 App 共用同一个分组",
+            expectedGroupId("com.huawei.health"),
+            HuaweiHiChain.SERVICE_TYPE,
+        )
+    }
+
+    /** 按官方公式算 groupId（= `SHA256(groupName + "|" + appId)` 大写 hex）。 */
+    private fun expectedGroupId(appId: String): String =
+        HuaweiCrypto.sha256(
+            (HuaweiHiChain.GROUP_NAME + "|" + appId).toByteArray(Charsets.US_ASCII),
+        ).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }.uppercase()
 
     @Test
     fun `诊断输出：把 op1 的整帧与 JSON 打到 stdout（抓包比对用）`() {

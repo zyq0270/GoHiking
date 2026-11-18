@@ -74,12 +74,15 @@ class HuaweiHiChainTest {
         val realJson = real.jsonText()
 
         // 从真机请求里取出随机量 ⇒ 用同样的量重建 ⇒ JSON 必须**逐字节相同**
+        // ⚠ 用**官方身份**重建：这一条断言的是**协议**（字段名/顺序/长度），
+        //   而「我们是谁」（appId/groupId/serviceType）是**客户端配置**，生产用我们自己的。
         val built = HuaweiHiChain.step1RequestFrame(
             randSelf = realJson.hexField("isoSalt"),
             seed = realJson.hexField("seed"),
             authIdSelf = "365ef28a15e17329",
             operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
             requestId = real.requestId(),
+            identity = HuaweiIdentity.OFFICIAL,
         )
 
         assertEquals(realJson, built.jsonText())
@@ -226,12 +229,12 @@ class HuaweiHiChainTest {
         assertEquals("365ef28a15e17329", json.str("peerDeviceId"))
         assertEquals("365ef28a15e17329", json.str("connDeviceId"))
         assertEquals("health_group_name", json.str("groupName"))
-        assertEquals("com.huawei.health", json.str("appId"))
+        assertEquals(HuaweiIdentity.DEFAULT.appId, json.str("appId"))
         assertEquals("", json.str("ownerName"))
         assertEquals(2L, json.long("groupOp"))
         assertEquals(256L, json.long("groupType"))
         assertEquals(
-            "7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989",
+            HuaweiIdentity.DEFAULT.serviceType,
             json.str("groupId"),
         )
         assertNotNull(json.str("requestId"))

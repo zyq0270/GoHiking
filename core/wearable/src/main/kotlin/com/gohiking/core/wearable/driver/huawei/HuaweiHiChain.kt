@@ -34,18 +34,38 @@ object HuaweiHiChain {
 
     // ------------------------------------------------------------------ 固定常量
 
-    /** `pkgName`（真机固定值）。 */
+    /** `pkgName`（真机固定值；**native 常量**，表示「走 device-group-manage 模块」）。 */
     const val PKG_NAME: String = "com.huawei.devicegroupmanage"
 
-    /** `serviceType`（真机固定值）。 */
+    /**
+     * `appId`（op=0x01 首配用；step4 响应也回显它）。
+     *
+     * ⚠⚠ **必须用本 App 自己的包名**（2026-11-18 真机实测订正）：
+     *
+     * 官方 App 用 `com.huawei.health`，**但** `groupId = SHA256("health_group_name|" + appId)`
+     * ⇒ 用官方的 appId ＝ **往华为运动健康已经拥有的那个分组里塞自己**
+     * ⇒ 表侧把我们的 op=0x01 首配请求**静默丢弃**（实测：表 90 s 内一个字节都不回）。
+     *
+     * ⇒ 用我们自己的 appId ⇒ 拿到**自己的分组**，与官方 App **共存**
+     * （HiChain3 的设计本意就是「一组设备可被多个 peer 共享」）。
+     */
+    const val APP_ID: String = "com.gohiking.app"
+
+    /**
+     * `serviceType`（**== `groupId`**）= `SHA256("health_group_name|" + appId)` 大写 hex。
+     *
+     * | appId | groupId == serviceType |
+     * |---|---|
+     * | `com.huawei.health`（官方） | `7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989` |
+     * | `com.gohiking.app`（我们） | `88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103` |
+     *
+     * ⚠ **改了 [APP_ID] 必须同步改这里**（公式由 `HuaweiDeviceAuthFrameTest` 钉死）。
+     */
     const val SERVICE_TYPE: String =
-        "7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989"
+        "88EB5D5049D0840F329D1308B1FF75B9AE9C06ECAE33BA6333C61B9E11ED2103"
 
     /** `groupName`（op=0x01 首配用）。 */
     const val GROUP_NAME: String = "health_group_name"
-
-    /** `appId`（op=0x01 首配用；step4 响应也回显它）。 */
-    const val APP_ID: String = "com.huawei.health"
 
     /** `groupAndModuleVersion`（JSON 外层固定字段）。 */
     const val GROUP_AND_MODULE_VERSION: String = "2.0.1"
@@ -182,6 +202,7 @@ object HuaweiHiChain {
         authIdSelf: String,
         operationCode: Int,
         requestId: ByteArray,
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
     ): HuaweiFrame {
         val payload = HuaweiJsonValue.Obj(
             listOf(
@@ -191,7 +212,7 @@ object HuaweiHiChain {
                 "seed" to HuaweiJsonValue.Str(seed.toHexUpper()),
                 "peerUserType" to HuaweiJsonValue.Num(PEER_USER_TYPE.toLong()),
                 "pkgName" to HuaweiJsonValue.Str(PKG_NAME),
-                "serviceType" to HuaweiJsonValue.Str(SERVICE_TYPE),
+                "serviceType" to HuaweiJsonValue.Str(identity.serviceType),
                 "keyLength" to HuaweiJsonValue.Num(KEY_LENGTH.toLong()),
                 "version" to versionJson(),
             ),
@@ -204,7 +225,7 @@ object HuaweiHiChain {
                 add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
                 add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
                 if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId))
+                    addAll(firstPairFields(authIdSelf, requestId, identity))
                 }
             },
         )
@@ -219,6 +240,7 @@ object HuaweiHiChain {
         token: ByteArray,
         operationCode: Int,
         requestId: ByteArray,
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
     ): HuaweiFrame {
         val payload = HuaweiJsonValue.Obj(
             listOf(
@@ -235,7 +257,7 @@ object HuaweiHiChain {
                 add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
                 add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
                 if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId))
+                    addAll(firstPairFields(authIdSelf, requestId, identity))
                 }
             },
         )
@@ -254,6 +276,7 @@ object HuaweiHiChain {
         authIdSelf: String,
         operationCode: Int,
         requestId: ByteArray,
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
     ): HuaweiFrame {
         val payload = HuaweiJsonValue.Obj(
             listOf(
@@ -269,7 +292,7 @@ object HuaweiHiChain {
                 add("message" to HuaweiJsonValue.Num(messageNumber(3, operationCode).toLong()))
                 add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
                 add("isDeviceLevel" to HuaweiJsonValue.Bool(false))
-                addAll(firstPairFields(authIdSelf, requestId))
+                addAll(firstPairFields(authIdSelf, requestId, identity))
             },
         )
         return deviceAuthFrame(json, operationCode, requestId)
@@ -287,6 +310,7 @@ object HuaweiHiChain {
         authIdSelf: String,
         operationCode: Int,
         requestId: ByteArray,
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
     ): HuaweiFrame {
         val payload = HuaweiJsonValue.Obj(
             listOf(
@@ -302,7 +326,7 @@ object HuaweiHiChain {
                 add("authForm" to HuaweiJsonValue.Num(0))
                 add("groupAndModuleVersion" to HuaweiJsonValue.Str(GROUP_AND_MODULE_VERSION))
                 if (operationCode == OPERATION_FIRST_PAIR) {
-                    addAll(firstPairFields(authIdSelf, requestId))
+                    addAll(firstPairFields(authIdSelf, requestId, identity))
                 }
             },
         )
@@ -401,15 +425,16 @@ object HuaweiHiChain {
     private fun firstPairFields(
         authIdSelf: String,
         requestId: ByteArray,
+        identity: HuaweiIdentity,
     ): List<Pair<String, HuaweiJsonValue>> = listOf(
         "requestId" to HuaweiJsonValue.Str(requestId.toHexUpper()),
-        "groupId" to HuaweiJsonValue.Str(SERVICE_TYPE),
+        "groupId" to HuaweiJsonValue.Str(identity.serviceType),
         "groupName" to HuaweiJsonValue.Str(GROUP_NAME),
         "groupOp" to HuaweiJsonValue.Num(2),
         "groupType" to HuaweiJsonValue.Num(256),
         "peerDeviceId" to HuaweiJsonValue.Str(authIdSelf),
         "connDeviceId" to HuaweiJsonValue.Str(authIdSelf),
-        "appId" to HuaweiJsonValue.Str(APP_ID),
+        "appId" to HuaweiJsonValue.Str(identity.appId),
         "ownerName" to HuaweiJsonValue.Str(""),
     )
 
