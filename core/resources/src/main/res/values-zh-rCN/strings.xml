@@ -680,8 +680,8 @@
     <string name="wear_reason_permission_fix">在系统设置里允许「附近设备」</string>
     <string name="wear_reason_adapter">蓝牙已关闭</string>
     <string name="wear_reason_adapter_fix">打开手机蓝牙后再试</string>
-    <string name="wear_reason_notpaired">设备还没有配对</string>
-    <string name="wear_reason_notpaired_fix">先在设备的官方 App 里完成配对</string>
+    <string name="wear_reason_notpaired">设备还没有连接</string>
+    <string name="wear_reason_notpaired_fix">先在设备的官方 App 里完成连接</string>
     <string name="wear_reason_bound">设备绑在另一台手机上</string>
     <string name="wear_reason_bound_fix">先在原来那台手机上解绑</string>
     <string name="wear_reason_occupied">设备正被其他应用占用</string>
@@ -691,7 +691,7 @@
     <string name="wear_reason_unsupported">这个固件版本还不支持</string>
     <string name="wear_reason_unsupported_fix">在设备的官方 App 里升级固件后再试</string>
     <string name="wear_reason_nodriver">这台设备暂不支持</string>
-    <string name="wear_reason_nodriver_fix">换一台，或先在官方 App 里完成配对</string>
+    <string name="wear_reason_nodriver_fix">换一台，或先在官方 App 里完成连接</string>
     <string name="wear_reason_unknown">暂时用不了</string>
     <string name="wear_reason_unknown_fix">稍后再试，或换一台设备</string>
     <!-- 设备侧提示（与连接状态并列，不改连接状态） -->
@@ -710,10 +710,10 @@
     <!-- 设备管理（§9.2） -->
     <string name="wear_settings_group">健康设备</string>
     <string name="wear_settings_entry">健康设备</string>
-    <string name="wear_settings_entry_desc">配对手环、戒指或手表，把心率和血氧带进记录</string>
+    <string name="wear_settings_entry_desc">连接手环、戒指或手表，把心率和血氧带进记录</string>
     <string name="wear_device_page_title">健康设备</string>
-    <string name="wear_device_list_empty_title">还没有配对的设备</string>
-    <string name="wear_device_list_empty_desc">配对手环、戒指或手表，把心率和血氧带进记录。</string>
+    <string name="wear_device_list_empty_title">还没有连接的设备</string>
+    <string name="wear_device_list_empty_desc">连接手环、戒指或手表，把心率和血氧带进记录。</string>
     <string name="wear_device_pair">添加设备</string>
     <string name="wear_device_add">添加设备</string>
     <string name="wear_device_model">型号</string>
@@ -722,27 +722,33 @@
     <string name="wear_device_connection">连接状态</string>
     <string name="wear_battery_read_at">读取于 %1$s</string>
     <string name="wear_capability_count">已支持 %1$d 项</string>
-    <!-- 配对流程（§9.3） -->
+    <!-- 设备分组：已连接（平铺在上方）/ 离线（折叠分组，默认收起） -->
+    <string name="wear_device_connected_group">已连接的设备</string>
+    <string name="wear_device_offline_group">离线设备（%1$d）</string>
+    <string name="wear_device_offline_expand">展开离线设备</string>
+    <string name="wear_device_offline_collapse">折叠离线设备</string>
+    <string name="wear_device_offline_hint">离线状态依据手机公开的蓝牙信息判断，可能有偏差。</string>
+    <!-- 连接流程（§9.3） -->
     <string name="wear_device_pair_title">添加设备</string>
     <string name="wear_pair_permission_title">需要蓝牙权限</string>
-    <string name="wear_pair_permission_desc">读取已配对的蓝牙设备需要「附近设备」权限。</string>
+    <string name="wear_pair_permission_desc">读取手机蓝牙里的设备需要「附近设备」权限。</string>
     <string name="wear_pair_permission_location_hint">Android 11 及更早的系统不需要额外权限。</string>
     <string name="wear_pair_permission_allow">允许</string>
     <string name="wear_pair_permission_open_settings">去系统设置</string>
-    <string name="wear_pair_scanning_title">正在读取已配对设备…</string>
-    <string name="wear_pair_scanning_hint">在手机蓝牙设置里配对过的设备会显示在这里。</string>
-    <string name="wear_pair_found_count">已配对 %1$d 台设备</string>
+    <string name="wear_pair_scanning_title">正在读取蓝牙设备…</string>
+    <string name="wear_pair_scanning_hint">在手机蓝牙设置里添加过的设备会显示在这里。</string>
+    <string name="wear_pair_found_count">找到 %1$d 台设备</string>
     <string name="wear_pair_signal">信号 %1$d</string>
     <string name="wear_pair_stop">停止搜索</string>
     <string name="wear_pair_again">刷新</string>
-    <string name="wear_pair_btn">配对</string>
-    <string name="wear_pair_pairing">正在配对…</string>
-    <string name="wear_pair_pairing_hint">如果设备有提示，请在它上面确认配对。</string>
-    <string name="wear_pair_failed_title">配对失败</string>
-    <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成配对。</string>
-    <string name="wear_pair_empty_title">还没有已配对的设备</string>
-    <string name="wear_pair_empty_desc">先在设备的官方 App 里完成配对，再回到这里。</string>
-    <string name="wear_pair_success">配对成功</string>
+    <string name="wear_pair_btn">连接</string>
+    <string name="wear_pair_pairing">正在连接…</string>
+    <string name="wear_pair_pairing_hint">如果设备上有提示，请按提示确认。</string>
+    <string name="wear_pair_failed_title">连接失败</string>
+    <string name="wear_pair_failed_hint">设备可能已经被另一台手机占用，或需要你先在它的官方 App 里完成连接。</string>
+    <string name="wear_pair_empty_title">还没有可连接的设备</string>
+    <string name="wear_pair_empty_desc">先在设备的官方 App 里完成连接，再回到这里。</string>
+    <string name="wear_pair_success">连接成功</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">设备详情</string>
     <string name="wear_device_info_section">设备信息</string>

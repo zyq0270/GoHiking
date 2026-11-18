@@ -3,6 +3,7 @@ package com.gohiking.core.wearable.di
 import android.content.Context
 import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.HealthDriverRegistry
+import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import com.gohiking.core.wearable.driver.bt.BondedDeviceLister
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
 import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
@@ -76,6 +77,18 @@ abstract class BluetoothModule {
         fun provideBondedDeviceSource(
             @ApplicationContext context: Context,
         ): BondedDeviceSource = BondedDeviceLister(context)
+
+        /**
+         * **系统蓝牙链路状态跟踪器**（真机实现：ACL 广播 + GATT 轮询）。
+         *
+         * ⚠ 进程级单例：广播接收器要在**进程活着**时才有 ⇒ 冷启动会错过
+         * 「进程起来之前」发生的 ACL 连接事件（公开 API 的硬限制，见 [BluetoothLinkTracker] 类注释）。
+         */
+        @Provides
+        @Singleton
+        fun provideBluetoothLinkTracker(
+            @ApplicationContext context: Context,
+        ): BluetoothLinkTracker = BluetoothLinkTracker(context)
 
         /**
          * 厂商驱动注册表（把驱动集合收成注册表，供编排层发现 / 认领 / 路由用）。

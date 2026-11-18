@@ -50,7 +50,7 @@ class WearDevicesViewModel(
      *
      * ⚠ 绑定登记（`BoundHealthDevice`）**只有 id / 厂商 / 显示名** —— 型号与能力
      * 只有连上设备时才知道（契约限制，HealthRepository.boundDevice 的注释写明）。
-     * 所以这里缓存"本次配对时见过的"那一份；重启后拿不到 ⇒ 界面显示「—」/「还不知道」。
+     * 所以这里缓存"本次连接时见过的"那一份；重启后拿不到 ⇒ 界面显示「—」/「还不知道」。
      */
     private val _knownDevices = MutableStateFlow<Map<String, HealthDevice>>(emptyMap())
     val knownDevices: StateFlow<Map<String, HealthDevice>> = _knownDevices.asStateFlow()
@@ -59,7 +59,7 @@ class WearDevicesViewModel(
     private val _unbindDone = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val unbindDone: SharedFlow<Unit> = _unbindDone.asSharedFlow()
 
-    /** 记下配对成功时拿到的完整设备信息（详情页的型号 / 固件 / 能力来源）。 */
+    /** 记下连接成功时拿到的完整设备信息（详情页的型号 / 固件 / 能力来源）。 */
     fun rememberDevice(device: HealthDevice) {
         _knownDevices.update { it + (device.deviceId to device) }
     }

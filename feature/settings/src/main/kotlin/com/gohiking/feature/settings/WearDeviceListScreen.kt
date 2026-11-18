@@ -163,7 +163,7 @@ internal fun WearDeviceListRow(
     }
 }
 
-/** 空状态（没有配对设备）。 */
+/** 空状态（还没有连接的设备）。 */
 @Composable
 internal fun WearDeviceEmptyState(onAddDevice: () -> Unit, modifier: Modifier = Modifier) {
     Column(

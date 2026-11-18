@@ -125,7 +125,7 @@ fun SettingsScreen(
         viewModel(
             key = "wear_pairing",
             factory = viewModelFactory {
-                initializer { WearPairingViewModel(f.health) }
+                initializer { WearPairingViewModel(f.health, f.settings, f.linkTracker) }
             },
         )
     }
@@ -137,8 +137,13 @@ fun SettingsScreen(
             pairingViewModel = wearPairingViewModel,
             onBack = { page = page.parent() },
             onOpenDevice = { page = SettingsPage.DETAIL },
-            onAddDevice = { page = SettingsPage.PAIRING },
-            onPaired = { device ->
+            onAddDevice = {
+                // ⚠ 重新进入「添加设备」⇒ 复位流程（否则上次连接成功的 Done 态会立刻把用户弹回列表，
+                //   **根本看不到设备列表**）。见 WearPairingViewModel.reset()。
+                wearPairingViewModel?.reset()
+                page = SettingsPage.CONNECTING
+            },
+            onConnected = { device ->
                 wearDevicesViewModel?.rememberDevice(device)
                 page = SettingsPage.DEVICES
             },

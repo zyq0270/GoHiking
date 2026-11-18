@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -21,12 +22,21 @@ import dagger.hilt.components.SingletonComponent
 interface WearFeatureEntryPoint {
     fun healthRepository(): HealthRepository
     fun settingsRepository(): SettingsRepository
+
+    /**
+     * **系统蓝牙链路状态跟踪器**（设备列表分「已连接 / 离线」用）。
+     *
+     * ⚠ 它是**系统事实层**（`:core:wearable` 的 `driver/bt/`），不是业务契约 ——
+     * 但放在同一入口里取，界面侧就只有一个取契约的地方。
+     */
+    fun bluetoothLinkTracker(): BluetoothLinkTracker
 }
 
-/** 设置页要用的两个契约。 */
+/** 设置页要用的契约。 */
 internal data class WearFeature(
     val health: HealthRepository,
     val settings: SettingsRepository,
+    val linkTracker: BluetoothLinkTracker,
 )
 
 /** 取健康设备契约；Hilt 不可用时返回 null。 */
@@ -39,7 +49,11 @@ internal fun rememberWearFeature(): WearFeature? {
                 context.applicationContext,
                 WearFeatureEntryPoint::class.java,
             )
-            WearFeature(ep.healthRepository(), ep.settingsRepository())
+            WearFeature(
+                health = ep.healthRepository(),
+                settings = ep.settingsRepository(),
+                linkTracker = ep.bluetoothLinkTracker(),
+            )
         }.getOrNull()
     }
 }

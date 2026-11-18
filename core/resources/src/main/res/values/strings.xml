@@ -681,10 +681,10 @@
     <string name="wear_reason_permission_fix">Allow “Nearby devices” in system settings</string>
     <string name="wear_reason_adapter">Bluetooth is turned off</string>
     <string name="wear_reason_adapter_fix">Turn Bluetooth on and try again</string>
-    <string name="wear_reason_notpaired">Device is not paired</string>
-    <string name="wear_reason_notpaired_fix">Pair it in the vendor app first</string>
+    <string name="wear_reason_notpaired">Device is not connected</string>
+    <string name="wear_reason_notpaired_fix">Connect it in the vendor app first</string>
     <string name="wear_reason_bound">Device is bound to another phone</string>
-    <string name="wear_reason_bound_fix">Unbind it on the phone it is paired with</string>
+    <string name="wear_reason_bound_fix">Unbind it on the phone it is connected to</string>
     <string name="wear_reason_occupied">Another app is using the device</string>
     <string name="wear_reason_occupied_fix">Close that app and try again</string>
     <string name="wear_reason_notpowered">The device is not working</string>
@@ -692,7 +692,7 @@
     <string name="wear_reason_unsupported">This firmware version is not supported</string>
     <string name="wear_reason_unsupported_fix">Update the firmware in the vendor app and try again</string>
     <string name="wear_reason_nodriver">This device isn\'t supported yet</string>
-    <string name="wear_reason_nodriver_fix">Try another device, or pair it in the vendor app first</string>
+    <string name="wear_reason_nodriver_fix">Try another device, or connect it in the vendor app first</string>
     <string name="wear_reason_unknown">Temporarily unavailable</string>
     <string name="wear_reason_unknown_fix">Try again later, or use another device</string>
     <!-- 设备侧提示（与连接状态并列，不改连接状态） -->
@@ -711,10 +711,10 @@
     <!-- 设备管理（§9.2） -->
     <string name="wear_settings_group">Health devices</string>
     <string name="wear_settings_entry">Health devices</string>
-    <string name="wear_settings_entry_desc">Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes</string>
+    <string name="wear_settings_entry_desc">Connect a band, ring or watch to bring heart rate and blood oxygen into your hikes</string>
     <string name="wear_device_page_title">Health devices</string>
-    <string name="wear_device_list_empty_title">No device paired yet</string>
-    <string name="wear_device_list_empty_desc">Pair a band, ring or watch to bring heart rate and blood oxygen into your hikes.</string>
+    <string name="wear_device_list_empty_title">No device connected yet</string>
+    <string name="wear_device_list_empty_desc">Connect a band, ring or watch to bring heart rate and blood oxygen into your hikes.</string>
     <string name="wear_device_pair">Add device</string>
     <string name="wear_device_add">Add device</string>
     <string name="wear_device_model">Model</string>
@@ -723,27 +723,33 @@
     <string name="wear_device_connection">Connection</string>
     <string name="wear_battery_read_at">Read at %1$s</string>
     <string name="wear_capability_count">%1$d supported</string>
-    <!-- 配对流程（§9.3） -->
+    <!-- 设备分组：已连接（平铺在上方）/ 离线（折叠分组，默认收起） -->
+    <string name="wear_device_connected_group">Connected devices</string>
+    <string name="wear_device_offline_group">Offline devices (%1$d)</string>
+    <string name="wear_device_offline_expand">Expand offline devices</string>
+    <string name="wear_device_offline_collapse">Collapse offline devices</string>
+    <string name="wear_device_offline_hint">Offline status is judged from the Bluetooth information the phone exposes, so it can be approximate.</string>
+    <!-- 连接流程（§9.3） -->
     <string name="wear_device_pair_title">Add device</string>
     <string name="wear_pair_permission_title">Bluetooth permission needed</string>
-    <string name="wear_pair_permission_desc">Reading your paired Bluetooth devices needs the “Nearby devices” permission.</string>
+    <string name="wear_pair_permission_desc">Reading the Bluetooth devices on your phone needs the “Nearby devices” permission.</string>
     <string name="wear_pair_permission_location_hint">On Android 11 and earlier no extra permission is needed. “Precise”, or no device can be found.</string>
     <string name="wear_pair_permission_allow">Allow</string>
     <string name="wear_pair_permission_open_settings">Open settings</string>
-    <string name="wear_pair_scanning_title">Reading paired devices…</string>
-    <string name="wear_pair_scanning_hint">Devices paired in your phone settings show up here.</string>
-    <string name="wear_pair_found_count">%1$d paired device(s)</string>
+    <string name="wear_pair_scanning_title">Reading Bluetooth devices…</string>
+    <string name="wear_pair_scanning_hint">Devices added in the Bluetooth settings of your phone show up here.</string>
+    <string name="wear_pair_found_count">%1$d device(s) found</string>
     <string name="wear_pair_signal">Signal %1$d</string>
     <string name="wear_pair_stop">Stop search</string>
     <string name="wear_pair_again">Refresh</string>
-    <string name="wear_pair_btn">Pair</string>
-    <string name="wear_pair_pairing">Pairing…</string>
-    <string name="wear_pair_pairing_hint">If the device asks, confirm the pairing on it.</string>
-    <string name="wear_pair_failed_title">Pairing failed</string>
-    <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may need to be paired in its own app first.</string>
-    <string name="wear_pair_empty_title">No paired device yet</string>
-    <string name="wear_pair_empty_desc">Pair it in the vendor app first, then come back here.</string>
-    <string name="wear_pair_success">Paired</string>
+    <string name="wear_pair_btn">Connect</string>
+    <string name="wear_pair_pairing">Connecting…</string>
+    <string name="wear_pair_pairing_hint">If the device shows a prompt, follow it.</string>
+    <string name="wear_pair_failed_title">Connection failed</string>
+    <string name="wear_pair_failed_hint">The device may be taken by another phone, or it may need to be connected in its own app first.</string>
+    <string name="wear_pair_empty_title">No device to connect yet</string>
+    <string name="wear_pair_empty_desc">Connect it in the vendor app first, then come back here.</string>
+    <string name="wear_pair_success">Connected</string>
     <!-- 设备详情（§9.4） -->
     <string name="wear_device_detail_title">Device details</string>
     <string name="wear_device_info_section">Device information</string>

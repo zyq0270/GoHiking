@@ -8,7 +8,7 @@ import com.gohiking.core.wearable.domain.HealthDevice
  * 设置页内部的子页（健康设备三屏）。
  *
  * ⚠ **feature 内部导航**：`app/` 是别人的写域（接线层不能改），所以「设置 → 健康设备 →
- * 设备详情 → 配对」这条链在 `feature:settings` 内部自洽（局部 `when` 切页 + `BackHandler`）。
+ * 设备详情 → 添加设备」这条链在 `feature:settings` 内部自洽（局部 `when` 切页 + `BackHandler`）。
  * 交互契约与 WEARABLE §9.2~§9.4 一致。
  */
 internal enum class SettingsPage {
@@ -21,8 +21,8 @@ internal enum class SettingsPage {
     /** P-23 设备详情。 */
     DETAIL,
 
-    /** P-24 配对流程。 */
-    PAIRING,
+    /** P-24 添加设备（连接流程）。 */
+    CONNECTING,
     ;
 
     /** 返回键的目标页。 */
@@ -30,7 +30,7 @@ internal enum class SettingsPage {
         ROOT -> ROOT
         DEVICES -> ROOT
         DETAIL -> DEVICES
-        PAIRING -> DEVICES
+        CONNECTING -> DEVICES
     }
 }
 
@@ -43,7 +43,7 @@ internal fun WearSettingsSubPage(
     onBack: () -> Unit,
     onOpenDevice: () -> Unit,
     onAddDevice: () -> Unit,
-    onPaired: (HealthDevice) -> Unit,
+    onConnected: (HealthDevice) -> Unit,
     onTurnOnCollect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -67,10 +67,10 @@ internal fun WearSettingsSubPage(
                 modifier = modifier,
             )
         }
-        SettingsPage.PAIRING -> pairingViewModel?.let { vm ->
+        SettingsPage.CONNECTING -> pairingViewModel?.let { vm ->
             WearPairingScreen(
                 viewModel = vm,
-                onPaired = onPaired,
+                onConnected = onConnected,
                 onBack = onBack,
                 modifier = modifier,
             )

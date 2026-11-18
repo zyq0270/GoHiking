@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -37,6 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -53,20 +60,24 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
 
 /**
- * P-24 添加设备 / 配对流程（WEARABLE §9.3）。
+ * P-24 添加设备 / **连接**流程（WEARABLE §9.3）。
  *
- * 四个子态：权限 → 扫描 → 配对 → 失败；**失败必须给出可读原因**（按 `DeviceReason` 映射短句 + 行动句）。
+ * 四个子态：权限 → 列举 → **连接** → 失败；**失败必须给出可读原因**（按 `DeviceReason` 映射短句 + 行动句）。
  *
  * ⚠ 权限**按需申请**：进本页才要（清单里已声明；不在首启索取，PRD §10）。
+ *
+ * ⚠ **术语**：界面上一律说「**连接**」不说「配对」——
+ * 系统蓝牙层面早已配对并连通，本页做的是**应用层会话**（2026-11-18 所有者裁定）。
  */
 @Composable
 fun WearPairingScreen(
     viewModel: WearPairingViewModel,
-    onPaired: (HealthDevice) -> Unit,
+    onConnected: (HealthDevice) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
+    val linkedIds by viewModel.linkedDeviceIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -77,7 +88,7 @@ fun WearPairingScreen(
 
     LaunchedEffect(phase) {
         if (phase == WearPairingViewModel.Phase.Done) {
-            viewModel.pairedDevice.value?.let { onPaired(it) }
+            viewModel.connectedDevice.value?.let { onConnected(it) }
         }
     }
 
@@ -104,9 +115,10 @@ fun WearPairingScreen(
             is WearPairingViewModel.Phase.Listing -> ListingState()
             is WearPairingViewModel.Phase.Found -> FoundState(
                 devices = p.devices,
-                onPick = { viewModel.pair(it) },
+                linkedDeviceIds = linkedIds,
+                onPick = { viewModel.connect(it) },
             )
-            is WearPairingViewModel.Phase.Pairing -> PairingState(p.device)
+            is WearPairingViewModel.Phase.Connecting -> ConnectingState(p.device)
             is WearPairingViewModel.Phase.Failed -> FailedState(
                 reason = p.reason,
                 onRetry = { viewModel.retry() },
@@ -166,7 +178,7 @@ private fun PermissionState(onAllow: () -> Unit) {
     }
 }
 
-/** B 列举已配对设备中。 */
+/** B 列举系统蓝牙设备中。 */
 @Composable
 private fun ListingState() {
     Column(
@@ -195,12 +207,27 @@ private fun ListingState() {
     }
 }
 
-/** 扫到了设备：点一行开始配对。 */
+/**
+ * 扫到了设备：**已连接的平铺在上方，离线的收进折叠分组（默认收起）**。
+ *
+ * ⚠ **离线判定是「尽力而为」**（三条证据合并，见 `WearPairingViewModel.linkedDeviceIds`）：
+ * 经典蓝牙（华为手表的 RFCOMM）**没有公开的 profile 常量** ⇒ 当前链路状态公开 API 查不到；
+ * 冷启动错过 ACL 广播时只能靠本地记录推定 ⇒ 判定**可能有偏差**
+ * （所以离线分组里明确写了一句说明，且**默认收起而不是隐藏**）。
+ */
 @Composable
 private fun FoundState(
     devices: List<HealthDevice>,
+    linkedDeviceIds: Set<String>,
     onPick: (HealthDevice) -> Unit,
 ) {
+    val linked = devices.filter { it.deviceId in linkedDeviceIds }
+    val offline = devices.filter { it.deviceId !in linkedDeviceIds }
+    // ⚠ **默认收起**（离线设备不该在第一屏抢注意力）；用户点标题才展开。
+    var offlineExpanded by rememberSaveable { mutableStateOf(false) }
+    // 设备列表换了（新的一次列举）⇒ 收起回到默认态。
+    LaunchedEffect(devices) { offlineExpanded = false }
+
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text(
             text = stringResource(CoreR.string.wear_pair_found_count, devices.size),
@@ -209,56 +236,87 @@ private fun FoundState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column {
-                devices.forEachIndexed { index, device ->
-                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = WearDeviceIcon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp),
+
+        if (linked.isNotEmpty()) {
+            WearGroupHeader(text = stringResource(CoreR.string.wear_device_connected_group))
+            WearDeviceRows(devices = linked, onPick = onPick)
+        }
+
+        if (offline.isNotEmpty()) {
+            if (linked.isNotEmpty()) Spacer(Modifier.height(10.dp))
+            WearGroupHeader(
+                text = stringResource(CoreR.string.wear_device_offline_group, offline.size),
+                expanded = offlineExpanded,
+                onToggle = { offlineExpanded = !offlineExpanded },
+            )
+            if (offlineExpanded) {
+                Text(
+                    text = stringResource(CoreR.string.wear_device_offline_hint),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+                )
+                WearDeviceRows(devices = offline, onPick = onPick)
+            }
+        }
+    }
+}
+
+/** 设备行组（一张卡里的若干行）。 */
+@Composable
+private fun WearDeviceRows(
+    devices: List<HealthDevice>,
+    onPick: (HealthDevice) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            devices.forEachIndexed { index, device ->
+                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = WearDeviceIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = device.modelName,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        // ⚠ **未认领 ⇒ 不显示 vendorId**（D-92：`vendorId` 是认领的**结果**）。
+                        //   认领之前显示**设备类型**（BLE / 双模 / 经典蓝牙 / 未知）——
+                        //   ⚠ **语言中立的技术代号**（不为此新增文案键）。
+                        device.vendorId?.let { vendorId ->
                             Text(
-                                text = device.modelName,
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                            // ⚠ **未认领 ⇒ 不显示 vendorId**（D-92：`vendorId` 是认领的**结果**）。
-                            //   认领之前显示**设备类型**（BLE / 双模 / 经典蓝牙 / 未知）——
-                            //   ⚠ **语言中立的技术代号**（不新增文案键：本次键数有硬门禁）。
-                            device.vendorId?.let { vendorId ->
-                                Text(
-                                    text = vendorId,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } ?: Text(
-                                text = device.bondKindLabel(),
+                                text = vendorId,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        TextButton(
-                            onClick = { onPick(device) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(stringResource(CoreR.string.wear_pair_btn))
-                        }
+                        } ?: Text(
+                            text = device.bondKindLabel(),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = { onPick(device) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(CoreR.string.wear_pair_btn))
                     }
                 }
             }
@@ -266,9 +324,54 @@ private fun FoundState(
     }
 }
 
-/** C 配对中。 */
+/**
+ * 分组标题。
+ *
+ * @param expanded 折叠组是否展开；**null = 不可折叠的普通标题**（已连接组）。
+ * @param onToggle 折叠组的切换回调（可折叠时才非空）。
+ */
 @Composable
-private fun PairingState(device: HealthDevice) {
+private fun WearGroupHeader(
+    text: String,
+    expanded: Boolean? = null,
+    onToggle: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
+            .padding(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (onToggle != null) {
+            IconButton(onClick = onToggle) {
+                Icon(
+                    imageVector = if (expanded == true) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = stringResource(
+                        if (expanded == true) {
+                            CoreR.string.wear_device_offline_collapse
+                        } else {
+                            CoreR.string.wear_device_offline_expand
+                        },
+                    ),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/** C 连接中。 */
+@Composable
+private fun ConnectingState(device: HealthDevice) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -301,7 +404,7 @@ private fun PairingState(device: HealthDevice) {
     }
 }
 
-/** D 配对失败：原因短句 + 行动句 + 重试。 */
+/** D 连接失败：原因短句 + 行动句 + 重试。 */
 @Composable
 private fun FailedState(
     reason: DeviceReason,
