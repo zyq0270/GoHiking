@@ -6,7 +6,7 @@
 | 文档版本 | v1.42 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-18 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33**（v0.7.0 全量补齐 + 设置页分块 `F-SET-09` + 设置项全部接线 + 主题模式 `F-SET-10` + 可穿戴健康设备 `F-WEAR-01~20` + 连接维持与自动重连 `F-WEAR-21`；§13 重算 334 条） |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.34**（v0.7.0 全量补齐 + 设置页分块 `F-SET-09` + 设置项全部接线 + 主题模式 `F-SET-10` + 可穿戴健康设备 `F-WEAR-01~20` + 连接维持与自动重连 `F-WEAR-21` + **数据仲裁 `F-WEAR-22~30`**；§13 重算 **343** 条） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 · [docs/WEARABLE-HEALTH-DEVICE.md](./WEARABLE-HEALTH-DEVICE.md) v2.12（可穿戴健康设备接入层，§16 含真机复测清单）· [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) v1.6（JRing 驱动实测档案） |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
