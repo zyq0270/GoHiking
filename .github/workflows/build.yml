@@ -235,7 +235,7 @@ jobs:
   #   ② 步骤再用 `|| true` 兜底，确保 16KB 上游问题绝不让 CI 变红；
   #   ③ 完整输出写入 Job Summary，保持可观测（未列入 allow-list 的新 .so 仍会显示）。
   # 上游修复后，去掉 allow-list 与 `|| true` 即可把它升级为真正的阻断门禁。
-  16kb-check:
+  check-16kb:
     name: 16 KB alignment (report only)
     needs: build
     runs-on: ubuntu-latest
