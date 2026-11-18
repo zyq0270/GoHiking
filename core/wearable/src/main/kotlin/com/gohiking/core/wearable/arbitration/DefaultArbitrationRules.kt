@@ -1,0 +1,197 @@
+package com.gohiking.core.wearable.arbitration
+
+/**
+ * **缺省规则表**（§5 / §5.1）—— 逐条照抄设计文档 §5.1 一览表。
+ *
+ * ## 缺省优先级是「同一数据类有多个候选源时的排序」，不是「手机一定有该源」
+ * 真机实测：**目标手机没有气压计** ⇒「手机气压计」这个候选源在该设备上**不存在**
+ * ⇒ 气压/海拔/爬升实际只有「设备」一个候选源
+ * ⇒ 缺省规则必须按「**实际存在的源**」排序 ⇒ 用 [SourcePreference]（类别偏好）表达，
+ * **不写死 deviceId**（见 [ArbitrationRule.sourcePreference]）。
+ *
+ * ## 通用缺省
+ * - G1 数值不做平滑（切源的跳变是诚实的 ⇒ 改为记录一次「源切换事件」）。
+ * - G2 绝不做数值平均（融合默认关，只允许中位数）⇒ [ArbitrationRule.fusionAllowed]。
+ * - G3 已落库样本不因切源而回改（切源只影响后续输出）。
+ * - G4 无源可用时输出空（**绝不输出 0**）。
+ * - G5 切源不重算派生量。
+ * - G6 缺省优先级统一「设备 > 手机」，气压/海拔/爬升/配速/速度例外。
+ * - G7 规则按数据类独立生效。
+ * - G8 「掉线」判定按数据类的上报节奏定 ⇒ 每个数据类的 [ArbitrationRule.switchDebounceMs] 不同。
+ */
+object DefaultArbitrationRules {
+
+    /** 一秒（毫秒）。 */
+    private const val SECOND: Long = 1_000L
+
+    /**
+     * 缺省规则表（key = 数据类）。
+     *
+     * 逐条对应 §5.1：
+     * | 数据类 | 策略 | 缺省优先级 | 掉线判定 | 切换锁定 | 首次锁定 | 融合 |
+     * |---|---|---|---|---|---|---|
+     * | 心率 | FALLBACK | 设备 | 10 s | 60 s | 否 | 关 |
+     * | 血氧 | FALLBACK | 设备 | 30 s | 120 s | 否 | 关 |
+     * | 体温 | FALLBACK | 设备 | 60 s | 120 s | 否 | 关 |
+     * | 压力 | FALLBACK | 设备 | 120 s | 300 s | 否 | 关 |
+     * | 睡眠 | EXCLUSIVE | 设备 | —— | —— | —— | 禁止 |
+     * | 设备电量 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
+     * | 设备信息 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
+     * | 气压 | FALLBACK | 手机 > 设备 | 30 s | 120 s | 否 | 关 |
+     * | 海拔 | FALLBACK | 手机 > 设备 | 30 s | 120 s | 否 | 关 |
+     * | 爬升 | FALLBACK | 手机 > 设备 | 60 s | 整个记录期 | 是 | 禁止 |
+     * | 步数 | FALLBACK | 设备 > 手机 | 60 s | 整个记录期 | 是 | 禁止 |
+     * | 配速 / 速度 | FALLBACK | 手机 > 设备 | 30 s | 120 s | 否 | 关 |
+     */
+    val rules: Map<MetricClass, ArbitrationRule> = mapOf(
+        // R1 · 心率：戒指类 1 Hz 连推、手表类几十秒一次 ⇒ 滞回 10 s（太短会把「低频上报」误判成掉线）
+        MetricClass.HEART_RATE to ArbitrationRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = 10 * SECOND,
+            minHoldMs = 60 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R2 · 血氧：血氧测量本身就慢（手表几十秒一次，指夹式更慢）⇒ 滞回必须显著长于心率
+        MetricClass.SPO2 to ArbitrationRule(
+            metric = MetricClass.SPO2,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = 30 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R3 · 体温：低频采样 ⇒ 滞回放长
+        MetricClass.TEMPERATURE to ArbitrationRule(
+            metric = MetricClass.TEMPERATURE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = 60 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R3 · 压力：低频采样 ⇒ 滞回最长
+        MetricClass.STRESS to ArbitrationRule(
+            metric = MetricClass.STRESS,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = 120 * SECOND,
+            minHoldMs = 300 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R3 · 睡眠：睡眠是「一段」而非连续流 ⇒ EXCLUSIVE（不切源、不融合）
+        MetricClass.SLEEP to ArbitrationRule(
+            metric = MetricClass.SLEEP,
+            strategy = ArbitrationStrategy.EXCLUSIVE,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = ArbitrationRule.NEVER_EXPIRES_MS,
+            minHoldMs = 0L,
+            freezeOnFirstValid = false,
+            fusionAllowed = false,
+        ),
+
+        // R4 · 设备电量：设备属性 ⇒ PER_DEVICE（不可配置），不回退、不融合
+        MetricClass.BATTERY to ArbitrationRule(
+            metric = MetricClass.BATTERY,
+            strategy = ArbitrationStrategy.PER_DEVICE,
+            sourcePreference = SourcePreference.NONE,
+            switchDebounceMs = ArbitrationRule.NEVER_EXPIRES_MS,
+            minHoldMs = 0L,
+            freezeOnFirstValid = false,
+            fusionAllowed = false,
+        ),
+
+        // R4 · 设备信息：设备属性 ⇒ PER_DEVICE（不可配置），不回退、不融合
+        MetricClass.DEVICE_INFO to ArbitrationRule(
+            metric = MetricClass.DEVICE_INFO,
+            strategy = ArbitrationStrategy.PER_DEVICE,
+            sourcePreference = SourcePreference.NONE,
+            switchDebounceMs = ArbitrationRule.NEVER_EXPIRES_MS,
+            minHoldMs = 0L,
+            freezeOnFirstValid = false,
+            fusionAllowed = false,
+        ),
+
+        // R6 · 气压：手表戴在手腕上 ⇒ 体温加热气压计 ⇒ 读数系统性偏高 ⇒ 手机气压计更可信
+        MetricClass.PRESSURE to ArbitrationRule(
+            metric = MetricClass.PRESSURE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.PHONE_FIRST,
+            switchDebounceMs = 30 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R7 · 海拔：手机侧候选 = AltitudeFuser 的输出（既有口径）；不另设融合
+        MetricClass.ALTITUDE to ArbitrationRule(
+            metric = MetricClass.ALTITUDE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.PHONE_FIRST,
+            switchDebounceMs = 30 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R8 · 爬升：可累加量 ⇒ 切源会让累计值跳变 ⇒ 整个记录期锁定；禁止融合
+        MetricClass.ASCENT to ArbitrationRule(
+            metric = MetricClass.ASCENT,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.PHONE_FIRST,
+            switchDebounceMs = 60 * SECOND,
+            minHoldMs = ArbitrationRule.HOLD_FOREVER_MS,
+            freezeOnFirstValid = true,
+            fusionAllowed = false,
+        ),
+
+        // R5 · 步数：可累加量 ⇒ 设备优先 + 整个记录期锁定；禁止融合（两源相加 = 重复计数）
+        MetricClass.STEPS to ArbitrationRule(
+            metric = MetricClass.STEPS,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_FIRST,
+            switchDebounceMs = 60 * SECOND,
+            minHoldMs = ArbitrationRule.HOLD_FOREVER_MS,
+            freezeOnFirstValid = true,
+            fusionAllowed = false,
+        ),
+
+        // R9 · 配速：手机 GPS 链与轨迹/地图/海拔同一坐标系 ⇒ 手机优先
+        MetricClass.PACE to ArbitrationRule(
+            metric = MetricClass.PACE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.PHONE_FIRST,
+            switchDebounceMs = 30 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R9 · 速度：同配速
+        MetricClass.SPEED to ArbitrationRule(
+            metric = MetricClass.SPEED,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.PHONE_FIRST,
+            switchDebounceMs = 30 * SECOND,
+            minHoldMs = 120 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+    )
+
+    /**
+     * 取某数据类的缺省规则。
+     *
+     * @throws NoSuchElementException 规则表里没有该数据类（**不该发生**：规则表覆盖全部数据类）。
+     */
+    fun ruleFor(metric: MetricClass): ArbitrationRule = rules.getValue(metric)
+}

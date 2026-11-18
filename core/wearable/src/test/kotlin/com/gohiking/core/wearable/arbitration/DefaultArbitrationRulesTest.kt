@@ -1,0 +1,280 @@
+package com.gohiking.core.wearable.arbitration
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * **缺省规则表**（设计文档 §5.1 一览表）逐条断言。
+ *
+ * 缺省规则是「同一数据类有多个候选源时的**排序**」，**不是**「手机一定有该源」
+ * ⇒ 断言的是 [ArbitrationRule.sourcePreference]（候选源**类别偏好**），不是写死的 deviceId。
+ */
+class DefaultArbitrationRulesTest {
+
+    @Test
+    fun `缺省规则表覆盖全部数据类`() {
+        assertEquals(MetricClass.entries.size, DefaultArbitrationRules.rules.size)
+        MetricClass.entries.forEach { metric ->
+            assertEquals(metric, DefaultArbitrationRules.ruleFor(metric).metric)
+        }
+    }
+
+    // ---------------------------------------------------------------- R1 · 心率
+
+    @Test
+    fun `R1 心率 FALLBACK 设备 10s 掉线 60s 锁定 不首次锁定 不禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.HEART_RATE)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(10_000L, rule.switchDebounceMs)
+        assertEquals(60_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    // ---------------------------------------------------------------- R2 · 血氧
+
+    @Test
+    fun `R2 血氧 FALLBACK 设备 30s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.SPO2)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(30_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    // ------------------------------------------------------- R3 · 体温 / 压力 / 睡眠
+
+    @Test
+    fun `R3 体温 FALLBACK 设备 60s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.TEMPERATURE)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(60_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    @Test
+    fun `R3 压力 FALLBACK 设备 120s 掉线 300s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.STRESS)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(120_000L, rule.switchDebounceMs)
+        assertEquals(300_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    @Test
+    fun `R3 睡眠 EXCLUSIVE 设备 不按时间过期 不锁定 禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.SLEEP)
+
+        assertEquals(ArbitrationStrategy.EXCLUSIVE, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(ArbitrationRule.NEVER_EXPIRES_MS, rule.switchDebounceMs)
+        assertEquals(0L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertFalse(rule.fusionAllowed)
+    }
+
+    // ------------------------------------------------------- R4 · 设备属性族（PER_DEVICE）
+
+    @Test
+    fun `R4 设备电量 PER_DEVICE 不可配置 不按时间过期 禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.BATTERY)
+
+        assertEquals(ArbitrationStrategy.PER_DEVICE, rule.strategy)
+        assertEquals(SourcePreference.NONE, rule.sourcePreference)
+        assertEquals(ArbitrationRule.NEVER_EXPIRES_MS, rule.switchDebounceMs)
+        assertEquals(0L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertFalse(rule.fusionAllowed)
+    }
+
+    @Test
+    fun `R4 设备信息 PER_DEVICE 不可配置 不按时间过期 禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.DEVICE_INFO)
+
+        assertEquals(ArbitrationStrategy.PER_DEVICE, rule.strategy)
+        assertEquals(SourcePreference.NONE, rule.sourcePreference)
+        assertEquals(ArbitrationRule.NEVER_EXPIRES_MS, rule.switchDebounceMs)
+        assertEquals(0L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertFalse(rule.fusionAllowed)
+    }
+
+    // ---------------------------------------------------------------- R6 · 气压
+
+    @Test
+    fun `R6 气压 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.PHONE_FIRST, rule.sourcePreference)
+        assertEquals(30_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    // ---------------------------------------------------------------- R7 · 海拔
+
+    @Test
+    fun `R7 海拔 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.ALTITUDE)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.PHONE_FIRST, rule.sourcePreference)
+        assertEquals(30_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    // ---------------------------------------------------------------- R8 · 爬升
+
+    @Test
+    fun `R8 爬升 FALLBACK 手机优先 60s 掉线 整个记录期锁定 首次锁定 禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.ASCENT)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.PHONE_FIRST, rule.sourcePreference)
+        assertEquals(60_000L, rule.switchDebounceMs)
+        assertEquals(ArbitrationRule.HOLD_FOREVER_MS, rule.minHoldMs)
+        assertTrue(rule.freezeOnFirstValid)
+        assertFalse(rule.fusionAllowed)
+    }
+
+    // ---------------------------------------------------------------- R5 · 步数
+
+    @Test
+    fun `R5 步数 FALLBACK 设备优先 60s 掉线 整个记录期锁定 首次锁定 禁止融合`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.STEPS)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_FIRST, rule.sourcePreference)
+        assertEquals(60_000L, rule.switchDebounceMs)
+        assertEquals(ArbitrationRule.HOLD_FOREVER_MS, rule.minHoldMs)
+        assertTrue(rule.freezeOnFirstValid)
+        assertFalse(rule.fusionAllowed)
+    }
+
+    // ------------------------------------------------------- R9 · 配速 / 速度
+
+    @Test
+    fun `R9 配速 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PACE)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.PHONE_FIRST, rule.sourcePreference)
+        assertEquals(30_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    @Test
+    fun `R9 速度 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.SPEED)
+
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.PHONE_FIRST, rule.sourcePreference)
+        assertEquals(30_000L, rule.switchDebounceMs)
+        assertEquals(120_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+    }
+
+    // ------------------------------------------------------------------ 规律
+
+    @Test
+    fun `规律一 生理量只有设备侧候选`() {
+        listOf(
+            MetricClass.HEART_RATE,
+            MetricClass.SPO2,
+            MetricClass.TEMPERATURE,
+            MetricClass.STRESS,
+            MetricClass.SLEEP,
+        ).forEach { metric ->
+            assertEquals(
+                "$metric 应当只有设备侧候选",
+                SourcePreference.WEARABLE_ONLY,
+                DefaultArbitrationRules.ruleFor(metric).sourcePreference,
+            )
+        }
+    }
+
+    @Test
+    fun `规律二 环境量与GPS派生量手机优先`() {
+        listOf(
+            MetricClass.PRESSURE,
+            MetricClass.ALTITUDE,
+            MetricClass.ASCENT,
+            MetricClass.PACE,
+            MetricClass.SPEED,
+        ).forEach { metric ->
+            assertEquals(
+                "$metric 应当手机优先",
+                SourcePreference.PHONE_FIRST,
+                DefaultArbitrationRules.ruleFor(metric).sourcePreference,
+            )
+        }
+    }
+
+    @Test
+    fun `规律二之例外 步数设备优先`() {
+        assertEquals(
+            SourcePreference.WEARABLE_FIRST,
+            DefaultArbitrationRules.ruleFor(MetricClass.STEPS).sourcePreference,
+        )
+    }
+
+    @Test
+    fun `规律三 累加量不可融合且必须锁定`() {
+        listOf(MetricClass.STEPS, MetricClass.ASCENT).forEach { metric ->
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertFalse("$metric 不可融合", rule.fusionAllowed)
+            assertTrue("$metric 必须首次锁定", rule.freezeOnFirstValid)
+            assertEquals("$metric 是可累加量", true, metric.isCumulative)
+        }
+    }
+
+    @Test
+    fun `规律四 设备属性族不合并不回退`() {
+        listOf(MetricClass.BATTERY, MetricClass.DEVICE_INFO).forEach { metric ->
+            assertEquals(
+                "$metric 应当按设备各自透传",
+                ArbitrationStrategy.PER_DEVICE,
+                DefaultArbitrationRules.ruleFor(metric).strategy,
+            )
+            assertEquals(MetricFamily.DEVICE_PROPERTY, metric.family)
+        }
+    }
+
+    @Test
+    fun `缺省规则不写死具体设备 只表达候选源类别偏好`() {
+        // 真机实测目标手机没有气压计 ⇒ 缺省规则不能假定某个 deviceId 存在
+        DefaultArbitrationRules.rules.values.forEach { rule ->
+            assertTrue(
+                "${rule.metric} 的缺省规则不应写死具体源",
+                rule.priority.isEmpty(),
+            )
+        }
+    }
+
+    @Test
+    fun `掉线判定按数据类的上报节奏 不统一`() {
+        val debounces = MetricClass.entries.map { DefaultArbitrationRules.ruleFor(it).switchDebounceMs }.toSet()
+        assertTrue("掉线阈值应当按数据类不同", debounces.size >= 4)
+    }
+}
