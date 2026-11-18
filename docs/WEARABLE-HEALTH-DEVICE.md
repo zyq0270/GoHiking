@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.11 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领**已落地；**截至 v2.11 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，**v2.11 补「探测认领 + 删除 BLE 扫描」**（发现来源只剩「已配对设备」；`vendorId` 是认领的**结果**、不是连接的**输入**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 文档版本 | v2.12 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层**已落地；**截至 v2.12 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，**v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」**（D1：只做编解码 + RFCOMM 传输层，**握手流程 D2 才做**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.41** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.42** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -258,6 +258,8 @@ core:common（GhResult / GhError / Formatters）
 | `core/wearable/driver/bt/` | **已配对设备元数据层**（DEV §9.3 D-91，**vendor 无关**）：`BondedDeviceMeta`（纯数据：地址 / 名字 / 设备类型）/ `BondedDeviceMapper`（纯映射：系统类型 → `BondedDeviceKind`）/ `BondedDeviceLister`（读 bond 列表，**只读元数据、不连接**）/ `BondedDeviceSource`（接口，供注册表依赖）/ `BondedListing`（纯数据）。**口径见 §5.4**（发现 = 只读元数据；认领 = 连接的结果） |
 | `core/wearable/driver/ble/ConnectTimeouts.kt` | **连接超时的唯一口径**（DEV §9.3 D-91）：GATT / RFCOMM 各 **8 s**（真实连接 1~3 s ⇒ 留足余量）。⚠ **不要把超时散落到各驱动里**（= N 份各自漂移的 magic number） |
 | `core/wearable/driver/ble/BleGattCatalogProbe.kt` | **GATT 服务目录探测**（DEV §9.3 D-91）：连一次、取目录、**立刻断开**；**复用** `AndroidBleGattClient` 不重复写 GATT 逻辑。⚠ **绝不能挂在列表渲染 / `discover()` 路径上**（每次探测 = 一次真实 GATT 连接，1~8 s） |
+| `core/wearable/driver/rfcomm/` | **经典蓝牙（RFCOMM / SPP）传输层**（DEV §9.3 D-93，与 `driver/ble/` **平级**）：`RfcommTransport`（接口：`connect(timeoutMs)` / `write(bytes)` / `incoming(): Flow<ByteArray>` / `close()`）+ `AndroidRfcommTransport`（`createRfcommSocketToServiceRecord` → `BluetoothSocket`；服务 UUID `82ff3820-8411-400c-b85a-55bdb32cf060`）。**口径见 §5.5** |
+| `core/wearable/driver/huawei/` | **华为专有协议编解码层**（DEV §9.3 D-93，**厂商私有包**）：`HuaweiFrameCodec`（5A 帧 / CRC16 / 字节流拆帧 / 分片重组）+ `HuaweiTlv`（tag + VarInt + value）+ `HuaweiCrypto`（SHA-256 / HMAC / HKDF / AES-GCM）。**全部纯 Kotlin、零 Android 依赖 ⇒ 可 JVM 单测**。**口径见 §5.5** |
 | `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。⚠ **v2.11 删掉了 `BLUETOOTH_SCAN`**（不再扫描 BLE ⇒ 不需要「附近设备」里的扫描权限；Android ≤ 11 读 bond 列表也**不需要运行时权限**）。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
@@ -604,6 +606,68 @@ wearable.gatt.catalog device=24:81:C7:5E:80:2D name=HUAWEI WATCH GT 3 Pro-02D se
 
 ⇒ 认领失败（没人认领这台设备）⇒ `DeviceReason.NO_SUPPORTED_DRIVER`
 （与 `UNSUPPORTED` 分开：前者是「没人认识这台设备」，后者是「协议 / 固件版本不认识」）。
+
+### 5.5 华为专有协议的帧格式 / TLV / 加密容器口径（D1）
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-93**。落位 `driver/huawei/`（**厂商私有包**）
+> 与 `driver/rfcomm/`（**经典蓝牙传输层**，与 `driver/ble/` 平级）。
+>
+> ⚠ **本批次只做编解码与传输层，握手流程（0x0101 / 0x012C / 0x0133 / 0x0128）D2 才做。**
+
+#### 5.5.1 承载：经典蓝牙 RFCOMM（**目标机 BLE GATT 上不可用**）
+
+- 服务 UUID `82ff3820-8411-400c-b85a-55bdb32cf060`（**真机实测 L2**）；
+- ⚠ **目标机在 BLE GATT 上不可用**（真机实测：连接 30 s 超时、服务目录全空）⇒ 走 RFCOMM；
+- **应用层只看到干净字节流**（RFCOMM 的头 / FCS 由 Android 协议栈处理）⇒
+  **5A 帧可能跨多次读到达** ⇒ **拆帧缓冲在编解码层，不放传输层**。
+
+#### 5.5.2 5A 帧格式（**三个易错点**）
+
+```
+[0]   0x5A                魔数
+[1..2] length（2B 大端）  = **payload 长度 + 1**   ← ⚠ 易错点 ①
+[3]   control             0=单包 1=首片 2=中片 3=末片
+[4..] payload             长度 = length - 1
+末 2 字节 CRC16（高字节在前）
+```
+
+- ⚠ **易错点 ①：length = payload + 1** —— 按 payload 长度解析会**整体错位 1 字节**；
+- ⚠ **易错点 ②：CRC16 = CRC-16/XMODEM（poly `0x1021`, init `0`）**，**覆盖整个帧
+  （从 `0x5A` 到 payload 结束）—— 含魔数本身、不含 CRC 自身**；
+- ⚠ **易错点 ③：VarInt 是大端 7 位组**（每字节低 7 位有效、高位为续位标志）：`492 → 83 6c`；
+  写成小端组会解出 **13827** 而不是 492（实测踩过的坑）；
+- **payload 前 2 字节是命令字**（`serviceId << 8 | commandId`，如 `0x0101`）⇒
+  43 字节 payload = 命令字 2 + TLV 41。
+
+#### 5.5.3 TLV
+
+```
+tag(1B) | length(VarInt) | value(length)
+```
+
+- ⚠ **字符串值带 NUL 结尾**（0x0128 的 JSON = 491 字符 + 1 个 `0x00` = 492）；
+- 存在「容器」用法：tag `0x81` 包一层子 TLV。
+
+#### 5.5.4 加密容器（**16 字节 IV**，不是 12）
+
+```
+TLV 0x7c = 1 字节，加密算法（1 = AES-GCM）
+TLV 0x7d = **16 字节**，IV
+TLV 0x7e = 密文（含 AES-GCM 的 16 字节 tag）
+```
+
+- 密钥 = `dataKey`（HiChain 派生链，D2）；
+- 算法 = **AES/GCM/NoPadding**，**IV = 16 字节**，`aad = null`，**tag 128 位**；
+- **密文长度 = 明文长度 + 16**。
+
+#### 5.5.5 传输层的超时（**最大的未验证点**）
+
+Android 的 `BluetoothSocket.connect()` 是**阻塞**的，对端离线时可能**远超 8 s**
+（L2CAP 层超时，可能到分钟级）⇒ 光靠 `withTimeout` **打不断它**（协程取消传不进阻塞调用）。
+⇒ 实现：阻塞调用跑在**独立线程**上，超时取消时从**调用方线程** `socket.close()` 打断它；
+`close()` **幂等**且不抛异常。
+⚠ **残余风险**：`socket.close()` 是否**立即**打断 L2CAP 层的 connect **本机未验证**
+（需要一台离线的对端才能触发）⇒ **D2 接入真机时必须复测「对端离线时能否在 8 s 内返回」**。
 
 ---
 
@@ -1863,6 +1927,30 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.12 (2026-11-18)
+
+- **变更类型**：新增（华为专有协议的编解码层 + RFCOMM 传输层，D1）
+- **变更内容**：新增 **§5.5「华为专有协议的帧格式 / TLV / 加密容器口径」**，并在 §4.1 落位清单补
+  `core/wearable/driver/rfcomm/` 与 `core/wearable/driver/huawei/` 两行。① **新增 `driver/rfcomm/`**
+  （**经典蓝牙传输层**，与 `driver/ble/` 平级）：`RfcommTransport`（接口：`connect(timeoutMs)` /
+  `write(bytes)` / `incoming(): Flow<ByteArray>` / `close()`）+ `AndroidRfcommTransport`
+  （`createRfcommSocketToServiceRecord` → `BluetoothSocket`；服务 UUID `82ff3820-8411-400c-b85a-55bdb32cf060`，
+  **真机实测 L2**）。**超时实现在传输层内部**（8 s）；⚠ Android 的 `socket.connect()` 是**阻塞**的、
+  对端离线时可能**远超 8 s** ⇒ 阻塞调用跑在**独立线程**，超时取消时从**调用方线程** `socket.close()` 打断；
+  `close()` **幂等**且不抛异常；**应用层只看到干净字节流** ⇒ **拆帧缓冲在编解码层、不放传输层**。
+  ② **新增 `driver/huawei/`**（**协议编解码层，厂商私有包**，全部**纯 Kotlin、零 Android 依赖** ⇒ 可 JVM 单测）：
+  `HuaweiFrameCodec`（5A 帧组帧 / 拆帧 / **CRC-16/XMODEM** / 字节流拆帧 / **分片重组**）、
+  `HuaweiTlv`（tag + **VarInt** 长度 + value 的解析与构造）、`HuaweiCrypto`（SHA-256 / HMAC-SHA256 /
+  **HKDF-SHA256** / **AES-GCM（16 字节 IV**、`aad = null`、tag 128 位**）**）。③ **三个易错点**（写进 KDoc
+  且由真机向量钉住）：**length = payload 长度 + 1**（按 payload 解析会**整体错位 1 字节**）、
+  **CRC16 覆盖整个帧**（含 `0x5A` 魔数、不含 CRC 自身）、**VarInt 是大端 7 位组**（`492 → 83 6c`；
+  小端组会解出 13827）；**payload 前 2 字节是命令字**（`serviceId << 8 | commandId`）。
+  ④ **AES-GCM 用 16 字节 IV**（华为加密容器 TLV `0x7d` 给的是 16 字节，不是常见的 12 字节）。
+  ⚠ **本批次不做**：HiChain 握手流程、0x012C / 0x0133 / 0x0128 的收发、`HuaweiHealthDriver` /
+  `HuaweiSession`（**D2 才做**）。⚠ **RFCOMM 阻塞 connect 的中断是本路径最大的未验证点**
+  ⇒ **D2 接入真机时必须复测「对端离线时能否在 8 s 内返回」**。决策全文见 `docs/DEV-DESIGN.md` **D-93**。
+  **PRD 不动**（仍 v1.33）—— 纯新增，不改任何现有行为。
 
 ### V2.11 (2026-11-18)
 
