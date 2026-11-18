@@ -15,6 +15,12 @@ import javax.crypto.spec.SecretKeySpec
  *
  * ⚠ 真实载荷从未解密过 ⇒ 这里的响应**形状**取自真机抓包（`HuaweiCaptureVectors`），
  * **值**按规格公式重算 ⇒ 它证明的是**接线正确**，**不是**「真机上的绝对值一致」。
+ *
+ * ## 它也模拟了表侧的 ISO 交换（step3 / step4）
+ *
+ * - **step3**：解密客户端的 `encData`（`GCM(sessionKey, nonce, "hichain_iso_exchange")`）
+ *   ⇒ 拿回 **challenge**；再把 **authCode** 用 `GCM(sessionKey, nonce, challenge)` 加密回给客户端；
+ * - **step4**：**不回包**（官方实现：step4 没有服务端响应）⇒ 验证「发完即成功」。
  */
 internal class HuaweiFakeChannel(
     private val pinCode: ByteArray = DEFAULT_PIN_CODE,
@@ -22,6 +28,8 @@ internal class HuaweiFakeChannel(
     private val deviceSupportType: Int = 0x04,
     /** 故意让 token 对不上（验证握手会失败）。 */
     private val tamperToken: Boolean = false,
+    /** **step4 不回任何包**（官方实现即无响应）⇒ 验证「发完 step4 即成功」。 */
+    private val silentStep4: Boolean = false,
 ) : HuaweiChannel {
 
     /** 通道是否被关闭（断言「认领失败时释放传输层」用）。 */
@@ -36,15 +44,29 @@ internal class HuaweiFakeChannel(
     var expectedReturnCodeMac: ByteArray = ByteArray(0)
         private set
 
+    /** 最近一轮 operation 的 `seed`（测试用它重算 op=0x02 的 PSK）。 */
+    var seed: ByteArray = ByteArray(0)
+        private set
+
+    /** 表侧在 step3 里给出去的 **authCode**（op=0x02 的 PSK 来源）。 */
+    var authCode: ByteArray? = null
+        private set
+
     /** 写出去的请求（断言请求顺序用）。 */
     val written: MutableList<HuaweiFrame> = mutableListOf()
 
-    private var seed: ByteArray = ByteArray(0)
+    /** 当前 operation 的 PSK（step2 的 returnCodeMac 用它）。 */
+    private var currentPsk: ByteArray = ByteArray(0)
+
+    /** 当前 operation 的随机量（算 sessionKey 用）。 */
+    private var currentRandSelf: ByteArray = ByteArray(0)
+    private var currentRandPeer: ByteArray = ByteArray(0)
+
     private val pending = ArrayDeque<HuaweiFrame>()
 
     override suspend fun writeFrame(frame: HuaweiFrame) {
         written += frame
-        pending += respondTo(frame)
+        respondTo(frame)?.let { pending += it }
     }
 
     override suspend fun readFrame(): HuaweiFrame = try {
@@ -57,7 +79,8 @@ internal class HuaweiFakeChannel(
         closed = true
     }
 
-    private fun respondTo(frame: HuaweiFrame): HuaweiFrame = when (frame.command) {
+    /** ⚠ **返回 null = 表侧不回包**（官方实现：step4 没有响应）。 */
+    private fun respondTo(frame: HuaweiFrame): HuaweiFrame? = when (frame.command) {
         0x0101 -> linkParamsResponse()
         0x0116 -> queryAvailableResponse()
         0x012C -> pinCodeResponse()
@@ -112,7 +135,7 @@ internal class HuaweiFakeChannel(
     }
 
     /** 0x0128 响应：按 message 号给 step1 / step2 / step3 / step4 的响应。 */
-    private fun deviceAuthResponse(request: HuaweiFrame): HuaweiFrame {
+    private fun deviceAuthResponse(request: HuaweiFrame): HuaweiFrame? {
         val requestJson = request.jsonObject()
         val operationCode = requestJson.obj("payload")?.long("operationCode")?.toInt() ?: 0
         // ⚠ **message 号随 operationCode 变**：op=0x01（首配）⇒ 1/2/3/4；
@@ -120,8 +143,13 @@ internal class HuaweiFakeChannel(
         return when (requestJson.long("message")) {
             1L, 17L -> step1Response(requestJson.obj("payload")!!, operationCode)
             2L, 18L -> step2Response(operationCode)
-            3L -> step3Response(operationCode)
-            4L, 19L -> realFrame(HuaweiCaptureVectors.DEVICE_AUTH_RX_STEP4_PAYLOAD, 0x0128)
+            3L -> step3Response(requestJson.obj("payload")!!, operationCode)
+            // ⚠ **官方实现里 step4 没有服务端响应** ⇒ 默认**不回包**
+            4L, 19L -> if (silentStep4) {
+                null
+            } else {
+                realFrame(HuaweiCaptureVectors.DEVICE_AUTH_RX_STEP4_PAYLOAD, 0x0128)
+            }
             else -> error("意外的 message：${requestJson.long("message")}")
         }
     }
@@ -140,9 +168,19 @@ internal class HuaweiFakeChannel(
     ): HuaweiFrame {
         val randSelf = assertNotNull(requestPayload.str("isoSalt")).hexToBytes()!!
         seed = assertNotNull(requestPayload.str("seed")).hexToBytes()!!
-        val psk = derivePsk(seed)
+        val randPeer = if (operationCode == 2) RAND_PEER_2 else RAND_PEER
+        // ⚠ **op=0x02 的 PSK = HMAC(authCode, seed)**（authCode 来自首配 step3）
+        //   ⇒ 没有 authCode 时（没跑过首配）退回 pin 那一套。
+        val psk = if (operationCode == 2 && authCode != null) {
+            HuaweiCrypto.hmacSha256(assertNotNull(authCode), seed)
+        } else {
+            derivePsk(seed)
+        }
+        currentPsk = psk
+        currentRandSelf = randSelf
+        currentRandPeer = randPeer
         val message = HuaweiMessageOrder.SELF_PEER.buildMessage(
-            randPeer = RAND_PEER,
+            randPeer = randPeer,
             randSelf = randSelf,
             authIdPeer = DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII),
             authIdSelf = LOCAL_AUTH_ID.toByteArray(Charsets.US_ASCII),
@@ -158,7 +196,7 @@ internal class HuaweiFakeChannel(
                 "authForm" to HuaweiJsonValue.Num(0),
                 "payload" to HuaweiJsonValue.Obj(
                     listOf(
-                        "isoSalt" to HuaweiJsonValue.Str(RAND_PEER.toHexUpper()),
+                        "isoSalt" to HuaweiJsonValue.Str(randPeer.toHexUpper()),
                         "token" to HuaweiJsonValue.Str(token.toHexUpper()),
                         "peerAuthId" to HuaweiJsonValue.Str(
                             DEVICE_AUTH_ID.toByteArray(Charsets.US_ASCII).toHexUpper(),
@@ -177,8 +215,7 @@ internal class HuaweiFakeChannel(
     }
 
     private fun step2Response(operationCode: Int): HuaweiFrame {
-        val psk = derivePsk(seed)
-        expectedReturnCodeMac = HuaweiCrypto.hmacSha256(psk, byteArrayOf(0, 0, 0, 0))
+        expectedReturnCodeMac = HuaweiCrypto.hmacSha256(currentPsk, byteArrayOf(0, 0, 0, 0))
         val json = HuaweiJsonValue.Obj(
             listOf(
                 "authForm" to HuaweiJsonValue.Num(0),
@@ -200,13 +237,42 @@ internal class HuaweiFakeChannel(
         return jsonResponse(json, operationCode)
     }
 
-    /** step3 响应（**仅 op=0x01 走这一步**）—— 生产代码只确认「收到了」，不解析内容。 */
-    private fun step3Response(operationCode: Int): HuaweiFrame {
+    /**
+     * step3 响应（**仅 op=0x01 走这一步**）。
+     *
+     * - 解开客户端的 `encData` ⇒ 拿回 **challenge**（**aad = "hichain_iso_exchange"**）；
+     * - 生成 **authCode**（32 字节）⇒ 用 `GCM(sessionKey, nonce, aad = challenge)` 加密回给客户端。
+     */
+    private fun step3Response(
+        requestPayload: HuaweiJsonValue.Obj,
+        operationCode: Int,
+    ): HuaweiFrame {
+        val encData = assertNotNull(requestPayload.str("encData")).hexToBytes()!!
+        val nonce = assertNotNull(requestPayload.str("nonce")).hexToBytes()!!
+        val sessionKey = deriveSessionKey()
+        val challenge = HuaweiCrypto.aesGcmDecrypt(
+            key = sessionKey,
+            iv = nonce,
+            ciphertextWithTag = encData,
+            aad = HuaweiHiChain.EXCHANGE_AAD.toByteArray(Charsets.US_ASCII),
+        )
+        val code = AUTH_CODE
+        authCode = code
+        val encAuthToken = HuaweiCrypto.aesGcmEncrypt(
+            key = sessionKey,
+            iv = SERVER_NONCE,
+            plaintext = code,
+            // ⚠⚠ **aad 是二进制的 challenge**（不是它的 hex 字符串）
+            aad = challenge,
+        )
         val json = HuaweiJsonValue.Obj(
             listOf(
                 "authForm" to HuaweiJsonValue.Num(0),
                 "payload" to HuaweiJsonValue.Obj(
-                    listOf("operationCode" to HuaweiJsonValue.Num(operationCode.toLong())),
+                    listOf(
+                        "encAuthToken" to HuaweiJsonValue.Str(encAuthToken.toHexUpper()),
+                        "nonce" to HuaweiJsonValue.Str(SERVER_NONCE.toHexUpper()),
+                    ),
                 ),
                 "message" to HuaweiJsonValue.Num(responseMessage(3, operationCode).toLong()),
                 "groupAndModuleVersion" to HuaweiJsonValue.Str("2.0.1"),
@@ -246,6 +312,15 @@ internal class HuaweiFakeChannel(
         return HuaweiCrypto.hmacSha256(key, seedBytes)
     }
 
+    /** 当前 operation 的 sessionKey（**客户端 salt 顺序 = randSelf‖randPeer**）。 */
+    private fun deriveSessionKey(): ByteArray = HuaweiCrypto.hkdfSha256(
+        currentPsk,
+        currentRandSelf + currentRandPeer,
+        HuaweiSessionKeys.INFO_SESSION_KEY.toByteArray(Charsets.US_ASCII),
+        HuaweiSessionKeys.KEY_BYTES,
+    )
+
+    /** 真机抓包的帧（**逐字节**）。 */
     private fun realFrame(payloadHex: String, command: Int) = HuaweiFrame(
         command = command,
         payload = HuaweiCaptureVectors.hex(payloadHex),
@@ -264,6 +339,15 @@ internal class HuaweiFakeChannel(
 
         /** 表侧随机盐（真机 step1 响应的 isoSalt）。 */
         val RAND_PEER: ByteArray = HuaweiCaptureVectors.hex("FDB6B8407453281C2D55FDF1A79C4B33")
+
+        /** op=0x02 那一轮表侧的随机盐（**与 op=0x01 不同** ⇒ 能查出「salt 用错轮」的错）。 */
+        val RAND_PEER_2: ByteArray = HuaweiCaptureVectors.hex("A1B2C3D4E5F60718293A4B5C6D7E8F90")
+
+        /** 表侧在 step3 响应里用的 nonce（12 字节）。 */
+        val SERVER_NONCE: ByteArray = HuaweiCaptureVectors.hex("0A0B0C0D0E0F101112131415")
+
+        /** 表侧给出去的 **authCode**（32 字节长期密钥）。 */
+        val AUTH_CODE: ByteArray = ByteArray(32) { (it + 1).toByte() }
 
         /** requestId（真机 0x0128 的 TLV 0x03）。 */
         val REQUEST_ID: ByteArray = HuaweiCaptureVectors.hex("000001a1ecf59ac8")

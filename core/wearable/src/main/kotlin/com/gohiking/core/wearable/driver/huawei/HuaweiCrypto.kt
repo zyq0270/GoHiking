@@ -11,10 +11,14 @@ import java.security.MessageDigest
  *
  * 覆盖 HiChain 需要的四件套：SHA-256 / HMAC-SHA256 / HKDF-SHA256 / AES-GCM。
  *
- * ⚠ **AES-GCM 用 16 字节 IV**（不是 12）—— 华为的加密容器（TLV `0x7d`）给的就是 16 字节 IV。
- * `javax.crypto` 的 `GCMParameterSpec(128, iv)` 支持 16 字节 IV（JVM 与 Android 的 Conscrypt 都支持）。
+ * ⚠ **AES-GCM 的 IV 长度取决于用途**：
+ * - 华为的加密容器（TLV `0x7d`）给的是 **16 字节 IV**；
+ * - **HiChain ISO 交换层**（step3 / step4）用的是 **12 字节 IV**（OpenHarmony `NONCE_SIZE`）。
  *
- * ⚠ **密文长度 = 明文长度 + 16**（末尾 128 位 tag）。
+ * ⇒ 两者都支持：`javax.crypto` 的 `GCMParameterSpec(128, iv)` 两种长度都能用
+ * （JVM 与 Android 的 Conscrypt 都支持）。
+ *
+ * ⚠ **密文长度 = 明文长度 + 16**（末尾 128 位 tag）；**IV 不拼进密文**。
  */
 object HuaweiCrypto {
 
@@ -77,10 +81,11 @@ object HuaweiCrypto {
      * **AES-GCM 加密**。
      *
      * @param key 密钥（16 或 32 字节）。
-     * @param iv **16 字节** IV。
+     * @param iv IV（**16 字节** = 华为的加密容器；**12 字节** = HiChain ISO 交换层）。
      * @param plaintext 明文。
-     * @param aad 附加认证数据（华为用 `null`）。
-     * @return **密文 + 16 字节 tag**（长度 = 明文长度 + 16）。
+     * @param aad 附加认证数据（华为的加密容器用 `null`；ISO 交换层用
+     *   `"hichain_iso_exchange"` / `"hichain_iso_result"` / **二进制的 challenge**）。
+     * @return **密文 + 16 字节 tag**（长度 = 明文长度 + 16；**IV 不拼进密文**）。
      */
     fun aesGcmEncrypt(
         key: ByteArray,
@@ -102,10 +107,10 @@ object HuaweiCrypto {
      * **AES-GCM 解密**。
      *
      * @param key 密钥（16 或 32 字节）。
-     * @param iv **16 字节** IV。
+     * @param iv IV（**16 字节** = 华为的加密容器；**12 字节** = HiChain ISO 交换层）。
      * @param ciphertextWithTag **密文 + 16 字节 tag**。
-     * @param aad 附加认证数据（华为用 `null`）。
-     * @return 明文；**tag 校验失败（错密钥 / 被篡改）⇒ 抛 [GeneralSecurityException]**。
+     * @param aad 附加认证数据（**必须与加密时完全一致** ⇒ 不一致 ⇒ tag 校验失败）。
+     * @return 明文；**tag 校验失败（错密钥 / 被篡改 / aad 不对）⇒ 抛 [GeneralSecurityException]**。
      */
     @Throws(java.security.GeneralSecurityException::class)
     fun aesGcmDecrypt(

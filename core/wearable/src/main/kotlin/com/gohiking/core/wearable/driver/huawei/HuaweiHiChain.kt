@@ -3,6 +3,8 @@ package com.gohiking.core.wearable.driver.huawei
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.driver.DeviceConnectionException
 import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
+import java.security.SecureRandom
 
 /**
  * **0x0133 安全协商 + 0x0128 HiChain deviceAuth**（协议层）。
@@ -36,6 +38,24 @@ import java.nio.ByteBuffer
  *
  * ⚠ **JSON TLV 的结尾 NUL 也按 op 分支**：op=0x02（真机抓包）**带** NUL；
  *   op=0x01（与已跑通的开源实现逐字节一致）**不带**。
+ *
+ * ## ⚠ step3 / step4 的加密材料（**照抄 OpenHarmony 官方实现**，Apache-2.0）
+ *
+ * 来源：`openharmony/security_device_auth` 的
+ * `services/legacy/authenticators/src/account_unrelated/iso_task/lite_exchange_task/iso_client_bind_exchange_task.c`
+ * 与 `.../iso_task_common/iso_task_common.c`。
+ *
+ * | 步 | 方向 | 密文 | key | iv | aad | 明文 |
+ * |---|---|---|---|---|---|---|
+ * | step3 | 请求 | `encData`（32 B = ct(16)‖tag(16)） | sessionKey | 12 B 随机 nonce | `"hichain_iso_exchange"` | **challenge**（16 B，**本地生成**） |
+ * | step3 | 响应 | `encAuthToken`（48 B = ct(32)‖tag(16)） | sessionKey | 表给的 12 B nonce | **challenge 的 16 个二进制字节** | authCode（32 B 长期密钥） |
+ * | step4 | 请求 | `encResult`（20 B = ct(4)‖tag(16)） | sessionKey | 12 B 随机 nonce | `"hichain_iso_result"` | `00 00 00 00` |
+ *
+ * ⚠⚠ **两个最容易错的地方**：
+ * 1. **step3 响应的 aad 是二进制的 challenge**（**不是**它的 hex 字符串）；
+ * 2. **GCM 的 IV 是 12 字节**、**tag 拼在密文尾部**、**IV 不拼进密文**。
+ *
+ * ⚠ **step4 没有服务端响应**（表侧校验完 `encResult` 就结束）⇒ 发完即成功。
  */
 object HuaweiHiChain {
 
@@ -123,6 +143,43 @@ object HuaweiHiChain {
 
     /** step4 的 `encResult` 长度（字节）。 */
     const val ENC_RESULT_BYTES: Int = 20
+
+    // ------------------------------------------------------------------ ISO 交换（step3 / step4）
+
+    /**
+     * **challenge 的长度**（字节）—— OpenHarmony `CHALLENGE_SIZE`。
+     *
+     * ⚠ **challenge 由客户端本地生成**（**不是** step2 响应里带来的）。
+     */
+    const val CHALLENGE_BYTES: Int = 16
+
+    /** GCM 的 tag 长度（字节）—— OpenHarmony `TAG_LEN`。 */
+    const val TAG_BYTES: Int = 16
+
+    /** step3 请求里 `encData` 的长度（字节）= ct(16) ‖ tag(16) = **32**。 */
+    const val ENC_DATA_BYTES: Int = CHALLENGE_BYTES + TAG_BYTES
+
+    /** step3 响应里 `encAuthToken` 的长度（字节）= ct(32) ‖ tag(16) = **48**。 */
+    const val AUTH_TOKEN_BYTES: Int = 48
+
+    /** step3 响应解出来的 **authCode**（长期密钥）的长度（字节）。 */
+    const val AUTH_CODE_BYTES: Int = 32
+
+    /**
+     * step3 加密用的 **AAD** —— OpenHarmony `EXCHANGE_AAD`（18 字节 ASCII）。
+     */
+    const val EXCHANGE_AAD: String = "hichain_iso_exchange"
+
+    /**
+     * step4 加密用的 **AAD** —— OpenHarmony `RESULT_AAD`（18 字节 ASCII）。
+     */
+    const val RESULT_AAD: String = "hichain_iso_result"
+
+    /** 随机池大小（一次随机取这么多字节，再截出需要的部分）。 */
+    private const val RANDOM_POOL_BYTES: Int = 32
+
+    /** 共享的 [SecureRandom]（**不要每次调用都新建** —— 太慢）。 */
+    private val SECURE_RANDOM: SecureRandom = SecureRandom()
 
     /** requestId 的长度（字节；TLV 0x03 的值）。 */
     const val REQUEST_ID_BYTES: Int = 8
@@ -339,8 +396,16 @@ object HuaweiHiChain {
     /**
      * 0x0128 **step3** 请求帧（**仅 op=0x01 首配**；op=0x02 跳过这一步）。
      *
+     * ⚠ **这是一个「纯帧构造器」**：`nonce` 与 `encData` 由**调用方**给。
+     *   握手流程请用 [step3Exchange]（**它自己生成 challenge / nonce / encData**）
+     *   ⇒ 不会再出现「`encData` 传空 ⇒ 表侧解不开」的错。
+     *
      * ⚠ **字段顺序未经真机验证**（抓包只有 op=0x02，而 op=0x02 不走 step3）⇒
      * 这里沿用 op=0x01 的外层顺序（与 op=0x01 step1 的黄金向量一致）。
+     *
+     * ⚠ payload 的字段集 = **ISO 交换层的 `{nonce, encData}`**
+     *   ＋ 华为 device-auth 包装层的 `{operationCode, version}`
+     *   （`version` 是真机抓包实证 —— 官方 App 的 step4 payload 就带着它）。
      */
     fun step3RequestFrame(
         nonce: ByteArray,
@@ -376,11 +441,18 @@ object HuaweiHiChain {
     /**
      * 0x0128 **step4** 请求帧（JSON 明文）：`nonce` + `encResult` + `operationCode`。
      *
+     * ⚠ **这是一个「纯帧构造器」**：`nonce` 与 `encResult` 由**调用方**给。
+     *   握手流程请用 [step4Exchange]（**它自己生成 nonce / encResult**）。
+     *
      * ⚠ **op=0x02 的外层字段顺序与 step1/step2 不同**（真机抓包：`payload,message,authForm,groupAndModuleVersion`，
      * **且没有 `isDeviceLevel`**）⇒ 这里**逐字节照抄抓包**。
      *
      * ⚠ **op=0x01 走 op=0x01 的固定外层顺序**（与 op=0x01 step1 的黄金向量一致）——
      * group-manage 模块的首配报文四步用同一套外层字段。
+     *
+     * ⚠ payload 的字段集 = **ISO 交换层的 `{nonce, encResult}`**
+     *   ＋ 华为 device-auth 包装层的 `{operationCode, version}`
+     *   （`version` 是**真机抓包逐字节实证** ⇒ 不能删）。
      */
     fun step4RequestFrame(
         nonce: ByteArray,
@@ -411,6 +483,155 @@ object HuaweiHiChain {
         }
         return deviceAuthFrame(json, operationCode, requestId)
     }
+
+    // ------------------------------------------------------------------ ISO 交换材料（step3 / step4）
+
+    /**
+     * **step3 的完整交换材料**（challenge + nonce + encData + 请求帧）。
+     *
+     * ⚠⚠ **`encData` 由本类内部生成**（调用方只给会话密钥）⇒
+     * 再也不会出现「`encData` 传空 ⇒ 表侧解不开」这种错。
+     *
+     * ```
+     * challenge = random(16)                       // ★ 本地生成，**不来自 step2 响应**
+     * nonce3    = random(12)
+     * encData   = AES-256-GCM(
+     *     key   = sessionKey,                     // 32 B
+     *     iv    = nonce3,                         // 12 B
+     *     aad   = "hichain_iso_exchange" (ASCII),
+     *     plain = challenge                       // 16 B
+     * )  →  ct(16) ‖ tag(16) = 32 字节（tag 在尾部；IV 不拼进密文）
+     * ```
+     *
+     * @param sessionKey 会话密钥（op=0x01 的 `HKDF(psk, …)` 那一份）。
+     * @param random 随机源（**测试可注入** ⇒ 流程可确定复现）。
+     */
+    fun step3Exchange(
+        sessionKey: ByteArray,
+        authIdSelf: String,
+        operationCode: Int,
+        requestId: ByteArray,
+        random: () -> ByteArray = { secureRandomBytes(RANDOM_POOL_BYTES) },
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
+    ): HuaweiStep3Exchange {
+        val challenge = random().copyOf(CHALLENGE_BYTES)
+        val nonce = random().copyOf(NONCE_BYTES)
+        val encData = HuaweiCrypto.aesGcmEncrypt(
+            key = sessionKey,
+            iv = nonce,
+            plaintext = challenge,
+            aad = EXCHANGE_AAD.toByteArray(Charsets.US_ASCII),
+        )
+        return HuaweiStep3Exchange(
+            frame = step3RequestFrame(nonce, encData, authIdSelf, operationCode, requestId, identity),
+            challenge = challenge,
+            nonce = nonce,
+            encData = encData,
+        )
+    }
+
+    /**
+     * **step4 的完整交换材料**（nonce + encResult + 请求帧）。
+     *
+     * ```
+     * nonce4    = random(12)
+     * encResult = AES-256-GCM(
+     *     key   = sessionKey,                     // 32 B
+     *     iv    = nonce4,                         // 12 B
+     *     aad   = "hichain_iso_result" (ASCII),
+     *     plain = 00 00 00 00                     // int32(0) 小端
+     * )  →  ct(4) ‖ tag(16) = 20 字节
+     * ```
+     *
+     * ⚠⚠ **完全不是** `HMAC(psk, nonce ‖ returnCodeMac)`（那是错的，别留）。
+     */
+    fun step4Exchange(
+        sessionKey: ByteArray,
+        authIdSelf: String,
+        operationCode: Int,
+        requestId: ByteArray,
+        random: () -> ByteArray = { secureRandomBytes(RANDOM_POOL_BYTES) },
+        identity: HuaweiIdentity = HuaweiIdentity.DEFAULT,
+    ): HuaweiStep4Exchange {
+        val nonce = random().copyOf(NONCE_BYTES)
+        val encResult = HuaweiCrypto.aesGcmEncrypt(
+            key = sessionKey,
+            iv = nonce,
+            plaintext = resultPlaintext(),
+            aad = RESULT_AAD.toByteArray(Charsets.US_ASCII),
+        )
+        return HuaweiStep4Exchange(
+            frame = step4RequestFrame(nonce, encResult, authIdSelf, operationCode, requestId, identity),
+            nonce = nonce,
+            encResult = encResult,
+        )
+    }
+
+    /**
+     * 解析 **step3 响应**（message = `0x8003` = 32771）⇒ 解出 **authCode**（32 字节长期密钥）。
+     *
+     * ```
+     * authCode = AES-256-GCM-decrypt(
+     *     key  = sessionKey,
+     *     iv   = 表给的 12 字节 nonce,
+     *     aad  = challenge,          // ★★ 二进制 16 字节 challenge，不是字符串！
+     *     data = encAuthToken (48 B = ct(32)‖tag(16))
+     * )  → 32 字节 authCode
+     * ```
+     *
+     * ⚠ **authCode 是「长期密钥」** ⇒ op=0x02 的 PSK = `HMAC-SHA256(authCode, seed)`。
+     *
+     * @throws DeviceConnectionException 表侧拒绝 / 字段缺失 / 解密失败（tag 校验不过）。
+     */
+    fun parseStep3Response(
+        frame: HuaweiFrame,
+        sessionKey: ByteArray,
+        challenge: ByteArray,
+    ): ByteArray {
+        errorCodeOf(frame)?.let {
+            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 被手表拒绝：" + it)
+        }
+        val payload = parseJson(frame).obj("payload")
+            ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 响应缺少 payload")
+        val encAuthToken = payload.str("encAuthToken")?.hexToBytes()
+            ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 响应缺少 encAuthToken")
+        val nonce = payload.str("nonce")?.hexToBytes()
+            ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 响应缺少 nonce")
+        if (nonce.size != NONCE_BYTES) {
+            throw DeviceConnectionException(
+                DeviceReason.DEVICE_NOT_POWERED,
+                "step3 响应的 nonce 长度异常：" + nonce.size,
+            )
+        }
+        val authCode = try {
+            HuaweiCrypto.aesGcmDecrypt(
+                key = sessionKey,
+                iv = nonce,
+                ciphertextWithTag = encAuthToken,
+                // ⚠⚠ **aad 是二进制的 challenge**（全流程最易错处）
+                aad = challenge,
+            )
+        } catch (e: GeneralSecurityException) {
+            throw DeviceConnectionException(
+                DeviceReason.DEVICE_NOT_POWERED,
+                "step3 响应解密失败：" + e.message,
+            )
+        }
+        if (authCode.size != AUTH_CODE_BYTES) {
+            throw DeviceConnectionException(
+                DeviceReason.DEVICE_NOT_POWERED,
+                "step3 响应的 authCode 长度异常：" + authCode.size,
+            )
+        }
+        return authCode
+    }
+
+    /** step4 加密的**明文** = `int32(0)` 的小端 4 字节（`00 00 00 00`）。 */
+    fun resultPlaintext(): ByteArray = byteArrayOf(0, 0, 0, 0)
+
+    /** 随机字节（默认随机源）。 */
+    private fun secureRandomBytes(size: Int): ByteArray =
+        ByteArray(size).also { SECURE_RANDOM.nextBytes(it) }
 
     /**
      * 解析 **step1 响应**（JSON 明文）。
@@ -577,15 +798,24 @@ object HuaweiHiChain {
         authIdSelf.toByteArray(Charsets.US_ASCII).toHexUpper()
 
     /**
-     * 表侧**明确拒绝**时的原因（真机实测 2026-11-18：`{"groupErrorMsg":"32896"}` = 0x8080）。
+     * 表侧**明确拒绝**时的原因。
+     *
+     * - `groupErrorMsg`（真机实测 2026-11-18：`"32896"` = 0x8080）；
+     * - `payload.errorCode`（真机实测：step3 表侧回 `{"payload":{"errorCode":"1"}}`）。
      *
      * @return 可读的原因；**没有拒绝标记 ⇒ null**。
      */
     private fun groupError(json: HuaweiJsonValue.Obj): String? {
-        val msg = json.str("groupErrorMsg") ?: return null
-        val code = msg.toIntOrNull()
-        val hex = if (code != null) "0x" + code.toString(16) else msg
-        return "groupErrorMsg=" + msg + "（" + hex + "）"
+        val msg = json.str("groupErrorMsg")
+        if (msg != null) {
+            val code = msg.toIntOrNull()
+            val hex = if (code != null) "0x" + code.toString(16) else msg
+            return "groupErrorMsg=" + msg + "（" + hex + "）"
+        }
+        val errorCode = json.obj("payload")?.str("errorCode") ?: return null
+        val code = errorCode.toIntOrNull()
+        val hex = if (code != null) "0x" + code.toString(16) else errorCode
+        return "errorCode=" + errorCode + "（" + hex + "）"
     }
 
     /** 取出 TLV 0x01 里的 JSON（**去掉结尾 NUL**）。 */
@@ -599,6 +829,34 @@ object HuaweiHiChain {
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "0x0128 响应 JSON 解析失败")
     }
 }
+
+/**
+ * **step3 的交换材料**（challenge + nonce + encData + 请求帧）。
+ *
+ * @property frame 要发给手表的 0x0128 step3 请求帧。
+ * @property challenge **本地生成**的 16 字节 challenge（step3 响应的 **aad**）。
+ * @property nonce 12 字节 GCM 的 IV。
+ * @property encData 32 字节（ct(16) ‖ tag(16)）。
+ */
+data class HuaweiStep3Exchange(
+    val frame: HuaweiFrame,
+    val challenge: ByteArray,
+    val nonce: ByteArray,
+    val encData: ByteArray,
+)
+
+/**
+ * **step4 的交换材料**（nonce + encResult + 请求帧）。
+ *
+ * @property frame 要发给手表的 0x0128 step4 请求帧。
+ * @property nonce 12 字节 GCM 的 IV。
+ * @property encResult 20 字节（ct(4) ‖ tag(16)）。
+ */
+data class HuaweiStep4Exchange(
+    val frame: HuaweiFrame,
+    val nonce: ByteArray,
+    val encResult: ByteArray,
+)
 
 /** 0x0133 协商的结果。 */
 data class HuaweiNegotiationResult(

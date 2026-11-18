@@ -5,6 +5,7 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import timber.log.Timber
+import java.io.IOException
 import java.security.SecureRandom
 
 /**
@@ -13,16 +14,33 @@ import java.security.SecureRandom
  * ```
  * ① 0x0101 LinkParams  → protocolVersion / sliceSize / mtu / interval / authVersion /
  *                          serverNonce / deviceSupportType(必须 = 4 ⇒ HiChain3) / encryptMethod / bondState
- * ② 0x012C PinCode      → 用内置 DIGEST_SECRET 解出 pin code（**用户不需要账号 ID**）
+ * ② 0x0116 QueryAvailable（软步骤：表不答也继续）
  * ③ 0x0133 安全协商      → 设备 authId（64 字符）/ 设备 BT MAC
- * ④ 0x0128 deviceAuth 四步（op = 0x01 首配 / 0x02 绑定复连）
- *      step1 → 响应含 token（**KDF 链的���检目标**）
- *      step2 → 响应含 returnCodeMac（**第二个自检**）
- *      step3 → 仅 op = 0x01
- *      step4 → 响应回显 appId
- * ⑤ KDF 派生 → sessionKey → dataKey
- * ⑥ returnCodeMac 校验：必须 == HMAC-SHA256(psk, 00 00 00 00)
+ * ④ 0x012C PinCode      → 用内置 DIGEST_SECRET 解出 pin code（**用户不需要账号 ID**）
+ * ⑤ 0x0128 deviceAuth
+ *      op=0x01（首配，四个 step）：
+ *        step1 → 响应含 token（**KDF 链的自检目标**）
+ *        step2 → 响应含 returnCodeMac（**第二个自检**）
+ *        step3 → 请求带 GCM 加密的 challenge；响应含 encAuthToken ⇒ **authCode**
+ *        step4 → 请求带 GCM 加密的结果；**表侧不回包** ⇒ 发完即成功
+ *      op=0x02（认证，**首配之后必跑一次**，三个 step）：
+ *        step1 → 响应含 token
+ *        step2 → 响应含 returnCodeMac
+ *        step4 → **表侧不回包** ⇒ 发完即成功
+ * ⑥ KDF 派生 → sessionKey → dataKey（**op=0x02 的那份**才是业务数据通道的密钥）
  * ```
+ *
+ * ## ⚠ 为什么首配之后还要再跑一次 op=0x02
+ *
+ * - **op=0x01（绑定）不产出 dataKey**（官方：`OP_BIND` 时 `keyLen = 0`）；
+ * - op=0x02 的 **PSK = `HMAC-SHA256(authCode, seed)`**（authCode = 首配 step3 产出的
+ *   32 字节**长期密钥**，它充当「PSK 别名」；**不是** `SHA256(pin)` 那一套）；
+ * - op=0x02 的 `sessionKey` / `dataKey` 才是**业务数据通道**用的那一份。
+ *
+ * ## ⚠ step4 **没有服务端响应**
+ *
+ * 官方实现里表侧校验完 `encResult` 就结束（**不回任何包**）⇒
+ * **发完 step4 即视为成功**；只有收到**错误帧**才算失败（见 [awaitStep4Outcome]）。
  *
  * ⚠ **失败一律用 [DeviceConnectionException]**：
  * - 协议层不认识（`deviceSupportType ≠ 4`）⇒ `UNSUPPORTED`；
@@ -43,12 +61,12 @@ class HuaweiHandshake(
      * **且手表不弹确认**（它根本没进入首配流程 —— 0x02 的语义是「我已绑过你，重新认一下」，
      * 而我们从没绑过 ⇒ 手表不认识我们的 peerAuthId）。
      * ⇒ 0x02 只适用于「本机此前已绑过该表」的复连场景。
+     *
+     * ⚠ **op=0x01 跑完会自动再跑一次 op=0x02**（见类注释）。
      */
     private val operationCode: Int = HuaweiHiChain.OPERATION_FIRST_PAIR,
     /** 随机源（**测试可注入** ⇒ 流程可确定复现）。 */
     private val random: () -> ByteArray = { ByteArray(32).also { SecureRandom().nextBytes(it) } },
-    /** step4 的 `encResult` 计算（**协议规格未定义该字段的推导** ⇒ 可替换）。 */
-    private val encResultFactory: EncResultFactory = EncResultFactory.Default,
     /**
      * 普通步骤等响应的超时（毫秒）。
      *
@@ -61,40 +79,14 @@ class HuaweiHandshake(
      * ⚠ **比普通步骤长**：首配要等**用户在手表上确认配对**（表不弹确认时就是纯等）。
      */
     private val firstPairTimeoutMs: Long = DEFAULT_FIRST_PAIR_TIMEOUT_MS,
-) {
-
     /**
-     * step4 的 `encResult` 计算策略。
+     * step4 之后的「短等」时长（毫秒）。
      *
-     * ⚠ **协议规格没有定义 `encResult` 怎么算**（只给了字段名与长度 20 字节）⇒
-     * 做成**可替换**的策略：默认实现见 [Default]，**未经真机验证** ⇒
-     * D2b 拿到 pin code 后若发现不符，**换策略即可**（不改握手流程）。
+     * ⚠ **官方实现里 step4 没有响应** ⇒ 这个等待只是「**万一**表侧回了个错误帧」的兜底，
+     * 不是「等成功信号」。
      */
-    fun interface EncResultFactory {
-        /**
-         * @param psk 派生出的 psk。
-         * @param nonce step4 的 nonce（12 B）。
-         * @param returnCodeMac step2 响应里的 returnCodeMac（32 B）。
-         */
-        fun compute(psk: ByteArray, nonce: ByteArray, returnCodeMac: ByteArray): ByteArray
-
-        /**
-         * 默认实现：`HMAC-SHA256(psk, nonce || returnCodeMac)` **截断到 20 字节**
-         * （长度与真机抓包一致：真机 step4 的 `encResult` 是 20 字节）。
-         *
-         * ⚠ **未经真机验证**（抓包缺 pin code ⇒ 无法反推）⇒ 只保证「长度与形态对得上」。
-         */
-        object Default : EncResultFactory {
-            override fun compute(
-                psk: ByteArray,
-                nonce: ByteArray,
-                returnCodeMac: ByteArray,
-            ): ByteArray {
-                val mac = HuaweiCrypto.hmacSha256(psk, nonce + returnCodeMac)
-                return mac.copyOf(HuaweiHiChain.ENC_RESULT_BYTES)
-            }
-        }
-    }
+    private val step4SettleTimeoutMs: Long = DEFAULT_STEP4_SETTLE_TIMEOUT_MS,
+) {
 
     /**
      * 跑完整个握手。
@@ -156,12 +148,48 @@ class HuaweiHandshake(
         // ⚠ 只打**长度**，不打 pin code 的值
         Timber.i("wearable.huawei.step 012c pinCodeLen=%d decrypt=ok", pinCode.size)
 
-        // ④ 0x0128 四步
+        // ⑤ 0x0128
         //
-        // ⚠ **requestId = 毫秒时间戳**（不是随机数）：8 字节大端，
-        //   TLV 0x03 与 JSON 里的 `requestId`（十进制字符串）是**同一个值**。
-        //   一次 operation 的四个 step **共用**同一个 requestId。
-        val requestId = HuaweiHiChain.requestIdFrom(System.currentTimeMillis())
+        // ⚠ **op=0x01（首配）跑完必须再跑一次 op=0x02**（op=0x01 不产出 dataKey）。
+        val bind: HuaweiBindOutcome? = if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
+            runFirstPair(pinCode)
+        } else {
+            null
+        }
+        val auth = runAuthenticate(
+            authCode = bind?.authCode,
+            pinCode = pinCode,
+            requestIdMillis = nextRequestIdMillis(bind?.requestIdMillis),
+        )
+        Timber.i(
+            "HiChain 握手完成（appId=%s, message 顺序=%s）",
+            auth.appId,
+            auth.keys.messageOrder.name,
+        )
+
+        return HuaweiHandshakeResult(
+            linkParams = linkParams,
+            negotiation = negotiation,
+            // ⚠ **op=0x02 的那份密钥**才是业务数据通道用的（op=0x01 不产出 dataKey）
+            keys = auth.keys,
+            appId = auth.appId,
+            bindKeys = bind?.keys,
+        )
+    }
+
+    // ------------------------------------------------------------------ op=0x01（首配）
+
+    /**
+     * **op=0x01（首配）**：step1 → step2 → step3 → step4 ⇒ 产出 **authCode**（长期密钥）。
+     *
+     * - step3：`encData = GCM(sessionKey, nonce3, challenge, "hichain_iso_exchange")`，
+     *   响应解出 **authCode**；
+     * - step4：`encResult = GCM(sessionKey, nonce4, 00000000, "hichain_iso_result")`，
+     *   **表侧不回包** ⇒ 发完即成功。
+     */
+    private suspend fun runFirstPair(pinCode: ByteArray): HuaweiBindOutcome {
+        val requestIdMillis = System.currentTimeMillis()
+        val requestId = HuaweiHiChain.requestIdFrom(requestIdMillis)
         val randSelf = random().copyOf(HuaweiHiChain.RAND_SALT_BYTES)
         val seed = random().copyOf(HuaweiHiChain.SEED_BYTES)
 
@@ -170,7 +198,7 @@ class HuaweiHandshake(
                 randSelf = randSelf,
                 seed = seed,
                 authIdSelf = localAuthId,
-                operationCode = operationCode,
+                operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
                 requestId = requestId,
             ),
         )
@@ -187,16 +215,13 @@ class HuaweiHandshake(
             localAuthId,
             pinCode.size,
         )
-        val step1TimeoutMs = if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
-            firstPairTimeoutMs
-        } else {
-            responseTimeoutMs
-        }
-        if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
-            // ⚠ 首配要等**用户在手表上确认配对** ⇒ 单独用更长的超时，并留痕
-            Timber.i("wearable.huawei.step 0128 等待在手表上确认配对（最多 %d ms）", step1TimeoutMs)
-        }
-        val step1Frame = readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, step1TimeoutMs)
+        // ⚠ 首配要等**用户在手表上确认配对** ⇒ 单独用更长的超时，并留痕
+        Timber.i("wearable.huawei.step 0128 等待在手表上确认配对（最多 %d ms）", firstPairTimeoutMs)
+        val step1Frame = readExpecting(
+            HuaweiHiChain.DEVICE_AUTH_COMMAND,
+            firstPairTimeoutMs,
+            accept = ::isJsonDeviceAuthFrame,
+        )
         val step1 = try {
             HuaweiHiChain.parseStep1Response(step1Frame)
         } catch (e: DeviceConnectionException) {
@@ -207,12 +232,12 @@ class HuaweiHandshake(
 
         // ⑤ KDF 派生（**token 必须与表侧给的逐字节相同** ⇒ 链的自检）
         val keys = try {
-            HuaweiSessionKeys.derive(
+            deriveKeys(
                 pinCode = pinCode,
+                authCode = null,
                 seed = seed,
                 randSelf = randSelf,
                 randPeer = step1.randPeer,
-                authIdSelf = localAuthId.toByteArray(Charsets.US_ASCII),
                 authIdPeer = step1.peerAuthId,
                 expectedToken = step1.token,
             )
@@ -222,26 +247,150 @@ class HuaweiHandshake(
         }
         Timber.i("wearable.huawei.step 0128 token=OK")
 
-        // ⑥ step2：**发「客户端视角」的 token**
-        //
-        // ⚠⚠ **不能回填 step1 响应里表给的那个 token** —— 那是**服务端视角**的值
-        //   （native：`IsoServerGenRandomAndToken` vs `IsoClientCheckAndGenToken`
-        //   ⇒ 两边各自按「自己=self、对端=peer」拼 message ⇒ 两个 token **必然不同**）。
-        //   回填服务端那个 ⇒ 表用客户端视角重算 ⇒ 对不上 ⇒ 回 `errorCode 0x3FFE`（真机实测）。
-        //
-        // ⇒ 客户端视角的顺序**主选 + 若干备选**；表回**错误帧**（而不是结束会话）时**换下一个再试**。
-        var step2Result: HuaweiStep2Response? = null
+        // step2：**发「客户端视角」的 token**
+        val step2 = exchangeStep2(keys, requestId, HuaweiHiChain.OPERATION_FIRST_PAIR)
+        checkReturnCodeMac(keys.psk, step2)
+
+        // step3：challenge **本地生成**；encData = GCM(sessionKey, nonce3, challenge, "hichain_iso_exchange")
+        val step3 = HuaweiHiChain.step3Exchange(
+            sessionKey = keys.sessionKey,
+            authIdSelf = localAuthId,
+            operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
+            requestId = requestId,
+            random = random,
+        )
+        channel.writeFrame(step3.frame)
+        val authCode = HuaweiHiChain.parseStep3Response(
+            frame = readExpecting(
+                HuaweiHiChain.DEVICE_AUTH_COMMAND,
+                responseTimeoutMs,
+                accept = ::isJsonDeviceAuthFrame,
+            ),
+            sessionKey = keys.sessionKey,
+            challenge = step3.challenge,
+        )
+        Timber.i("wearable.huawei.step 0128 step3 authCode=OK len=%d", authCode.size)
+
+        // step4：encResult = GCM(sessionKey, nonce4, 00000000, "hichain_iso_result")；**无响应**
+        val step4 = HuaweiHiChain.step4Exchange(
+            sessionKey = keys.sessionKey,
+            authIdSelf = localAuthId,
+            operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
+            requestId = requestId,
+            random = random,
+        )
+        channel.writeFrame(step4.frame)
+        val appId = awaitStep4Outcome("op01")
+
+        return HuaweiBindOutcome(
+            authCode = authCode,
+            keys = keys,
+            appId = appId,
+            requestIdMillis = requestIdMillis,
+        )
+    }
+
+    // ------------------------------------------------------------------ op=0x02（认证）
+
+    /**
+     * **op=0x02（认证）**：step1 → step2 → step4（**没有 step3**）。
+     *
+     * @param authCode 首配 step3 产出的长期密钥（非 null ⇒ PSK = `HMAC(authCode, seed)`）。
+     * @param pinCode 手表回传的 pin code（`authCode` 为 null 时按 pin 派生 PSK）。
+     */
+    private suspend fun runAuthenticate(
+        authCode: ByteArray?,
+        pinCode: ByteArray,
+        requestIdMillis: Long,
+    ): HuaweiAuthOutcome {
+        val requestId = HuaweiHiChain.requestIdFrom(requestIdMillis)
+        val randSelf = random().copyOf(HuaweiHiChain.RAND_SALT_BYTES)
+        val seed = random().copyOf(HuaweiHiChain.SEED_BYTES)
+
+        channel.writeFrame(
+            HuaweiHiChain.step1RequestFrame(
+                randSelf = randSelf,
+                seed = seed,
+                authIdSelf = localAuthId,
+                operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
+                requestId = requestId,
+            ),
+        )
+        val step1Frame = readExpecting(
+            HuaweiHiChain.DEVICE_AUTH_COMMAND,
+            responseTimeoutMs,
+            accept = ::isJsonDeviceAuthFrame,
+        )
+        val step1 = try {
+            HuaweiHiChain.parseStep1Response(step1Frame)
+        } catch (e: DeviceConnectionException) {
+            // ⚠ **先把原始字节记进日志再抛**：表侧回了我们看不懂的东西时，原文是唯一的线索
+            logStep1ParseFailure(step1Frame)
+            throw e
+        }
+        val keys = try {
+            deriveKeys(
+                pinCode = pinCode,
+                authCode = authCode,
+                seed = seed,
+                randSelf = randSelf,
+                randPeer = step1.randPeer,
+                authIdPeer = step1.peerAuthId,
+                expectedToken = step1.token,
+            )
+        } catch (e: DeviceConnectionException) {
+            Timber.w("wearable.huawei.step 0128 op02 token=MISMATCH")
+            throw e
+        }
+        Timber.i("wearable.huawei.step 0128 op02 token=OK")
+
+        val step2 = exchangeStep2(keys, requestId, HuaweiHiChain.OPERATION_BIND_OR_RECONNECT)
+        checkReturnCodeMac(keys.psk, step2)
+
+        // step4（message = 19）：encResult = GCM(sessionKey, nonce4, 00000000, "hichain_iso_result")
+        val step4 = HuaweiHiChain.step4Exchange(
+            sessionKey = keys.sessionKey,
+            authIdSelf = localAuthId,
+            operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
+            requestId = requestId,
+            random = random,
+        )
+        channel.writeFrame(step4.frame)
+        val appId = awaitStep4Outcome("op02")
+
+        return HuaweiAuthOutcome(keys = keys, appId = appId)
+    }
+
+    // ------------------------------------------------------------------ 公共片段
+
+    /**
+     * step2：**发「客户端视角」的 token**；表回**错误帧**时**换下一个候选次序再试**。
+     *
+     * ⚠⚠ **不能回填 step1 响应里表给的那个 token** —— 那是**服务端视角**的值
+     *   （native：`IsoServerGenRandomAndToken` vs `IsoClientCheckAndGenToken`
+     *   ⇒ 两边各自按「自己=self、对端=peer」拼 message ⇒ 两个 token **必然不同**）。
+     *   回填服务端那个 ⇒ 表用客户端视角重算 ⇒ 对不上 ⇒ 回 `errorCode 0x3FFE`（真机实测）。
+     */
+    private suspend fun exchangeStep2(
+        keys: HuaweiSessionKeys,
+        requestId: ByteArray,
+        operation: Int,
+    ): HuaweiStep2Response {
         var lastErrorCode: String? = null
         for (candidate in keys.clientTokenCandidates) {
             channel.writeFrame(
                 HuaweiHiChain.step2RequestFrame(
                     authIdSelf = localAuthId,
                     token = candidate,
-                    operationCode = operationCode,
+                    operationCode = operation,
                     requestId = requestId,
                 ),
             )
-            val response = readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs)
+            val response = readExpecting(
+                HuaweiHiChain.DEVICE_AUTH_COMMAND,
+                responseTimeoutMs,
+                accept = ::isJsonDeviceAuthFrame,
+            )
             val errorCode = HuaweiHiChain.errorCodeOf(response)
             if (errorCode != null) {
                 lastErrorCode = errorCode
@@ -251,16 +400,17 @@ class HuaweiHandshake(
                 )
                 continue
             }
-            step2Result = HuaweiHiChain.parseStep2Response(response)
-            break
+            return HuaweiHiChain.parseStep2Response(response)
         }
-        val step2 = step2Result ?: throw DeviceConnectionException(
+        throw DeviceConnectionException(
             DeviceReason.DEVICE_NOT_POWERED,
             "step2 被手表拒绝（errorCode=$lastErrorCode）",
         )
+    }
 
-        // ⑥ returnCodeMac 校验（**第二个自检**）
-        if (!HuaweiSessionKeys.checkReturnCodeMac(keys.psk, step2.returnCodeMac)) {
+    /** `returnCodeMac` 校验（**第二个自检**；**必须完整 32 字节**）。 */
+    private fun checkReturnCodeMac(psk: ByteArray, step2: HuaweiStep2Response) {
+        if (!HuaweiSessionKeys.checkReturnCodeMac(psk, step2.returnCodeMac)) {
             Timber.w("wearable.huawei.step 0128 returnCodeMac=MISMATCH")
             throw DeviceConnectionException(
                 DeviceReason.DEVICE_NOT_POWERED,
@@ -268,45 +418,112 @@ class HuaweiHandshake(
             )
         }
         Timber.i("wearable.huawei.step 0128 returnCodeMac=OK")
+    }
 
-        // step3（**仅 op=0x01 首配**）
-        if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
-            channel.writeFrame(
-                HuaweiHiChain.step3RequestFrame(
-                    nonce = random().copyOf(HuaweiHiChain.NONCE_BYTES),
-                    encData = ByteArray(0),
-                    authIdSelf = localAuthId,
-                    operationCode = operationCode,
-                    requestId = requestId,
-                ),
+    /**
+     * 派生密钥（**op=0x01 与 op=0x02 的差别只在 PSK 的来源**）。
+     *
+     * - `authCode != null`（首配之后跑 op=0x02）⇒ PSK = `HMAC(authCode, seed)`；
+     * - `authCode == null` ⇒ PSK = `HMAC(SHA256(hex(pin)), seed)`（首配 / 兼容旧路径）。
+     */
+    private fun deriveKeys(
+        pinCode: ByteArray,
+        authCode: ByteArray?,
+        seed: ByteArray,
+        randSelf: ByteArray,
+        randPeer: ByteArray,
+        authIdPeer: ByteArray,
+        expectedToken: ByteArray,
+    ): HuaweiSessionKeys {
+        val authIdSelf = localAuthId.toByteArray(Charsets.US_ASCII)
+        return if (authCode != null) {
+            HuaweiSessionKeys.deriveFromKey(
+                key = authCode,
+                seed = seed,
+                randSelf = randSelf,
+                randPeer = randPeer,
+                authIdSelf = authIdSelf,
+                authIdPeer = authIdPeer,
+                expectedToken = expectedToken,
+                authCode = authCode,
             )
-            // step3 的响应内容本批次不解析（协议规格未给出字段结构）⇒ 只确认「收到了」
-            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs)
+        } else {
+            HuaweiSessionKeys.derive(
+                pinCode = pinCode,
+                seed = seed,
+                randSelf = randSelf,
+                randPeer = randPeer,
+                authIdSelf = authIdSelf,
+                authIdPeer = authIdPeer,
+                expectedToken = expectedToken,
+            )
         }
+    }
 
-        // step4：证明持有密钥 ⇒ 表侧回显 appId
-        val nonce = random().copyOf(HuaweiHiChain.NONCE_BYTES)
-        val encResult = encResultFactory.compute(keys.psk, nonce, step2.returnCodeMac)
-        channel.writeFrame(
-            HuaweiHiChain.step4RequestFrame(
-                nonce = nonce,
-                encResult = encResult,
-                authIdSelf = localAuthId,
-                operationCode = operationCode,
-                requestId = requestId,
-            ),
-        )
-        val appId = HuaweiHiChain.parseStep4Response(
-            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs),
-        )
-        Timber.i("HiChain 握手完成（appId=%s, message 顺序=%s）", appId, keys.messageOrder.name)
+    /**
+     * **step4 之后只短等一下**。
+     *
+     * ⚠⚠ **官方实现里 step4 没有服务端响应**（表侧校验完 `encResult` 就结束）
+     *   ⇒ **发完 step4 即视为成功**，**不要死等一个响应**。
+     *
+     * ## 等待策略
+     *
+     * | 情况 | 判定 |
+     * |---|---|
+     * | 收到 **0x0128 错误帧**（带 `errorCode` / `groupErrorMsg`） | **失败**（抛 [DeviceConnectionException]） |
+     * | 收到 **0x0128 正常帧**（真机抓包里 step4 的响应就是 **appId 回显**） | 成功（顺带取回 appId） |
+     * | 收到别的命令（手表主动推送） | **跳过**（继续等） |
+     * | 超时（`step4SettleTimeoutMs`） | **成功**（官方即无响应） |
+     * | 通道结束（IOException） | **成功**（官方即无响应） |
+     *
+     * @return appId（表回显时才有；否则空串）。
+     */
+    private suspend fun awaitStep4Outcome(tag: String): String {
+        val deadlineNs = System.nanoTime() + step4SettleTimeoutMs * 1_000_000L
+        while (true) {
+            val remainMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainMs <= 0L) {
+                Timber.i("wearable.huawei.step 0128 %s step4 无响应（官方实现即无响应）⇒ 视为成功", tag)
+                return ""
+            }
+            val frame = try {
+                withTimeout(remainMs) { channel.readFrame() }
+            } catch (e: TimeoutCancellationException) {
+                Timber.i("wearable.huawei.step 0128 %s step4 超时无响应 ⇒ 视为成功", tag)
+                return ""
+            } catch (e: IOException) {
+                Timber.w("wearable.huawei.step 0128 %s step4 等待期间通道结束 ⇒ 视为成功", tag)
+                return ""
+            }
+            if (frame.command != HuaweiHiChain.DEVICE_AUTH_COMMAND) {
+                // ⚠ 跳过的帧也要留痕（真机排查全靠它）
+                Timber.w(
+                    "wearable.huawei.skip cmd=%04x expect=0128 len=%d",
+                    frame.command,
+                    frame.payload.size,
+                )
+                continue
+            }
+            val errorCode = HuaweiHiChain.errorCodeOf(frame)
+            if (errorCode != null) {
+                throw DeviceConnectionException(
+                    DeviceReason.DEVICE_NOT_POWERED,
+                    "step4 被手表拒绝（errorCode=$errorCode）",
+                )
+            }
+            return try {
+                HuaweiHiChain.parseStep4Response(frame)
+            } catch (e: DeviceConnectionException) {
+                Timber.w("wearable.huawei.step 0128 %s step4 响应无法解析 ⇒ 按无响应处理", tag)
+                ""
+            }
+        }
+    }
 
-        return HuaweiHandshakeResult(
-            linkParams = linkParams,
-            negotiation = negotiation,
-            keys = keys,
-            appId = appId,
-        )
+    /** 下一个 operation 的 requestId 毫秒值（**不得与上一个 operation 重复**）。 */
+    private fun nextRequestIdMillis(previous: Long?): Long {
+        val now = System.currentTimeMillis()
+        return if (previous == null) now else maxOf(now, previous + 1)
     }
 
     /**
@@ -330,7 +547,7 @@ class HuaweiHandshake(
             )
             return
         }
-        val end = if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size
+        val end = if (raw.isNotEmpty() && raw.last() == 0.toByte()) raw.size - 1 else raw.size
         Timber.w(
             "wearable.huawei.step 0128 解析失败 cmd=%04x payloadHex=%s json=%s",
             frame.command,
@@ -350,9 +567,14 @@ class HuaweiHandshake(
      *
      * @param expectedCommand 期望的命令字（如 `0x0128`）。
      * @param timeoutMs 总超时（毫秒，**含跳过噪声帧的时间**）。
+     * @param accept 额外的**接受条件**（不满足 ⇒ 当噪声帧跳过）。
      * @throws DeviceConnectionException 超时未等到期望命令。
      */
-    private suspend fun readExpecting(expectedCommand: Int, timeoutMs: Long): HuaweiFrame {
+    private suspend fun readExpecting(
+        expectedCommand: Int,
+        timeoutMs: Long,
+        accept: (HuaweiFrame) -> Boolean = { true },
+    ): HuaweiFrame {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         while (true) {
             val remainMs = (deadlineNs - System.nanoTime()) / 1_000_000L
@@ -370,7 +592,7 @@ class HuaweiHandshake(
                     "手表未响应 " + hex4(expectedCommand) + "（等待 " + timeoutMs + " ms）",
                 )
             }
-            if (frame.command == expectedCommand) return frame
+            if (frame.command == expectedCommand && accept(frame)) return frame
             // ⚠ 跳过的帧也要留痕（真机排查全靠它）
             Timber.w(
                 "wearable.huawei.skip cmd=%04x expect=%04x len=%d",
@@ -390,6 +612,7 @@ class HuaweiHandshake(
     private suspend fun readExpectingOrNull(
         expectedCommand: Int,
         timeoutMs: Long,
+        accept: (HuaweiFrame) -> Boolean = { true },
     ): HuaweiFrame? {
         val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         while (true) {
@@ -400,7 +623,7 @@ class HuaweiHandshake(
             } catch (e: TimeoutCancellationException) {
                 return null
             }
-            if (frame.command == expectedCommand) return frame
+            if (frame.command == expectedCommand && accept(frame)) return frame
             Timber.w(
                 "wearable.huawei.skip cmd=%04x expect=%04x len=%d",
                 frame.command,
@@ -408,6 +631,24 @@ class HuaweiHandshake(
                 frame.payload.size,
             )
         }
+    }
+
+    /**
+     * **0x0128 的响应帧是不是 JSON 帧**。
+     *
+     * ⚠⚠ **step4 的响应（appId 回显）不是 JSON**（真机抓包：TLV 0x01 = `com.huawei.health`）
+     *   ⇒ 它若**晚到**（我们已经在等 op=0x02 的 step1 响应）**绝不能**被当成 step1/step2 的响应
+     *   去解析（那会让「已成功的首配」在下一步崩掉）。
+     *
+     * ⇒ 等 step1 / step2 / step3 的响应时**只收 JSON 帧**。
+     */
+    private fun isJsonDeviceAuthFrame(frame: HuaweiFrame): Boolean {
+        val raw = HuaweiTlvCodec.parse(frame.tlvBytes)
+            ?.firstOrNull { it.tag == 0x01 }
+            ?.value
+            ?: return false
+        val end = if (raw.isNotEmpty() && raw.last() == 0.toByte()) raw.size - 1 else raw.size
+        return HuaweiJson.parse(String(raw, 0, end, Charsets.UTF_8)) != null
     }
 
     companion object {
@@ -428,11 +669,39 @@ class HuaweiHandshake(
          */
         const val QUERY_AVAILABLE_TIMEOUT_MS: Long = 5_000L
 
+        /**
+         * step4 之后的「短等」时长（毫秒）。
+         *
+         * ⚠ **5 s**：官方实现里 step4 **没有响应** ⇒ 这个等待只是「万一表侧回了个错误帧」
+         *   的兜底 ⇒ **不宜太长**（表不回时不能让界面一直转圈）。
+         */
+        const val DEFAULT_STEP4_SETTLE_TIMEOUT_MS: Long = 5_000L
+
         /** 命令字 → 四位十六进制（不带 Locale 依赖）。 */
         private fun hex4(value: Int): String =
             "0x" + value.toString(16).padStart(4, '0')
     }
 }
+
+/** op=0x01（首配）的结果。 */
+private data class HuaweiBindOutcome(
+    /** step3 产出的 **authCode**（32 字节长期密钥）—— op=0x02 的 PSK 来源。 */
+    val authCode: ByteArray,
+    /** op=0x01 这一轮的密钥（**不产出 dataKey** ⇒ 只作诊断）。 */
+    val keys: HuaweiSessionKeys,
+    /** step4 响应回显的 appId（没有响应 ⇒ 空串）。 */
+    val appId: String,
+    /** 本轮 operation 的 requestId 毫秒值（下一轮要避开它）。 */
+    val requestIdMillis: Long,
+)
+
+/** op=0x02（认证）的结果。 */
+private data class HuaweiAuthOutcome(
+    /** op=0x02 的密钥（**含业务数据通道的 dataKey**）。 */
+    val keys: HuaweiSessionKeys,
+    /** step4 响应回显的 appId（没有响应 ⇒ 空串）。 */
+    val appId: String,
+)
 
 /** 握手完成的结果。 */
 data class HuaweiHandshakeResult(
@@ -440,8 +709,10 @@ data class HuaweiHandshakeResult(
     val linkParams: HuaweiLinkParams,
     /** 0x0133 的协商结果（设备 authId / MAC）。 */
     val negotiation: HuaweiNegotiationResult,
-    /** 派生出的密钥材料。 */
+    /** 派生出的密钥材料（**op=0x02 的那份** ⇒ 业务数据通道用）。 */
     val keys: HuaweiSessionKeys,
-    /** step4 响应回显的 appId（真机 = `com.huawei.health`）。 */
+    /** step4 响应回显的 appId（真机 = `com.huawei.health`；没有响应 ⇒ 空串）。 */
     val appId: String,
+    /** op=0x01 首配那一轮的密钥（**没跑首配 ⇒ null**）。 */
+    val bindKeys: HuaweiSessionKeys? = null,
 )

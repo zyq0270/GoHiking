@@ -5,6 +5,7 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -152,13 +153,19 @@ class HuaweiHandshakeTest {
         assertEquals("com.huawei.health", result.appId)
         // op=0x01 **要走** step3 ⇒ 0x0128 共 4 帧
         val deviceAuth = channel.written.filter { it.command == HuaweiHiChain.DEVICE_AUTH_COMMAND }
-        assertEquals(4, deviceAuth.size)
+        // ⚠ **首配之后还要再跑一次 op=0x02**（3 帧：step1 / step2 / step4）
+        //   ⇒ op=0x01 整个 operation 共 **7** 帧 0x0128
+        assertEquals(7, deviceAuth.size)
         // ⚠ 四个 step **共用同一个 requestId**（TLV 0x03）
         //   ⚠ ByteArray 不覆写 equals ⇒ 必须比内容（hex），不能用 distinct()
         val requestIds = deviceAuth.map { frame ->
             HuaweiTlvCodec.parse(frame.tlvBytes)!!.first { it.tag == 0x03 }.value.toHex()
         }
-        assertEquals(1, requestIds.distinct().size)
+        // op=0x01 的 4 帧共用一个；op=0x02 的 3 帧共用另一个
+        assertEquals(1, requestIds.take(4).distinct().size)
+        assertEquals(1, requestIds.drop(4).distinct().size)
+        // ⚠ **两个 operation 的 requestId 不得重复**（表侧按 requestId 归并请求）
+        assertEquals(2, requestIds.distinct().size)
         // ⚠ requestId = **毫秒时间戳的大端 8 字节**
         assertEquals(8, requestIds.first().length / 2)
         // JSON 里的 requestId 是同一个值的十进制字符串
@@ -171,6 +178,63 @@ class HuaweiHandshakeTest {
             ),
             json.str("requestId"),
         )
+    }
+
+    @Test
+    fun `首配之后会再跑一次 op=0x02 且 PSK 是 HMAC(authCode, seed)`() = runTest {
+        val channel = HuaweiFakeChannel()
+        val subject = HuaweiHandshake(
+            channel = channel,
+            localAuthId = HuaweiFakeChannel.LOCAL_AUTH_ID,
+            localDeviceName = "hxzhang的手机",
+            operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
+            random = deterministicRandom(),
+        )
+
+        val result = subject.handshake()
+
+        // ⚠ **op=0x01 不产出 dataKey** ⇒ 最终的 keys 必须是 **op=0x02** 那一份
+        val authCode = assertNotNull(channel.authCode)
+        assertArrayEquals(authCode, assertNotNull(result.keys.authCode))
+        // ⚠ op=0x02 的 PSK = HMAC(authCode, seed) —— **不是** SHA256(pin) 那一套
+        assertArrayEquals(
+            HuaweiCrypto.hmacSha256(authCode, channel.seed),
+            result.keys.psk,
+        )
+        // op=0x01 那一轮的密钥也留着（诊断用）
+        assertNotNull(result.bindKeys)
+        // ⚠ op=0x01 那一轮的 PSK 是 **pin** 派生的 ⇒ 与 op=0x02 的**不同**
+        assertFalse(result.bindKeys!!.psk.contentEquals(result.keys.psk))
+    }
+
+    @Test
+    fun `op 为 0x02 时只发三个 0128 帧且没有 step3`() = runTest {
+        val channel = HuaweiFakeChannel()
+        handshake(channel)
+
+        val deviceAuth = channel.written.filter { it.command == HuaweiHiChain.DEVICE_AUTH_COMMAND }
+        assertEquals(3, deviceAuth.size)
+        val messages = deviceAuth.map { frame -> frame.jsonObject().long("message") }
+        assertEquals(listOf(17L, 18L, 19L), messages)
+    }
+
+    @Test
+    fun `step4 没有响应也算成功`() = runTest {
+        // ⚠ 官方实现：step4 **没有服务端响应** ⇒ 表侧不回包也必须握手成功
+        val channel = HuaweiFakeChannel(silentStep4 = true)
+        val subject = HuaweiHandshake(
+            channel = channel,
+            localAuthId = HuaweiFakeChannel.LOCAL_AUTH_ID,
+            localDeviceName = "hxzhang的手机",
+            operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
+            random = deterministicRandom(),
+        )
+
+        val result = subject.handshake()
+
+        // 没有响应 ⇒ appId 拿不到（空串），但握手**成功**
+        assertEquals("", result.appId)
+        assertNotNull(result.keys.dataKey)
     }
 
     // ------------------------------------------------------------------ 辅助

@@ -7,10 +7,19 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
  * **HiChain 派生出的密钥材料**（纯数据）。
  *
  * ```
- * key        = SHA-256( ASCII( hex( ASCII(pinCode) ) ) )
+ * key        = SHA-256( ASCII( hex( ASCII(pinCode) ) ) )      // op=0x01（首配）
  * psk        = HMAC-SHA256( key, seed )
  * message    = randPeer || randSelf || authIdPeer || authIdSelf
  * token      = HMAC-SHA256( psk, message )
+ * sessionKey = HKDF-SHA256( psk,      salt = randSelf||randPeer, info = "hichain_iso_session_key", 32 )
+ * dataKey    = HKDF-SHA256( sessionKey, salt = randSelf||randPeer, info = "hichain_return_key",     32 )
+ * ```
+ *
+ * ## ⚠ op=0x02（认证）的派生链**只有 psk 那一层不同**
+ *
+ * ```
+ * key        = authCode                              // ★ 首配 step3 产出的 32 字节长期密钥
+ * psk        = HMAC-SHA256( authCode, seed )         // ★ 不是 SHA256(pin) 那一套
  * sessionKey = HKDF-SHA256( psk,      salt = randSelf||randPeer, info = "hichain_iso_session_key", 32 )
  * dataKey    = HKDF-SHA256( sessionKey, salt = randSelf||randPeer, info = "hichain_return_key",     32 )
  * ```
@@ -20,7 +29,7 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
  * **不要硬猜** —— 真机上 token 校验通过的那一种即为正确顺序。
  */
 data class HuaweiSessionKeys(
-    /** `SHA-256(ASCII(hex(ASCII(pinCode))))`。 */
+    /** `SHA-256(ASCII(hex(ASCII(pinCode))))`；op=0x02 时 = **authCode**。 */
     val key: ByteArray,
     /** `HMAC-SHA256(key, seed)`。 */
     val psk: ByteArray,
@@ -42,6 +51,13 @@ data class HuaweiSessionKeys(
     val dataKey: ByteArray,
     /** 命中的 `message` 拼接顺序（供诊断）。 */
     val messageOrder: HuaweiMessageOrder,
+    /**
+     * **authCode**（op=0x01 首配 step3 产出的 32 字节**长期密钥**）。
+     *
+     * ⚠ **op=0x02 的 PSK = `HMAC-SHA256(authCode, seed)`**（它充当「PSK 别名」）。
+     * ⚠ **op=0x01 那一轮没有 authCode** ⇒ `null`。
+     */
+    val authCode: ByteArray? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -54,7 +70,8 @@ data class HuaweiSessionKeys(
             clientTokenCandidates.indices.all { clientTokenCandidates[it].contentEquals(other.clientTokenCandidates[it]) } &&
             sessionKey.contentEquals(other.sessionKey) &&
             dataKey.contentEquals(other.dataKey) &&
-            messageOrder == other.messageOrder
+            messageOrder == other.messageOrder &&
+            (authCode?.contentEquals(other.authCode) ?: (other.authCode == null))
     }
 
     override fun hashCode(): Int {
@@ -66,6 +83,7 @@ data class HuaweiSessionKeys(
         result = 31 * result + sessionKey.contentHashCode()
         result = 31 * result + dataKey.contentHashCode()
         result = 31 * result + messageOrder.hashCode()
+        result = 31 * result + (authCode?.contentHashCode() ?: 0)
         return result
     }
 
@@ -80,7 +98,14 @@ data class HuaweiSessionKeys(
         const val KEY_BYTES: Int = 32
 
         /**
-         * 派生密钥链。
+         * `returnCodeMac` 的长度（字节）—— **必须是完整的 32 字节**（64 个大写 hex）。
+         *
+         * ⚠ **不能截断**：截断后的值也能「看起来对」但表侧一定不认。
+         */
+        const val RETURN_CODE_MAC_BYTES: Int = 32
+
+        /**
+         * 派生密钥链（**op=0x01 首配**：PSK 来自 pin code）。
          *
          * @param pinCode 手表回传的 pin code（**ASCII 字节**）。
          * @param seed step1 请求里的 `seed`（32 B）。
@@ -113,42 +138,96 @@ data class HuaweiSessionKeys(
                 pinCode.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) },
             )
 
-            var matchedOrder: HuaweiMessageOrder? = null
-            var matchedToken: ByteArray? = null
-            var matchedKey: ByteArray? = null
             for (pinHex in pinHexVariants) {
-                val k = HuaweiCrypto.sha256(pinHex.toByteArray(Charsets.US_ASCII))
-                val p = HuaweiCrypto.hmacSha256(k, seed)
-                for (order in HuaweiMessageOrder.entries) {
-                    val token = HuaweiCrypto.hmacSha256(
-                        p,
-                        order.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf),
-                    )
-                    if (expectedToken == null) {
-                        matchedOrder = order
-                        matchedToken = token
-                        matchedKey = k
-                        break
-                    }
-                    if (token.contentEquals(expectedToken)) {
-                        matchedOrder = order
-                        matchedToken = token
-                        matchedKey = k
-                        break
-                    }
-                }
-                if (matchedOrder != null) break
-            }
-            if (matchedOrder == null) {
-                throw DeviceConnectionException(
-                    DeviceReason.DEVICE_NOT_POWERED,
-                    "HiChain token 校验失败（message 顺序都对不上 ⇒ 派生链或协议理解有误）",
+                val key = HuaweiCrypto.sha256(pinHex.toByteArray(Charsets.US_ASCII))
+                val keys = deriveInternal(
+                    key = key,
+                    seed = seed,
+                    randSelf = randSelf,
+                    randPeer = randPeer,
+                    authIdSelf = authIdSelf,
+                    authIdPeer = authIdPeer,
+                    expectedToken = expectedToken,
+                    authCode = null,
                 )
+                if (keys != null) return keys
             }
-            val order = matchedOrder
-            val token = matchedToken ?: ByteArray(0)
-            val key = matchedKey ?: ByteArray(0)
+            throw DeviceConnectionException(
+                DeviceReason.DEVICE_NOT_POWERED,
+                "HiChain token 校验失败（message 顺序都对不上 ⇒ 派生链或协议理解有误）",
+            )
+        }
+
+        /**
+         * 派生密钥链（**op=0x02 认证**：PSK = `HMAC-SHA256(authCode, seed)`）。
+         *
+         * ⚠⚠ **不是** `SHA256(pin)` 那一套 —— op=0x01 首配 step3 产出的 **authCode**
+         *   （32 字节长期密钥）才是 PSK 的来源。
+         *
+         * @param key PSK 的来源材料（op=0x02 = **authCode**）。
+         * @param authCode 记进结果里（诊断用）；`null` = 不记。
+         * @throws DeviceConnectionException token 对不上（派生链错了）。
+         */
+        fun deriveFromKey(
+            key: ByteArray,
+            seed: ByteArray,
+            randSelf: ByteArray,
+            randPeer: ByteArray,
+            authIdSelf: ByteArray,
+            authIdPeer: ByteArray,
+            expectedToken: ByteArray?,
+            authCode: ByteArray? = null,
+        ): HuaweiSessionKeys = deriveInternal(
+            key = key,
+            seed = seed,
+            randSelf = randSelf,
+            randPeer = randPeer,
+            authIdSelf = authIdSelf,
+            authIdPeer = authIdPeer,
+            expectedToken = expectedToken,
+            authCode = authCode,
+        ) ?: throw DeviceConnectionException(
+            DeviceReason.DEVICE_NOT_POWERED,
+            "HiChain token 校验失败（message 顺序都对不上 ⇒ 派生链或协议理解有误）",
+        )
+
+        /**
+         * 派生的**共同实现**：给定 `key`（PSK 的来源）与 `seed` ⇒ psk / sessionKey / dataKey。
+         *
+         * @return 派生出的一整套密钥；**token 对不上 ⇒ null**（调用方决定是重试还是失败）。
+         */
+        private fun deriveInternal(
+            key: ByteArray,
+            seed: ByteArray,
+            randSelf: ByteArray,
+            randPeer: ByteArray,
+            authIdSelf: ByteArray,
+            authIdPeer: ByteArray,
+            expectedToken: ByteArray?,
+            authCode: ByteArray?,
+        ): HuaweiSessionKeys? {
             val psk = HuaweiCrypto.hmacSha256(key, seed)
+
+            var matchedOrder: HuaweiMessageOrder? = null
+            for (order in HuaweiMessageOrder.entries) {
+                val token = HuaweiCrypto.hmacSha256(
+                    psk,
+                    order.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf),
+                )
+                if (expectedToken == null) {
+                    matchedOrder = order
+                    break
+                }
+                if (token.contentEquals(expectedToken)) {
+                    matchedOrder = order
+                    break
+                }
+            }
+            val order = matchedOrder ?: return null
+            val token = HuaweiCrypto.hmacSha256(
+                psk,
+                order.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf),
+            )
 
             val salt = randSelf + randPeer
             val sessionKey = HuaweiCrypto.hkdfSha256(psk, salt, INFO_SESSION_KEY.toByteArray(Charsets.US_ASCII), KEY_BYTES)
@@ -174,14 +253,18 @@ data class HuaweiSessionKeys(
                 sessionKey = sessionKey,
                 dataKey = dataKey,
                 messageOrder = order,
+                authCode = authCode,
             )
         }
 
         /**
          * **KDF 链的第二个自检**：`returnCodeMac` 必须 == `HMAC-SHA256(psk, 00 00 00 00)`。
+         *
+         * ⚠ **比较的是完整的 32 字节**（不截断）⇒ 长度不对自然对不上。
          */
         fun checkReturnCodeMac(psk: ByteArray, returnCodeMac: ByteArray): Boolean =
-            HuaweiCrypto.hmacSha256(psk, byteArrayOf(0, 0, 0, 0)).contentEquals(returnCodeMac)
+            returnCodeMac.size == RETURN_CODE_MAC_BYTES &&
+                HuaweiCrypto.hmacSha256(psk, byteArrayOf(0, 0, 0, 0)).contentEquals(returnCodeMac)
     }
 }
 
