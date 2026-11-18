@@ -38,7 +38,7 @@ import kotlin.coroutines.resume
 class AndroidRfcommTransport(
     context: Context,
     private val device: BluetoothDevice,
-    private val serviceUuid: UUID = DEFAULT_SERVICE_UUID,
+    private val serviceUuids: List<UUID> = DEFAULT_SERVICE_UUIDS,
 ) : RfcommTransport {
 
     private val appContext: Context = context.applicationContext
@@ -57,13 +57,30 @@ class AndroidRfcommTransport(
 
     /**
      * 建立 RFCOMM 连接（**超时真能打断** ⇒ 见类 KDoc 的「最大的未验证点」）。
+     *
+     * ⚠ **候选服务 UUID 依次尝试**：`createRfcommSocketToServiceRecord(uuid)` 依赖**对端 SDP 里
+     * 确实登记了这个 UUID**。实测华为手表**没有**登记应用私有 UUID `82ff3820-…`
+     * （MIUI 栈日志：`Unable to check RFCOMM connection peer:00:00:00:00:00:00` ⇒ SDP 查不到对端地址）
+     * ⇒ 改用**标准 SPP UUID `00001101-…`**（与官方 App 的「标准 SPP 回落」一致）。
+     * 两个都试一遍，谁通用谁。
      */
     @SuppressLint("MissingPermission")
     override suspend fun connect(timeoutMs: Long): Boolean {
+        for (uuid in serviceUuids) {
+            if (connectWith(uuid, timeoutMs)) {
+                return true
+            }
+        }
+        Timber.w("RFCOMM 连接失败（已尝试 %d 个服务 UUID：%s）", serviceUuids.size, serviceUuids)
+        return false
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectWith(serviceUuid: UUID, timeoutMs: Long): Boolean {
         val socket = try {
             device.createRfcommSocketToServiceRecord(serviceUuid)
         } catch (e: IOException) {
-            Timber.w(e, "创建 RFCOMM socket 失败")
+            Timber.w(e, "创建 RFCOMM socket 失败（uuid=%s）", serviceUuid)
             return false
         } catch (e: SecurityException) {
             Timber.w(e, "创建 RFCOMM socket 被拒：权限可能已被撤销")
@@ -78,6 +95,9 @@ class AndroidRfcommTransport(
                         socket.connect()
                         continuation.resume(true)
                     } catch (t: Throwable) {
+                        // ⚠ **必须记下异常本身** —— 否则「连不上」只有一句话，
+                        //   到底是 SDP 查不到 UUID / 设备离线 / 通道被占 / 权限，全分不出来。
+                        Timber.w(t, "RFCOMM connect 抛异常（address=%s uuid=%s）", device.address, serviceUuid)
                         if (continuation.isActive) continuation.resume(false)
                     }
                 }, "rfcomm-connect")
@@ -85,13 +105,14 @@ class AndroidRfcommTransport(
                 worker.start()
                 continuation.invokeOnCancellation {
                     // ⚠ 关键：从**另一个线程**关 socket ⇒ 打断仍在阻塞的 connect()
+                    Timber.w("RFCOMM connect 被超时取消（address=%s）", device.address)
                     closeSocket(socket)
                 }
             }
         } ?: false
 
         if (!connected) {
-            Timber.w("RFCOMM 连接失败或超时（%d ms）", timeoutMs)
+            Timber.w("RFCOMM 连接失败或超时（%d ms，address=%s）", timeoutMs, device.address)
             close()
             return false
         }
@@ -163,12 +184,19 @@ class AndroidRfcommTransport(
 
     companion object {
         /**
-         * 华为手表的 RFCOMM 服务 UUID（**真机实测**，L2）。
+         * 华为手表的 RFCOMM 服务 UUID **候选**（按顺序尝试，谁通用谁）。
          *
          * ⚠ **目标机在 BLE GATT 上不可用**（真机实测：连接 30 s 超时、服务目录全空）⇒ 走经典蓝牙。
+         *
+         * ⚠ **应用私有 UUID 在目标机 SDP 里查不到**（真机实测：MIUI 栈
+         * `bta_jv_port_mgmt_cl_cback: Unable to check RFCOMM connection peer:00:00:00:00:00:00`
+         * ⇒ `createRfcommSocketToServiceRecord` 拿不到对端地址，连接在建立阶段就断）。
+         * ⇒ 追加**标准 SPP UUID**（与官方 App 代码里的「标准 SPP 回落」一致）。
          */
-        val DEFAULT_SERVICE_UUID: UUID =
-            UUID.fromString("82ff3820-8411-400c-b85a-55bdb32cf060")
+        val DEFAULT_SERVICE_UUIDS: List<UUID> = listOf(
+            UUID.fromString("82ff3820-8411-400c-b85a-55bdb32cf060"),
+            UUID.fromString("00001101-0000-1000-8000-00805f9b34fb"),
+        )
 
         /** 接收缓冲条数。 */
         const val INCOMING_BUFFER_CAPACITY: Int = 64
