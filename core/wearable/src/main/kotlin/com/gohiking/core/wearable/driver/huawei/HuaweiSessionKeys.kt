@@ -26,6 +26,16 @@ data class HuaweiSessionKeys(
     val psk: ByteArray,
     /** `HMAC-SHA256(psk, message)`（**与 step1 响应的 token 逐字节相同** ⇒ 链的自检）。 */
     val token: ByteArray,
+    /**
+     * **客户端视角**的 token（step2 请求要发的是**它**，**不是** [token]）。
+     *
+     * ⚠⚠ **服务端与客户端算的是两个不同的 token**（真机抓包 + native 函数名
+     * `IsoServerGenRandomAndToken` / `IsoClientCheckAndGenToken` 证实）：
+     * 两边**各自按「自己=self、对端=peer」的视角**拼 `message` ⇒ 值必然不同。
+     */
+    val clientToken: ByteArray,
+    /** 客户端视角的 token 候选（按可能性排序；step2 报错时逐个重试）。 */
+    val clientTokenCandidates: List<ByteArray>,
     /** `HKDF(psk, salt, "hichain_iso_session_key", 32)`。 */
     val sessionKey: ByteArray,
     /** `HKDF(sessionKey, salt, "hichain_return_key", 32)` —— **加密数据通道的密钥**。 */
@@ -39,6 +49,9 @@ data class HuaweiSessionKeys(
         return key.contentEquals(other.key) &&
             psk.contentEquals(other.psk) &&
             token.contentEquals(other.token) &&
+            clientToken.contentEquals(other.clientToken) &&
+            clientTokenCandidates.size == other.clientTokenCandidates.size &&
+            clientTokenCandidates.indices.all { clientTokenCandidates[it].contentEquals(other.clientTokenCandidates[it]) } &&
             sessionKey.contentEquals(other.sessionKey) &&
             dataKey.contentEquals(other.dataKey) &&
             messageOrder == other.messageOrder
@@ -48,6 +61,8 @@ data class HuaweiSessionKeys(
         var result = key.contentHashCode()
         result = 31 * result + psk.contentHashCode()
         result = 31 * result + token.contentHashCode()
+        result = 31 * result + clientToken.contentHashCode()
+        result = 31 * result + clientTokenCandidates.size
         result = 31 * result + sessionKey.contentHashCode()
         result = 31 * result + dataKey.contentHashCode()
         result = 31 * result + messageOrder.hashCode()
@@ -143,10 +158,19 @@ data class HuaweiSessionKeys(
                 INFO_RETURN_KEY.toByteArray(Charsets.US_ASCII),
                 KEY_BYTES,
             )
+            // 客户端视角的 token 候选（step2 用；服务端那个 [token] 只用于自检）
+            val clientTokens = HuaweiClientTokenOrder.entries.map { clientOrder ->
+                HuaweiCrypto.hmacSha256(
+                    psk,
+                    clientOrder.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf),
+                )
+            }
             return HuaweiSessionKeys(
                 key = key,
                 psk = psk,
                 token = token,
+                clientToken = clientTokens.first(),
+                clientTokenCandidates = clientTokens,
                 sessionKey = sessionKey,
                 dataKey = dataKey,
                 messageOrder = order,
@@ -194,5 +218,60 @@ enum class HuaweiMessageOrder {
             randPeer + randSelf + authIdSelf + authIdPeer
         PEER_SELF -> randPeer + randSelf + authIdPeer + authIdSelf
         SELF_PEER -> randSelf + randPeer + authIdPeer + authIdSelf
+    }
+}
+
+/**
+ * **客户端视角**的 `message` 拼接顺序（**step2 回给表的那个 token** 用它）。
+ *
+ * ## 为什么需要「另一套」顺序
+ *
+ * 真机抓包 + native 函数名（`IsoServerGenRandomAndToken` 服务端 /
+ * `IsoClientCheckAndGenToken` 客户端）证实：
+ * **服务端与客户端各自按「自己=self、对端=peer」的视角**拼 `message`
+ * ⇒ 同一个 psk 下算出的**两个 token 必然不同**。
+ *
+ * ⇒ step1 响应里的 token（**服务端视角**）用来**自检派生链**；
+ * ⇒ step2 请求里的 token（**客户端视角**）**必须另算** —— 把服务端那个原样回填是**方向反了**，
+ * 表会用客户端视角重算 ⇒ 对不上 ⇒ 回 `errorCode 0x3FFE`（真机实测）。
+ *
+ * ## 已验证的推导
+ *
+ * 服务端（表）视角在**我们的命名**下已被真机逐字节验证为
+ * `randPeer ‖ randSelf ‖ authIdSelf ‖ authIdPeer`
+ * ⇒ 换算成**表自己的命名**（self=表、peer=手机）是
+ * `randSelf表 ‖ randPeer手机 ‖ authIdPeer手机 ‖ authIdSelf表`
+ * ⇒ 即「**随机量 self 在前、authId peer 在前**」⇒
+ * **客户端视角（镜像）** = `randSelf ‖ randPeer ‖ authIdPeer ‖ authIdSelf`。
+ */
+enum class HuaweiClientTokenOrder {
+    /** ✅ **主选**（服务端顺序的镜像）：`randSelf || randPeer || authIdPeer || authIdSelf`。 */
+    SELF_PEER_PEER_AUTH_THEN_SELF_AUTH,
+
+    /** 备选：`randSelf || randPeer || authIdSelf || authIdPeer`。 */
+    SELF_PEER_SELF_AUTH_THEN_PEER_AUTH,
+
+    /** 备选：`randPeer || randSelf || authIdPeer || authIdSelf`。 */
+    PEER_SELF_PEER_AUTH_THEN_SELF_AUTH,
+
+    /** 兜底：与服务端视角同序（万一某些固件确实如此）。 */
+    PEER_SELF_SELF_AUTH_THEN_PEER_AUTH,
+    ;
+
+    /** 拼出客户端视角的 `message`。 */
+    fun buildMessage(
+        randPeer: ByteArray,
+        randSelf: ByteArray,
+        authIdPeer: ByteArray,
+        authIdSelf: ByteArray,
+    ): ByteArray = when (this) {
+        SELF_PEER_PEER_AUTH_THEN_SELF_AUTH ->
+            randSelf + randPeer + authIdPeer + authIdSelf
+        SELF_PEER_SELF_AUTH_THEN_PEER_AUTH ->
+            randSelf + randPeer + authIdSelf + authIdPeer
+        PEER_SELF_PEER_AUTH_THEN_SELF_AUTH ->
+            randPeer + randSelf + authIdPeer + authIdSelf
+        PEER_SELF_SELF_AUTH_THEN_PEER_AUTH ->
+            randPeer + randSelf + authIdSelf + authIdPeer
     }
 }

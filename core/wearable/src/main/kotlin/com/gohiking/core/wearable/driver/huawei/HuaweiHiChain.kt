@@ -441,6 +441,28 @@ object HuaweiHiChain {
     }
 
     /**
+     * 取响应里的**错误码**（有 ⇒ 这是**错误帧**，不是正常响应）。
+     *
+     * 真机实测（2026-11-18）：表拒绝我们的 step2 时回
+     * `{"payload":{"errorCode":"16390"},"message":32896,"requestId":"…"}`
+     * —— `16390 = 0x3FFE`（细节码）、`32896 = 0x8080`（分组模块的通用错误标记）。
+     *
+     * @return 错误码文本；**不是错误帧 ⇒ null**。
+     */
+    fun errorCodeOf(frame: HuaweiFrame): String? {
+        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes) ?: return null
+        val raw = HuaweiTlvCodec.find(tlvs, 0x01)?.value ?: return null
+        val text = String(
+            raw,
+            0,
+            if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size,
+            Charsets.UTF_8,
+        )
+        val obj = HuaweiJson.parse(text) ?: return null
+        return obj.obj("payload")?.str("errorCode") ?: obj.str("groupErrorMsg")
+    }
+
+    /**
      * 解析 **step2 响应**（JSON 明文）。
      */
     fun parseStep2Response(frame: HuaweiFrame): HuaweiStep2Response {

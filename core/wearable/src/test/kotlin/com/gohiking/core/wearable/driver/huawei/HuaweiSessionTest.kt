@@ -90,6 +90,8 @@ class HuaweiSessionTest {
             key = ByteArray(32),
             psk = ByteArray(32),
             token = ByteArray(32),
+            clientToken = ByteArray(32),
+            clientTokenCandidates = listOf(ByteArray(32)),
             sessionKey = ByteArray(32),
             dataKey = ByteArray(32),
             messageOrder = HuaweiMessageOrder.PEER_SELF,

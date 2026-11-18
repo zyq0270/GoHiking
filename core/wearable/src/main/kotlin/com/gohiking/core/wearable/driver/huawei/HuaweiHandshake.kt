@@ -222,16 +222,41 @@ class HuaweiHandshake(
         }
         Timber.i("wearable.huawei.step 0128 token=OK")
 
-        channel.writeFrame(
-            HuaweiHiChain.step2RequestFrame(
-                authIdSelf = localAuthId,
-                token = keys.token,
-                operationCode = operationCode,
-                requestId = requestId,
-            ),
-        )
-        val step2 = HuaweiHiChain.parseStep2Response(
-            readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs),
+        // ⑥ step2：**发「客户端视角」的 token**
+        //
+        // ⚠⚠ **不能回填 step1 响应里表给的那个 token** —— 那是**服务端视角**的值
+        //   （native：`IsoServerGenRandomAndToken` vs `IsoClientCheckAndGenToken`
+        //   ⇒ 两边各自按「自己=self、对端=peer」拼 message ⇒ 两个 token **必然不同**）。
+        //   回填服务端那个 ⇒ 表用客户端视角重算 ⇒ 对不上 ⇒ 回 `errorCode 0x3FFE`（真机实测）。
+        //
+        // ⇒ 客户端视角的顺序**主选 + 若干备选**；表回**错误帧**（而不是结束会话）时**换下一个再试**。
+        var step2Result: HuaweiStep2Response? = null
+        var lastErrorCode: String? = null
+        for (candidate in keys.clientTokenCandidates) {
+            channel.writeFrame(
+                HuaweiHiChain.step2RequestFrame(
+                    authIdSelf = localAuthId,
+                    token = candidate,
+                    operationCode = operationCode,
+                    requestId = requestId,
+                ),
+            )
+            val response = readExpecting(HuaweiHiChain.DEVICE_AUTH_COMMAND, responseTimeoutMs)
+            val errorCode = HuaweiHiChain.errorCodeOf(response)
+            if (errorCode != null) {
+                lastErrorCode = errorCode
+                Timber.w(
+                    "wearable.huawei.step 0128 step2 被拒 errorCode=%s（换下一个 token 顺序再试）",
+                    errorCode,
+                )
+                continue
+            }
+            step2Result = HuaweiHiChain.parseStep2Response(response)
+            break
+        }
+        val step2 = step2Result ?: throw DeviceConnectionException(
+            DeviceReason.DEVICE_NOT_POWERED,
+            "step2 被手表拒绝（errorCode=$lastErrorCode）",
         )
 
         // ⑥ returnCodeMac 校验（**第二个自检**）
