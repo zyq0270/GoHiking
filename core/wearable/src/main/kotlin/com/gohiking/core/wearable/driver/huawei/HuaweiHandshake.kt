@@ -174,6 +174,19 @@ class HuaweiHandshake(
                 requestId = requestId,
             ),
         )
+        // ⚠ **诊断日志（2026-11-18）**：step1 响应里表的 token 必须与本地派生的 token
+        //   **逐字节相同** ⇒ 派生链错时无法定位是哪一步错。
+        //   ⇒ 把**派生链的全部输入**记下来：`randSelf`（= 本机 isoSalt）、`seed`、
+        //   本机 authId、以及 pin 的长度 —— 这三项**本来就以明文躺在请求里**（不是密钥材料），
+        //   离线就能据此穷举各种候选公式，**不必为每次试错重装包**。
+        //   ⚠ **绝不**打印 pinCode / psk / sessionKey / dataKey 的**值**。
+        Timber.i(
+            "wearable.huawei.step 0128 step1 randSelf=%s seed=%s authIdSelf=%s pinLen=%d",
+            randSelf.toHexUpper(),
+            seed.toHexUpper(),
+            localAuthId,
+            pinCode.size,
+        )
         val step1TimeoutMs = if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
             firstPairTimeoutMs
         } else {

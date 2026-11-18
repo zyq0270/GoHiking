@@ -87,30 +87,53 @@ data class HuaweiSessionKeys(
             authIdPeer: ByteArray,
             expectedToken: ByteArray?,
         ): HuaweiSessionKeys {
-            // key = SHA-256( ASCII( hex( ASCII(pinCode) ) ) )
-            val pinHex = pinCode.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
-            val key = HuaweiCrypto.sha256(pinHex.toByteArray(Charsets.US_ASCII))
-            val psk = HuaweiCrypto.hmacSha256(key, seed)
+            // key = SHA-256( ASCII( hex( pinCode ) ) )
+            //
+            // ⚠ **pin 是每会话随机的 3 个二进制字节**（真机实测：两轮分别是 `11 15 05`、
+            //   `46 85 10`）⇒ 它的十六进制**约 83% 的概率含 a-f**
+            //   ⇒ **大写 / 小写会得出完全不同的 SHA-256** ⇒ **两种都试**（大写优先：
+            //   华为 HiChain 全链路的 hex 都是大写）。
+            val pinHexVariants = listOf(
+                pinCode.joinToString("") { byte -> "%02X".format(byte.toInt() and 0xFF) },
+                pinCode.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) },
+            )
 
-            var matched: Pair<HuaweiMessageOrder, ByteArray>? = null
-            for (order in HuaweiMessageOrder.entries) {
-                val token = HuaweiCrypto.hmacSha256(psk, order.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf))
-                if (expectedToken == null) {
-                    matched = order to token
-                    break
+            var matchedOrder: HuaweiMessageOrder? = null
+            var matchedToken: ByteArray? = null
+            var matchedKey: ByteArray? = null
+            for (pinHex in pinHexVariants) {
+                val k = HuaweiCrypto.sha256(pinHex.toByteArray(Charsets.US_ASCII))
+                val p = HuaweiCrypto.hmacSha256(k, seed)
+                for (order in HuaweiMessageOrder.entries) {
+                    val token = HuaweiCrypto.hmacSha256(
+                        p,
+                        order.buildMessage(randPeer, randSelf, authIdPeer, authIdSelf),
+                    )
+                    if (expectedToken == null) {
+                        matchedOrder = order
+                        matchedToken = token
+                        matchedKey = k
+                        break
+                    }
+                    if (token.contentEquals(expectedToken)) {
+                        matchedOrder = order
+                        matchedToken = token
+                        matchedKey = k
+                        break
+                    }
                 }
-                if (token.contentEquals(expectedToken)) {
-                    matched = order to token
-                    break
-                }
+                if (matchedOrder != null) break
             }
-            if (matched == null) {
+            if (matchedOrder == null) {
                 throw DeviceConnectionException(
                     DeviceReason.DEVICE_NOT_POWERED,
                     "HiChain token 校验失败（message 顺序都对不上 ⇒ 派生链或协议理解有误）",
                 )
             }
-            val (order, token) = matched
+            val order = matchedOrder
+            val token = matchedToken ?: ByteArray(0)
+            val key = matchedKey ?: ByteArray(0)
+            val psk = HuaweiCrypto.hmacSha256(key, seed)
 
             val salt = randSelf + randPeer
             val sessionKey = HuaweiCrypto.hkdfSha256(psk, salt, INFO_SESSION_KEY.toByteArray(Charsets.US_ASCII), KEY_BYTES)
@@ -139,9 +162,20 @@ data class HuaweiSessionKeys(
 }
 
 /**
- * `message` 的**拼接顺序**（规格里有两处不一致 ⇒ 两种都试）。
+ * `message` 的**拼接顺序**。
+ *
+ * ✅ **PEER_SELF_SELF_AUTH_THEN_PEER_AUTH 是真机验证过的那一种**
+ * （2026-11-18：用 GT 3 Pro 的真实 step1 响应离线穷举命中，
+ * 表给的 token 与本机派生值**逐字节相同**）。
+ *
+ * ⚠ 规格正文（第三方实现）与真机**不一致**：规格写 `…||authIdPeer||authIdSelf`，
+ * 真机是 **`…||authIdSelf||authIdPeer`**（**本机在前**）⇒ 规格在 authId 的次序上写反了。
+ * 其余两种保留为**兜底**（万一某些机型/固件用别的次序）。
  */
 enum class HuaweiMessageOrder {
+    /** ✅ **真机验证**：`randPeer || randSelf || authIdSelf || authIdPeer`。 */
+    PEER_SELF_SELF_AUTH_THEN_PEER_AUTH,
+
     /** 规格 §8 正文：`randPeer || randSelf || authIdPeer || authIdSelf`。 */
     PEER_SELF,
 
@@ -156,6 +190,8 @@ enum class HuaweiMessageOrder {
         authIdPeer: ByteArray,
         authIdSelf: ByteArray,
     ): ByteArray = when (this) {
+        PEER_SELF_SELF_AUTH_THEN_PEER_AUTH ->
+            randPeer + randSelf + authIdSelf + authIdPeer
         PEER_SELF -> randPeer + randSelf + authIdPeer + authIdSelf
         SELF_PEER -> randSelf + randPeer + authIdPeer + authIdSelf
     }

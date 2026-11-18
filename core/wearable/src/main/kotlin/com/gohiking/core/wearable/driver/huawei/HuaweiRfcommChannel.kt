@@ -45,7 +45,7 @@ class HuaweiRfcommChannel(
                                 frame.command,
                                 frame.control.value,
                                 frame.payload.size,
-                                frame.payload.toHex().take(400),
+                                frame.payload.toHex().take(1800),
                             )
                             frames.send(frame)
                         } else {
