@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.12 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层**已落地；**截至 v2.12 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，**v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」**（D1：只做编解码 + RFCOMM 传输层，**握手流程 D2 才做**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 文档版本 | v2.13 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层 / HiChain3 握手流程**已落地；**截至 v2.13 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」，**v2.13 补「华为专有协议的鉴权流程口径」**（D2a：HiChain3 握手流程 + KDF 链，**只做协议层，不接传输层**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
 | 最后更新 | 2026-11-18 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.42** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.43** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -668,6 +668,71 @@ Android 的 `BluetoothSocket.connect()` 是**阻塞**的，对端离线时可能
 `close()` **幂等**且不抛异常。
 ⚠ **残余风险**：`socket.close()` 是否**立即**打断 L2CAP 层的 connect **本机未验证**
 （需要一台离线的对端才能触发）⇒ **D2 接入真机时必须复测「对端离线时能否在 8 s 内返回」**。
+
+### 5.6 华为专有协议的鉴权流程口径（HiChain3，D2a）
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-94**。落位 `driver/huawei/`（**协议层，纯 Kotlin**）。
+> ⚠ **本批次只做协议层**：握手由**通道接口** `HuaweiChannel` 驱动，D2a 用**假 channel** 离线跑全流程，
+> D2b 才把 `driver/rfcomm/AndroidRfcommTransport` 接进来。
+
+#### 5.6.1 流程与**两处自检**
+
+```
+① 0x0101 LinkParams   → 协议参数 / authVersion / 服务端 nonce / deviceSupportType（必须 = 4 ⇒ HiChain3）
+② 0x012C PinCode      → 用**内置 DIGEST_SECRET** 解出 pin code（★ 用户不需要华为账号 ID）
+③ 0x0133 安全协商      → 设备 authId（64 字符）/ 设备蓝牙 MAC
+④ 0x0128 deviceAuth 四步（op = 0x01 首配 / 0x02 绑定复连）
+⑤ KDF 派生 → sessionKey → dataKey
+⑥ 两处自检：派生 token == step1 响应的 token；returnCodeMac == HMAC-SHA256(psk, 00 00 00 00)
+```
+
+- **pin code 由手表回传**（`0x012C`）⇒ **用户不需要知道华为账号 ID**，也不需要 APK 签名校验；
+- **两处自检是 KDF 链的护栏** —— 任一处对不上 ⇒ 立即失败（**不猜、不改期望值**）。
+
+#### 5.6.2 KDF 链（**顺序与内容都不能错**）
+
+```
+key        = SHA-256( ASCII( hex( ASCII(pinCode) ) ) )
+psk        = HMAC-SHA256( key, seed )
+message    = randPeer || randSelf || authIdPeer || authIdSelf
+token      = HMAC-SHA256( psk, message )
+sessionKey = HKDF-SHA256( psk,      salt = randSelf||randPeer, info = "hichain_iso_session_key", 32 )
+dataKey    = HKDF-SHA256( sessionKey, salt = randSelf||randPeer, info = "hichain_return_key",     32 )
+```
+
+- `seed` / `randSelf`（= step1 请求的 `isoSalt`）**由客户端生成**（32 B / 16 B）；
+- `randPeer` / `authIdPeer` / `token` 来自 **step1 响应**；
+- ⚠ **规格里 `message` 的拼接顺序有两处不一致** ⇒ 派生时**两种顺序都算一遍，取能对上 token 的那个**
+  （**不硬猜**；真机上 token 校验通过的那一种即为正确顺序）。
+
+#### 5.6.3 message 号规则（**以真机为准**）
+
+| 步 | op=0x01（首配） | op=0x02（绑定 / 复连） |
+|---|---|---|
+| step1 | 1 | 17（`0x11`） |
+| step2 | 2 | 18（`0x12`） |
+| step3 | 3 | **（op=0x02 跳过）** |
+| step4 | 4 | **19（`0x13`）** |
+
+响应再加 `0x8000`（step1 响应 = 32785 = `0x8011`）。
+⚠ **op=0x02 的 step4 是 19 而不是 20** —— 规格正文的 `step | 0x10`（4 | 16 = 20）与它自己的表格（19）
+**矛盾**，而**真机是 19** ⇒ **message 号是「流程里的步序号」**（op=0x02 只有三步 ⇒ 计数器不跳）。
+
+#### 5.6.4 三个易错点（写进 KDoc 且由真机向量钉住）
+
+| 易错点 | 正解 |
+|---|---|
+| **0x0133 请求 TLV 顺序** | `01 / 02 / **05** / 03 / 04 / 06 / 07`（tag 05 排在 tag 03 之前） |
+| **0x0133 请求 TLV 0x01 的值** | **0x04**（认证模式 HiChain3），**不是** operationCode |
+| **JSON 里的十六进制** | **大写**（真机如此） |
+
+#### 5.6.5 ⚠ 已知边界：**真机 pin code 不在抓包里**
+
+`inventory.json` 明确标注：pin code 机制是「L1（源码）+ L2（**本次抓包无 0x012C 帧**）」
+⇒ **真机 pin code 不可得** ⇒ 「派生 token == 真机 token」**在 PC 上无法证明**
+⇒ 单测改用**自洽的假设备**（按规格公式**独立重算**）⇒ 证明的是**接线正确**
+（哪个字节进哪个公式、message 怎么拼、两种顺序的兜底能生效），**不是**「真机上的绝对值一致」。
+⇒ **D2b 拿到真机 pin code 后必须补一次真机回归**。
 
 ---
 
@@ -1927,6 +1992,29 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.13 (2026-11-18)
+
+- **变更类型**：新增（华为专有协议的鉴权流程口径，D2a）
+- **变更内容**：新增 **§5.6「华为专有协议的鉴权流程口径（HiChain3，D2a）」**。① **新增协议层**
+  （`core/wearable/driver/huawei/`，**全部纯 Kotlin、零 Android 依赖** ⇒ 可 JVM 单测）：`HuaweiChannel`
+  （**通道接口** —— D2a 用**假 channel** 离线跑全流程，D2b 只需把 `driver/rfcomm/AndroidRfcommTransport`
+  接进来，**握手代码一行不改**）、`HuaweiLinkParams`（**0x0101**）、`HuaweiPinCode`（**0x012C** +
+  **内置 DIGEST_SECRET**）、`HuaweiHiChain`（**0x0133** + **0x0128** JSON 四步 + message 号规则）、
+  `HuaweiSessionKeys`（**KDF 链**）、`HuaweiCryptoChannel`（**加密容器**）、`HuaweiJson`（**最小 JSON**：
+  本模块无 JSON 依赖，而 HiChain 报文**就是 JSON** 且**字段顺序逐步不同** ⇒ 通用 JSON 库会破坏字节一致性）、
+  `HuaweiHandshake`（**流程入口**）。② **流程与两处自检**：0x0101 协商 → 0x012C 取 pin code → 0x0133 协商 →
+  0x0128 四步 → KDF 派生 → **派生 token 必须与 step1 响应逐字节相同** + **returnCodeMac 必须 ==
+  `HMAC-SHA256(psk, 00 00 00 00)`**。③ **pin code 由手表回传 ⇒ 用户不需要华为账号 ID**（D 步的架构前提）。
+  ④ **message 号以真机为准**：op=0x02 的 step4 是 **19（0x13）而不是 20**（规格正文的 `step | 0x10`
+  与它自己的表格矛盾，真机是 19）⇒ **message 号是「流程里的步序号」**。⑤ **三个易错点**：0x0133 请求 TLV 顺序
+  `01 / 02 / 05 / 03 / 04 / 06 / 07`；TLV 0x01 的值是 **0x04（认证模式）而不是 operationCode**；
+  **JSON 里的十六进制是大写**。⑥ **失败一律用 `DeviceConnectionException`**：协议层不认识
+  （`deviceSupportType ≠ 4`）⇒ `UNSUPPORTED`；其余 ⇒ `DEVICE_NOT_POWERED`。
+  ⚠ **已知边界**：**真机 pin code 不在抓包里**（`inventory.json`：pin code 是「L1（源码）+ L2（**本次抓包无
+  0x012C 帧**）」）⇒ 「派生 token == 真机 token」**在 PC 上无法证明** ⇒ 单测改用**自洽的假设备**
+  （按规格公式独立重算）⇒ 证明**接线正确**、**不是**「真机上的绝对值一致」⇒ **D2b 拿到 pin code 后必须补
+  真机回归**。决策全文见 `docs/DEV-DESIGN.md` **D-94**。**PRD 不动**（仍 v1.33）—— 纯新增。
 
 ### V2.12 (2026-11-18)
 

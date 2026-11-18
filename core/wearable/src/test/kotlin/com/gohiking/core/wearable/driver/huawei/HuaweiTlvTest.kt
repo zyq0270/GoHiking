@@ -24,10 +24,11 @@ class HuaweiTlvTest {
 
         assertEquals(7, tlvs.size)
 
-        // 01 01 01 → 协议版本 1
+        // 01 01 02 → 协议版本 2
+        // ⚠ **规格表写的是 `0x01`，真机抓包是 `0x02`** ⇒ 以真机为准（D-84：协议事实必须用真实帧复核）
         assertEquals(0x01, tlvs[0].tag)
         assertEquals(1, tlvs[0].size)
-        assertEquals(0x01L, tlvs[0].asUInt())
+        assertEquals(0x02L, tlvs[0].asUInt())
 
         // 02 02 03fe → 分片上限 1022
         assertEquals(0x02, tlvs[1].tag)
@@ -156,8 +157,11 @@ class HuaweiTlvTest {
     private companion object {
         /**
          * RX 0x0101 的 **TLV 部分**（41 B）—— 真机抓包，命令字 `01 01` 已去掉。
+         *
+         * ⚠ TLV1 的值是 **0x02**（协议版本）—— 规格表写 `0x01`，**真机抓包是 `0x02`**
+         * ⇒ 以真机为准（D-84）。
          */
         const val TLV_PART =
-            "010101020203fe030203de0402000005120001879edf152b3c8175247df952c384927e070104090100"
+            "010102020203fe030203de0402000005120001879edf152b3c8175247df952c384927e070104090100"
     }
 }

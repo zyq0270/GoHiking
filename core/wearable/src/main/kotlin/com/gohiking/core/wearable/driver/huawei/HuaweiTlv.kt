@@ -155,3 +155,18 @@ object HuaweiTlvCodec {
     /** 一个 VarInt 的解析结果。 */
     data class VarInt(val value: Int, val nextOffset: Int)
 }
+
+/**
+ * 组「**命令字 + TLV**」的 payload。
+ *
+ * ⚠ **payload 的前 2 字节是命令字**（`serviceId << 8 | commandId`，如 `0x0101`），
+ * 之后才是 TLV —— 真机抓包证实（0x0101 响应的 43 字节 payload = 命令字 2 + TLV 41）。
+ */
+internal fun huaweiPayload(command: Int, tlvs: List<HuaweiTlv>): ByteArray {
+    val body = HuaweiTlvCodec.build(tlvs)
+    val payload = ByteArray(HuaweiFrame.COMMAND_SIZE + body.size)
+    payload[0] = ((command shr 8) and 0xFF).toByte()
+    payload[1] = (command and 0xFF).toByte()
+    body.copyInto(payload, HuaweiFrame.COMMAND_SIZE)
+    return payload
+}
