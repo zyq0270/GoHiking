@@ -250,6 +250,12 @@ class HealthRepositoryImpl @Inject constructor(
                         deviceId = s.wearDeviceId,
                         vendorId = s.wearDeviceVendor,
                         displayName = s.wearDeviceName,
+                        // ⚠ **保留会话验证过的能力**：设置项变更**不该**把能力清掉
+                        //   （能力来自连接后的驱动复核，不是来自设置）
+                        capabilities = _boundDevice.value
+                            ?.takeIf { it.deviceId == s.wearDeviceId }
+                            ?.capabilities
+                            ?: emptySet(),
                     )
                 }
             }
@@ -511,6 +517,16 @@ class HealthRepositoryImpl @Inject constructor(
             _history.value = emptyMap()
         }
         connectedDevice = opened.device
+        // ⚠ **能力**：连接后由驱动复核（华为是「**要到了就算支持**」）⇒
+        //   界面「可用指标」不再显示「不知道这台设备支持哪些指标」。
+        //   ⚠ 只在**同一台**设备上更新（换设备时能力不跟着串）。
+        _boundDevice.value = _boundDevice.value?.let { bound ->
+            if (bound.deviceId == opened.device.deviceId) {
+                bound.copy(capabilities = opened.device.capabilities)
+            } else {
+                bound
+            }
+        }
         _connection.value = HealthConnection(
             state = DeviceConnectionState.READY,
             deviceName = opened.device.modelName,

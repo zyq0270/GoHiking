@@ -274,6 +274,16 @@ data class BoundHealthDevice(
     val deviceId: String,
     val vendorId: String,
     val displayName: String,
+    /**
+     * **这台设备已验证的能力**（= 我们真的从它取到了东西）。
+     *
+     * ⚠ 空集 = **还没验证过**（没连上 / 驱动没报）⇒ 界面显示「不知道支持哪些指标」
+     * ⇒ **绝不谎报能力**（PRD 红线）。
+     *
+     * ⚠ 来自**会话**（连接后驱动复核的结果），不是来自绑定登记
+     * （登记里只有 id / 厂商 / 显示名）。
+     */
+    val capabilities: Set<HealthCapability> = emptySet(),
 )
 
 /**
