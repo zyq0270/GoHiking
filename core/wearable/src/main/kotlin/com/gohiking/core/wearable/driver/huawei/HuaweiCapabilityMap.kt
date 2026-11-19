@@ -21,6 +21,26 @@ import com.gohiking.core.wearable.domain.HealthCapability
  *   ⇒ **按下标映射**：`位图第 i 组` ↔ `ORDER[serviceId][i]`。
  *   ⚠ **不是**「bit 序号 = commandId 值」—— 实现时**必须照抄列表顺序**（列表尾部是乱序的）。
  *
+ * ## ⭐ 真机回包形态（2026-11-19 实测，华为手表 GT 3 Pro，`0x0103` 明文 69 字节）
+ *
+ * ```
+ * 81 43                        <- 容器（tag=0x81, len=0x43=67）
+ *   02 01 01                   <- serviceId = 1
+ *   04 1e <30 字节 0x00/0x01>  <- service 1 的位图（30 组）
+ *   02 01 07                   <- serviceId = 7
+ *   04 1b <27 字节 0x00/0x01>  <- service 7 的位图（27 组）
+ * ```
+ *
+ * - ⚠ **真机的形态 = `0x81` 容器内部 `0x02`(serviceId) / `0x04`(位图) 兄弟交替**
+ *   ⇒ **容器里没有「子节点壳」**（不像上面那张结构图）⇒ 解析时要把**容器值再当一层 TLV 展开**。
+ * - ⚠ **位图是原始字节**（每字节 `0x00`/`0x01`），**不是** hex 字符串（ASCII）
+ *   ⇒ [bitmapText] 两种都认（原始字节 ⇒ **每字节 = 1 个 commandId**）。
+ * - ✅ **组数刚好对齐官方表**：service 1 = 30 组、service 7 = 27 组
+ *   ⇒ [parseCapabilityReport] 的 `misaligned` 为空 ⇒ **位序可信**。
+ * - ✅ 该样本映射出的能力恰好是 **设备信息 / 电量 / 心率 / 血氧**
+ *   ⇒ ⚠ **官方位图里没有步数 / 距离 / 卡路里的对应位** ⇒ 那三项**不声明**（绝不谎报）。
+ *   样本见 `HuaweiCapabilityMapTest` 的 `CAPABILITY_RESPONSE_HEX`（**逐字节复核过**）。
+ *
  * ## 能力映射（我们的 [HealthCapability] ← 官方位图 key）
  *
  * | 我们的能力 | 官方位图 key | 官方语义（`ckz.java`） |
@@ -159,10 +179,13 @@ object HuaweiCapabilityMap {
     /**
      * 从一批 TLV 里挑出「service 条目」。
      *
-     * 两种形态都认（**真机抓包还没拿到** ⇒ 结构层做容错）：
+     * 两种形态都认（结构层容错 ⇒ 规格与真机两种形态都能吃）：
      *
      * - **嵌套**（规格里的形态）：列表里的每个 TLV **自身**含 `0x02` + `0x04`；
      * - **扁平**：列表本身就是 `0x02` / `0x04` **交替**（serviceId 在前、位图在后）。
+     *
+     * ⚠ **2026-11-19 真机回包用的就是「扁平」这一种**（`0x81` 容器**内部**交替）
+     * ⇒ 容器值要先被当成**一层 TLV** 展开再交给这里（见 [parseCapabilityBitmaps] 的情形 B）。
      */
     private fun collectServices(tlvs: List<HuaweiTlv>, out: MutableMap<Int, String>) {
         // 形态 A（嵌套）：每个子 TLV 自身含 serviceId + 位图。
@@ -193,9 +216,9 @@ object HuaweiCapabilityMap {
     /**
      * 位图字段 → hex 串。
      *
-     * ⚠ 规格说它是 **hex 字符串**（ASCII）；但真机上也可能是**原始位图字节**
-     * ⇒ 两种都认（**原始字节**时每个字节 = 1 个 commandId ⇒ 转成 hex 后同样是
-     * 「2 个 hex 字符 = 1 个 commandId」）。
+     * ⚠ 规格说它是 **hex 字符串**（ASCII）；但 **2026-11-19 真机回包给的是原始位图字节**
+     * （每字节 `0x00`/`0x01`）⇒ 两种都认（**原始字节**时每个字节 = 1 个 commandId
+     * ⇒ 转成 hex 后同样是「2 个 hex 字符 = 1 个 commandId」）。
      */
     private fun bitmapText(tlv: HuaweiTlv): String? {
         val value = tlv.value
