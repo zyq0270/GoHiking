@@ -602,6 +602,162 @@ class MigrationTest {
         db.close()
     }
 
+    /**
+     * MIGRATION_8_9：v8 的**旧数据完整保留**，且五个窗口列**一律为 null**。
+     *
+     * ⚠ 语义：窗口列全为 null ⇒「这一行不是聚合行」（原始样本行）。
+     * ⚠ 迁移只做 `ALTER TABLE ... ADD COLUMN` ⇒ 不重建表 ⇒ 索引/行/既有列值都不受影响。
+     */
+    @Test
+    fun `迁移8到9_旧样本完整保留且窗口列为空`() {
+        helper.createDatabase(dbName, 8).apply {
+            execSQL(TRIP_INSERT_V6)
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                    "VALUES ('t6','HEART_RATE',1000,72.0,'WEARABLE|jring|ring-1|heart-rate','指环 3 Pro')",
+            )
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                    "VALUES (NULL,'STEPS',2000,1234.0,'WEARABLE|huawei-watch|watch-1|steps','HUAWEI WATCH GT 3 Pro')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 9, true, MIGRATION_8_9)
+
+        db.query(
+            "SELECT tripId, capability, timestamp, value, sourceId, sourceName, " +
+                "windowStartMs, windowEndMs, minValue, maxValue, sampleCount " +
+                "FROM health_sample ORDER BY id",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            // 既有列的值**一字不变**
+            assertEquals("t6", c.getString(0))
+            assertEquals("HEART_RATE", c.getString(1))
+            assertEquals(1000L, c.getLong(2))
+            assertEquals(72.0, c.getDouble(3), 0.001)
+            assertEquals("WEARABLE|jring|ring-1|heart-rate", c.getString(4))
+            assertEquals("指环 3 Pro", c.getString(5))
+            // 五个窗口列一律 null（原始样本行）
+            assertTrue("windowStartMs 应为 null", c.isNull(6))
+            assertTrue("windowEndMs 应为 null", c.isNull(7))
+            assertTrue("minValue 应为 null", c.isNull(8))
+            assertTrue("maxValue 应为 null", c.isNull(9))
+            assertTrue("sampleCount 应为 null", c.isNull(10))
+
+            assertTrue(c.moveToNext())
+            // 常态采集样本（tripId = null）也没被迁移动到
+            assertTrue("tripId 应仍为 null", c.isNull(0))
+            assertEquals("STEPS", c.getString(1))
+            assertEquals(1234.0, c.getDouble(3), 0.001)
+            assertTrue("windowStartMs 应为 null", c.isNull(6))
+            assertTrue("sampleCount 应为 null", c.isNull(10))
+            assertTrue("不应有第三行", !c.moveToNext())
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_8_9：**聚合行**能写入并原样读回窗口字段（PRD `F-WEAR-42` 落库形态）。
+     *
+     * 一行 = 一个时间窗口：指标 + 来源 + 窗口起止 + 聚合值 + 最低/最高 + 样本条数。
+     */
+    @Test
+    fun `迁移8到9_聚合行能写入并读回窗口字段`() {
+        helper.createDatabase(dbName, 8).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 9, true, MIGRATION_8_9)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName, " +
+                "windowStartMs, windowEndMs, minValue, maxValue, sampleCount) " +
+                "VALUES ('t6','HEART_RATE',60000,72.5,'WEARABLE|jring|ring-1|heart-rate','指环 3 Pro'," +
+                "60000,120000,60.0,85.0,12)",
+        )
+        db.query(
+            "SELECT capability, timestamp, value, sourceId, sourceName, " +
+                "windowStartMs, windowEndMs, minValue, maxValue, sampleCount " +
+                "FROM health_sample",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("HEART_RATE", c.getString(0))
+            assertEquals(60000L, c.getLong(1))
+            assertEquals(72.5, c.getDouble(2), 0.001)
+            assertEquals("WEARABLE|jring|ring-1|heart-rate", c.getString(3))
+            assertEquals("指环 3 Pro", c.getString(4))
+            assertEquals(60000L, c.getLong(5))
+            assertEquals(120000L, c.getLong(6))
+            assertEquals(60.0, c.getDouble(7), 0.001)
+            assertEquals(85.0, c.getDouble(8), 0.001)
+            assertEquals(12, c.getInt(9))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_8_9：三条索引仍齐全（Room 命名规则敏感，顺序敏感）。
+     *
+     * ⚠ 迁移走 `ALTER TABLE ... ADD COLUMN` ⇒ **不重建表** ⇒ 索引一个都不该丢。
+     */
+    @Test
+    fun `迁移8到9_健康样本索引齐全`() {
+        helper.createDatabase(dbName, 8).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 9, true, MIGRATION_8_9)
+
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='health_sample' " +
+                "ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf(
+                "index_health_sample_tripId",
+                "index_health_sample_tripId_capability_sourceId",
+                "index_health_sample_tripId_timestamp",
+            ),
+            names,
+        )
+        db.close()
+    }
+
+    /**
+     * MIGRATION_8_9：窗口五列的类型与可空性符合 Room 导出的 9.json。
+     *
+     * - `windowStartMs` / `windowEndMs` / `sampleCount`：INTEGER / 可空；
+     * - `minValue` / `maxValue`：REAL / 可空。
+     */
+    @Test
+    fun `迁移8到9_窗口五列类型与可空性正确`() {
+        helper.createDatabase(dbName, 8).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 9, true, MIGRATION_8_9)
+
+        db.query("PRAGMA table_info(`health_sample`)").use { c ->
+            val columns = mutableMapOf<String, Pair<String, Boolean>>()
+            while (c.moveToNext()) {
+                columns[c.getString(1)] = Pair(c.getString(2), c.getInt(3) == 1)
+            }
+            assertEquals("INTEGER" to false, columns.getValue("windowStartMs"))
+            assertEquals("INTEGER" to false, columns.getValue("windowEndMs"))
+            assertEquals("REAL" to false, columns.getValue("minValue"))
+            assertEquals("REAL" to false, columns.getValue("maxValue"))
+            assertEquals("INTEGER" to false, columns.getValue("sampleCount"))
+        }
+        db.close()
+    }
+
     private companion object {
         /** v6 的 trip 表列（v6 = v3 列 + walkType + media_index.scanTrusted 无关） */
         const val TRIP_INSERT_V6 =

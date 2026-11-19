@@ -225,6 +225,38 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/**
+ * 健康样本补**聚合窗口五列**（MIGRATION_8_9，Room v8 → v9；PRD `F-WEAR-42`「落库只存聚合行」的前置）：
+ * - `windowStartMs` INTEGER：聚合窗口起点（墙钟对齐）；
+ * - `windowEndMs` INTEGER：聚合窗口终点（= 起点 + 窗口长度）；
+ * - `minValue` REAL：窗口内最低值（**仅均值窗口有意义**；其它为 null）；
+ * - `maxValue` REAL：窗口内最高值（**仅均值窗口有意义**；其它为 null）；
+ * - `sampleCount` INTEGER：窗口内参与聚合的样本条数。
+ *
+ * ## ⚠ 语义：null = **原始样本行**
+ *
+ * 五个列**全部可空** ⇒ 旧行（v8 写的原始样本）迁移后这五列一律为 null
+ * ⇒ 「窗口列为 null」即「这一行不是聚合行」⇒ **不需要**额外的标记列。
+ *
+ * ## ⚠ 只加可空列 ⇒ **不重建表**
+ *
+ * 五个新列都可空 ⇒ SQLite 的 `ALTER TABLE ... ADD COLUMN` 足够
+ * ⇒ 不走「建新表 → 抄数据 → 删旧表 → 改名」四步 ⇒ **既不丢索引也不丢行**
+ * （重建表要重��三条索引，索引名/顺序写错一个字符 ⇒ Room 校验失败 ⇒ 升级即崩溃）。
+ *
+ * ⚠ 列类型必须与 Room 导出的 9.json **affinity 逐字一致**：
+ * Kotlin `Long?` → INTEGER、`Double?` → REAL、`Int?` → INTEGER。
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `health_sample` ADD COLUMN `windowStartMs` INTEGER")
+        db.execSQL("ALTER TABLE `health_sample` ADD COLUMN `windowEndMs` INTEGER")
+        db.execSQL("ALTER TABLE `health_sample` ADD COLUMN `minValue` REAL")
+        db.execSQL("ALTER TABLE `health_sample` ADD COLUMN `maxValue` REAL")
+        db.execSQL("ALTER TABLE `health_sample` ADD COLUMN `sampleCount` INTEGER")
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -233,4 +265,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_5_6,
     MIGRATION_6_7,
     MIGRATION_7_8,
+    MIGRATION_8_9,
 )

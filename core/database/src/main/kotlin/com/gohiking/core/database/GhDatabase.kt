@@ -33,6 +33,8 @@ import com.gohiking.core.database.entity.TripEntity
  * - v7（MIGRATION_6_7）：新增 health_sample 表（健康数据落到「运动记录」，DEV §9.3 D-78）。
  * - v8（MIGRATION_7_8）：health_sample 补来源两列（`sourceId` / `sourceName`）+ `tripId` 改可空
  *   （常态采集样本不挂行程，PRD `F-WEAR-25` / `F-WEAR-35`）。
+ * - v9（MIGRATION_8_9）：health_sample 补**聚合窗口五列**（`windowStartMs` / `windowEndMs` /
+ *   `minValue` / `maxValue` / `sampleCount`，全部可空）—— 落库只存聚合行的前置（PRD `F-WEAR-42`）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  *
@@ -57,7 +59,7 @@ import com.gohiking.core.database.entity.TripEntity
         BlindWalkEntity::class,
         HealthSampleEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {

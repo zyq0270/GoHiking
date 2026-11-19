@@ -79,6 +79,16 @@ data class HealthSampleEntity(
      * ⚠ 存快照而不是回头查设备登记 —— 解绑 / 改名**不影响已写入的样本**（F-WEAR-19）。
      */
     val sourceName: String? = null,
+    /** 聚合窗口起点（epoch 毫秒）；**null = 原始样本行**（不是聚合行）。 */
+    val windowStartMs: Long? = null,
+    /** 聚合窗口终点（epoch 毫秒，= 起点 + 窗口长度）；**null = 原始样本行**。 */
+    val windowEndMs: Long? = null,
+    /** 窗口内最低值（**仅均值窗口有意义**；其它为 null）。 */
+    val minValue: Double? = null,
+    /** 窗口内最高值（**仅均值窗口有意义**；其它为 null）。 */
+    val maxValue: Double? = null,
+    /** 窗口内参与聚合的样本条数；**null = 原始样本行**。 */
+    val sampleCount: Int? = null,
 ) {
     companion object {
         /**
