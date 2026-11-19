@@ -86,6 +86,44 @@ class HealthDayGroupsTest {
     }
 
     @Test
+    fun `同一时刻 窗口行不被实时分钟行顶掉`() {
+        // ⚠⚠ 两类行会**撞键**：窗口行的时刻 = **窗口起点**，实时分钟行的时刻 = **那一分钟的分钟头**
+        //   ⇒ 同一分钟完全相同 ⇒ 若「后到的覆盖先到的」⇒ 实时分钟行（会话累计值）顶掉窗口行
+        //   ⇒ 那个窗口从落库口径里消失 ⇒ 当天合计变小、曲线取不到窗口行。
+        val windowRow = HealthSample(
+            capability = HealthCapability.STEPS,
+            value = 25.0,
+            measuredAtMs = todayStart,
+            receivedAtMs = todayStart,
+            origin = SampleOrigin.DEVICE_SNAPSHOT,
+            sourceId = "WEARABLE|huawei-watch|w1|steps",
+            windowStartMs = todayStart,
+            windowEndMs = todayStart + 30 * 60_000L,
+            sampleCount = 30,
+        )
+        val liveMinuteRow = HealthSample(
+            capability = HealthCapability.STEPS,
+            value = 1200.0, // ⚠ 会话累计值
+            measuredAtMs = todayStart,
+            receivedAtMs = todayStart,
+            origin = SampleOrigin.DEVICE_SNAPSHOT,
+            sourceId = "WEARABLE|huawei-watch|w1|steps",
+        )
+
+        val groups = buildDayGroups(
+            stored = mapOf(HealthCapability.STEPS to listOf(windowRow)),
+            live = mapOf(HealthCapability.STEPS to listOf(liveMinuteRow)),
+        )
+
+        val samples = groups[0].samples.getValue(HealthCapability.STEPS)
+        assertEquals(1, samples.size)
+        // ⚠⚠ **窗口行必须活下来**（它才是落库口径 = 当天合计 / 曲线的口径）
+        assertEquals(25.0, samples[0].value!!, 1e-9)
+        assertTrue("必须是窗口行", samples[0].isWindowRow())
+        assertEquals(25.0, dayTotalOf(samples)!!, 1e-9)
+    }
+
+    @Test
     fun `没有样本时分组为空`() {
         assertTrue(buildDayGroups(emptyMap(), emptyMap()).isEmpty())
     }

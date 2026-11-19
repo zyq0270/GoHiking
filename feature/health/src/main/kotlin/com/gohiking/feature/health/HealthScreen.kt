@@ -1,5 +1,6 @@
 package com.gohiking.feature.health
 
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -434,20 +435,31 @@ private fun DayPage(
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。
     //   ⚠ 缺测处断线（value = null ⇒ Vico 不连线）；有值的点少于 [MIN_CHART_POINTS] ⇒ 不画线。
-    val seriesByMetric = remember(group) {
+    val chartBundles = remember(group) {
         group.samples.mapNotNull { (capability, samples) ->
             capability.toMetricClass()?.let { metric ->
                 // ⚠ **步长 = 该指标的生效颗粒度**（从落库行自带的窗口长度推导 ⇒ **与落库同一份口径**）
                 //   ⚠ **不能写死 1 分钟**：库里落的是 30 分钟窗口的聚合行 ⇒ 1 分钟网格上每个窗口行
                 //     都被 29 个 null 隔开 ⇒ 连不成线 ⇒ 用户看着就是「没图」（见 [chartStepMsOf]）。
                 val stepMs = chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS
-                // ⚠⚠ **只喂同一份口径的行**（PRD `F-WEAR-44` ⑨）：
-                //   有窗口行 ⇒ 只用**与步长同长度**的那一组；一个窗口行都没有 ⇒ 才回退原始行。
-                //   ⇒ **两种粒度的行不许混在一张图里**（混了：每格取到的最后一个是分钟级原始值
-                //     ⇒ 与库里的窗口值对不上；派生量还会因此**凑不满 3 个点 ⇒ 画不出曲线**）。
-                metric to buildChartSeries(chartRowsOf(samples, stepMs), stepMs)
+                // ⚠⚠ **按指标分口径**（PRD `F-WEAR-44` ⑨⑩）：
+                //   - **可累加类**（步数 / 活动距离 / 活动卡路里）⇒ **当天累计**（最后一点 = 当天合计）；
+                //   - **率值类**（心率 / 血氧）⇒ **窗口均值曲线**（不累计）。
+                //   ⇒ 两种粒度的行**不许混在一张图里**（混了：每格取到的最后一个是分钟级原始值
+                //     ⇒ 与库里的窗口值对不上）。
+                metric to buildChartBundle(samples = samples, metric = metric, stepMs = stepMs)
             }
         }.toMap()
+    }
+    // ⚠⚠ **诊断日志**（真机可自证「为什么没线」）
+    //   ⚠ 界面只显示「有没有线」，**不显示**「为什么没有」⇒ 真机上只能靠猜
+    //   ⇒ ⇒ 每次算完曲线打一行：窗口行几个 / 喂图几个 / 点几个 / 碎成几段 / 步长多少
+    //   ⚠ **别打太频繁**：曲线在 [remember] 里按 `group` **内容**缓存 ⇒ 内容不变就不重算、不重打。
+    LaunchedEffect(chartBundles) {
+        chartBundles.values.forEach { bundle ->
+            // ⚠ **带上日期**：健康页能左右滑动切天 ⇒ 不带日期就分不清是哪一天算的
+            Log.d(CHART_LOG_TAG, "日=${group.day} ${bundle.diagnosticLine()}")
+        }
     }
     val (withData, withoutData) = entries.partition { it.hasData }
     // ⚠ 折叠状态**按天各存一份**（切天不会串）
@@ -479,7 +491,7 @@ private fun DayPage(
                         )
                     }
                     // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
-                    val points = seriesByMetric[entry.metric].orEmpty()
+                    val points = chartBundles[entry.metric]?.points.orEmpty()
                     if (points.count { it.value != null } >= MIN_CHART_POINTS) {
                         item(key = "chart-${entry.metric.name}") {
                             WearMetricChart(
@@ -611,3 +623,10 @@ private const val FALLBACK_CHART_STEP_MS: Long = 60_000L
 
 /** 「最近采集时间」的格式：时:分（数字中立格式，M4 i18n 校对）。 */
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+/**
+ * **曲线诊断日志的 tag**（真机 logcat 一眼看出「为什么没线」）。
+ *
+ * ⚠ 独立成一个 tag（不是类名）⇒ 真机上 `adb logcat -s wearable.health.chart` 就能只看这几行。
+ */
+private const val CHART_LOG_TAG: String = "wearable.health.chart"

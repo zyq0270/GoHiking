@@ -54,3 +54,35 @@ fun windowRowsOf(samples: List<HealthSample>): List<HealthSample> =
  */
 fun rawRowsOf(samples: List<HealthSample>): List<HealthSample> =
     samples.filter { !it.isWindowRow() }
+
+/**
+ * **该天该指标的「窗口增量」序列**（时间升序）—— **当天合计**与**累计曲线**的**同一份口径**。
+ *
+ * ## ⚠⚠ 为什么把它抽成这一份（PRD `F-WEAR-44` ⑩）
+ *
+ * 「当天合计」和「累计曲线」必须在界面上**显示同一个数**（同一个数在两处出现却不相等
+ * ⇒ 用户以为界面自相矛盾）⇒ ⇒ 两处必须**喂同一批行、用同一个求和顺序**
+ * ⇒ ⇒ 抽成这一份，两个口径共用。
+ *
+ * ## 口径
+ *
+ * - **参与**：**窗口行**（`windowStartMs` / `windowEndMs` 非空）⇒ 它的 `value` 是**窗口增量**；
+ * - ⚠⚠ **不参与**：**原始行**（窗口列为 NULL）⇒ 那是**会话累计值**
+ *   （驱动层把表侧每分钟增量累加成累计 ⇒ 每一行都在往上爬）
+ *   ⇒ 把它们一起求和 = 「**累计值之和**」⇒ **完全错**（真机反馈：「数值不对」）；
+ * - ⚠ **值为 null / 非有限的窗口行也剔掉**（null = 设备没上报这个量 ⇒ 不是 0）。
+ *
+ * ## ⚠ 求和顺序**钉死成时间升序**
+ *
+ * 真实管线的样本本来就是时间升序（`buildDayGroups` 排过序）⇒ **结果不变**
+ * ⇒ 但累计曲线的最后一点与当天合计**逐位相等**（浮点加法不满足结合律 ⇒ 顺序必须一样）。
+ *
+ * @return (测量时刻, 窗口增量) 列表（**时间升序**）；没有可用的窗口增量 ⇒ 空列表。
+ */
+internal fun windowDeltasOf(samples: List<HealthSample>): List<Pair<Long, Double>> =
+    windowRowsOf(samples)
+        .mapNotNull { row ->
+            val delta = row.value?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            (row.measuredAtMs ?: row.receivedAtMs) to delta
+        }
+        .sortedBy { it.first }

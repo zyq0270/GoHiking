@@ -122,16 +122,20 @@ fun buildDayEntries(
  *
  * 最后一条 = 「从会话开始到此刻的累计」⇒ 不是今天走了多少（取它 = 用户看到的又是那个错数）。
  *
+ * ## ⚠⚠ 求和的**行与顺序**都跟「累计曲线」共用一份（[windowDeltasOf]）
+ *
+ * 曲线最后一点必须 = 这个数（PRD `F-WEAR-44` ⑩「界面内部必须自洽」）
+ * ⇒ 两处**喂同一批行、用同一个求和顺序** ⇒ 抽成 [windowDeltasOf] 共用。
  * ⚠ 不读系统时钟、不碰 Compose ⇒ 可被 JVM 单测直接覆盖。
  *
  * @param samples 该天该指标的样本（任意顺序）。
  * @return 当天合计；**没有可用的窗口增量** ⇒ `null`。
  */
 fun dayTotalOf(samples: List<HealthSample>): Double? {
-    // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 先剔掉再求和
-    val deltas = windowRowsOf(samples).mapNotNull { it.value }.filter { it.isFinite() }
+    // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 已在 [windowDeltasOf] 里剔掉
+    val deltas = windowDeltasOf(samples)
     if (deltas.isEmpty()) return null
-    return deltas.sum()
+    return deltas.sumOf { it.second }
 }
 
 /**

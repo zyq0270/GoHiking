@@ -231,6 +231,45 @@ fun WearMetricTile(
 }
 
 /**
+ * **来源文字的排版口径**（`WearMetricRow` 标题行用；纯数据 ⇒ 可 JVM 单测）。
+ *
+ * @property labelWeight 指标名占标题行的宽度份额。
+ * @property sourceWeight 来源占标题行的宽度份额（**比指标名宽** ⇒ 长设备名读得全）。
+ * @property maxLines 来源最多几行（超出才省略）。
+ *
+ * ⚠ 之所以抽成**纯数据**：本模块只有 JVM 单测（没有 Robolectric / Compose UI 测试）
+ *   ⇒ 渲染层测不了 ⇒ 把「排版口径」变成**可断言的数**（见 `WearSourceLayoutTest`）。
+ */
+data class WearSourceLayout(
+    val labelWeight: Float,
+    val sourceWeight: Float,
+    val maxLines: Int,
+)
+
+/**
+ * **来源文字的排版口径**（`WearMetricRow` 用）。
+ *
+ * ## ⚠⚠ 为什么来源要占**三分之二**、且允许**两行**（所有者 2026-11-19 真机反馈）
+ *
+ * 真机反馈：「**『数据来源』那一行文字被折叠（截断）**」—— 设备名很长
+ * （"HUAWEI WATCH GT 3 Pro"）⇒ 原来来源只占**半行宽**、而且 `maxLines = 1`
+ * ⇒ 文字被截掉 ⇒ 用户**看不到这个数是哪来的**（来源是「有值 ⇒ 显示来源」这条红线的落点）。
+ *
+ * ⇒ ⇒ 来源占 **2/3** 宽（指标名只有 2~5 个字 ⇒ 让出宽度**不亏**）
+ *   并允许**两行** ⇒ 长设备名**读得全**（实在放不下才省略号）。
+ *
+ * ⚠ **不新增视觉语言**（PRD `F-WEAR-09`）：字号 / 颜色 / 位置 / 读屏文案**全都不变**
+ *   ⇒ **只放宽宽度与行数**。
+ *
+ * ⚠ **共享组件**（记录详情页「健康数据」区块也用 [WearMetricRow]）⇒ 这一处改，两处都受益。
+ */
+internal val WEAR_SOURCE_LAYOUT: WearSourceLayout = WearSourceLayout(
+    labelWeight = 1f,
+    sourceWeight = 2f,
+    maxLines = 2,
+)
+
+/**
  * **指标行**（记录详情「健康数据」区块用）。
  *
  * 形态：
@@ -299,17 +338,20 @@ fun WearMetricRow(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(WEAR_SOURCE_LAYOUT.labelWeight),
             )
             if (source != null) {
                 Text(
                     text = stringResource(CoreR.string.wear_detail_health_source, source),
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    // ⚠⚠ **来源允许两行 + 占 2/3 宽**（所有者 2026-11-19 真机反馈：
+                    //   「数据来源」那一行被折叠（截断）⇒ 长设备名读不全）
+                    //   ⇒ **只放宽宽度与行数**，字号 / 颜色 / 位置 / 读屏文案都不变（F-WEAR-09）。
+                    maxLines = WEAR_SOURCE_LAYOUT.maxLines,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.End,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(WEAR_SOURCE_LAYOUT.sourceWeight),
                 )
             }
         }

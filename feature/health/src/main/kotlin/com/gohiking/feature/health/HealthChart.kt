@@ -18,6 +18,7 @@ import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
 import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.HealthSample
 import java.time.Instant
 import java.time.ZoneId
@@ -108,9 +109,10 @@ fun chartStepMsOf(samples: List<HealthSample>): Long? {
  * - **一个窗口行都没有**（老版本的原始行）⇒ 才**回退**到原始行
  *   （步长按 1 分钟兜底 ⇒ 正好对得上原始行的粒度）⇒ 并**保留断线**（[splitAtGaps]）。
  *
- * ## ⚠ 派生量的曲线画的是「**每个窗口走了多少步**」（窗口增量）
+ * ## ⚠⚠ **率值类**（心率 / 血氧）走这条路；**可累加类**不走（PRD `F-WEAR-44` ⑩）
  *
- * ⚠⚠ **不是**当天累计曲线 —— 那是**另一份口径**（当天合计见 `dayTotalOf`）⇒ **不许**自己画成累计。
+ * 可累加类（步数 / 活动距离 / 活动卡路里）的曲线画的是「**当天累计**」
+ * ⇒ 见 [cumulativeChartSeriesOf] ⇒ **不走**本函数。
  *
  * @param samples 该指标该天的全部样本（窗口行 + 原始行）。
  * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
@@ -124,6 +126,122 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
     //   ⚠ 若没有同长度的行（理论上不会：步长就取自这些行）⇒ 返回空
     //     ⇒ **宁可不画**，也不把两种粒度混进同一张图。
     return windowRows.filter { it.windowLengthMs() == stepMs }
+}
+
+/**
+ * **可累加类（步数 / 活动距离 / 活动卡路里）的「当天累计」曲线**（PRD `F-WEAR-44` ⑩）。
+ *
+ * ## ⚠⚠ 为什么画「累计」而不是「每窗口增量」
+ *
+ * - ⚠ **界面内部必须自洽** ⇒ **曲线最后一点 = 行上那个「当天合计」**
+ *   （同一个数在两处出现却不相等 ⇒ 用户以为界面自相矛盾）；
+ * - ⚠ 「每窗口增量」在稀疏数据下**碎成几段**（真机实测 2026-11-19：当天步数只有 **7 个窗口**、
+ *   散布在 11:00~17:00 ⇒ 中间 6 个空档 ⇒ 碎成 **3 段、其中 2 段只有 1 个点**
+ *   ⇒ **一个点画不出线** ⇒ 用户看着就是「**没曲线**」）。
+ *
+ * ## 口径（与当天合计**同一份**）
+ *
+ * - **从哪批行算**：该天的**窗口行**（`value` = 窗口增量）—— 与 [dayTotalOf] **同一批**
+ *   （见 [windowDeltasOf]）；
+ * - **怎么排**：**时间升序**（累计只能按时间累加）；
+ * - **缺口怎么处理**：**照旧断线**（空档 ⇒ `value = null` ⇒ [splitAtGaps] 切开）⇒ **绝不插值**；
+ * - **最后一点**：= 全部窗口增量之和 = **当天合计**（**逐位相等** ⇒ 界面自洽）。
+ *
+ * ## ⚠ 没有窗口行 ⇒ **不画**
+ *
+ * 老版本留下的**原始行**是**会话累计值** ⇒ 把它们累加起来 = 「累计值之和」⇒ **完全错**
+ * ⇒ ⇒ 可累加类**没有窗口行就不画曲线**（宁可不画，也不画一个错的）。
+ *
+ * @param samples 该指标该天的全部样本（窗口行 + 原始行）。
+ * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
+ * @return 补齐后的序列（**时间升序**；缺测处 `value = null`）；没有窗口增量 ⇒ 空列表。
+ */
+fun cumulativeChartSeriesOf(samples: List<HealthSample>, stepMs: Long): List<HealthChartPoint> {
+    if (stepMs <= 0) return emptyList()
+    val deltas = windowDeltasOf(samples)
+    if (deltas.isEmpty()) return emptyList()
+    // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一份 [windowDeltasOf]）
+    //   ⇒ 最后一点与「当天合计」**逐位相等**（浮点加法不满足结合律 ⇒ 顺序不能差）。
+    var running = 0.0
+    val measured = deltas.map { (atMs, delta) ->
+        running += delta
+        atMs to running
+    }
+    return buildGridSeries(measured, stepMs)
+}
+
+/**
+ * **某指标那天的曲线**（含**诊断信息**；真机 logcat 一眼看出「为什么没线」）。
+ *
+ * @property metric 该指标（[MetricClass]）。
+ * @property stepMs 曲线步长（毫秒）= 该天该指标落库行里「占多数」的窗口长度。
+ * @property windowRowCount 该天该指标的**窗口行**数（= 库里那批聚合行）。
+ * @property fedRowCount 真正**喂进曲线**的行数。
+ * @property points 曲线上的点（`value = null` = 缺测 ⇒ 断线）。
+ */
+data class HealthChartBundle(
+    val metric: MetricClass,
+    val stepMs: Long,
+    val windowRowCount: Int,
+    val fedRowCount: Int,
+    val points: List<HealthChartPoint>,
+) {
+    /** **有值的点数**（null = 缺测）。 */
+    val valuePointCount: Int get() = points.count { it.value != null }
+
+    /** 缺测处切出的**段数**（每段一条线；⚠ **只有 1 个点的段画不出线**）。 */
+    val segmentCount: Int get() = points.splitAtGaps().size
+
+    /**
+     * **诊断行**（真机 logcat）。
+     *
+     * ⚠ 为什么要它：界面上「有没有线」取决于好几个数（窗口行够不够 / 点够不够 /
+     *   段是不是都只剩一个点）⇒ 真机上光看界面**猜不出**是哪一步卡住了
+     *   ⇒ ⇒ 把这几个数一次打出来 ⇒ 一眼看出「为什么没线」。
+     */
+    fun diagnosticLine(): String =
+        "指标=${metric.name} 窗口行=$windowRowCount 喂图行=$fedRowCount " +
+            "点=$valuePointCount 段=$segmentCount 步长=${stepMs}ms"
+}
+
+/**
+ * **该指标那天的曲线**（**按指标分口径**；PRD `F-WEAR-44` ⑨⑩）。
+ *
+ * - **可累加类**（步数 / 活动距离 / 活动卡路里）⇒ **当天累计**（[cumulativeChartSeriesOf]）
+ *   ⇒ 最后一点 = 当天合计；
+ * - **率值类**（心率 / 血氧 / 体温 / 压力）⇒ **窗口均值曲线**（[chartRowsOf] + [buildChartSeries]）
+ *   ⇒ **不累计**（累计心率没有意义）。
+ *
+ * @param samples 该指标该天的全部样本。
+ * @param metric 该指标（决定走哪条口径）。
+ * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
+ */
+fun buildChartBundle(
+    samples: List<HealthSample>,
+    metric: MetricClass,
+    stepMs: Long,
+): HealthChartBundle {
+    val windowRows = windowRowsOf(samples)
+    // ⚠⚠ 可累加类 ⇒ **当天累计**（PRD `F-WEAR-44` ⑩）
+    if (metric.isCumulative) {
+        val deltas = windowDeltasOf(samples)
+        return HealthChartBundle(
+            metric = metric,
+            stepMs = stepMs,
+            windowRowCount = windowRows.size,
+            fedRowCount = deltas.size,
+            points = cumulativeChartSeriesOf(samples, stepMs),
+        )
+    }
+    // ⚠ 率值类 ⇒ 窗口均值曲线（**不累计**）
+    val rows = chartRowsOf(samples, stepMs)
+    return HealthChartBundle(
+        metric = metric,
+        stepMs = stepMs,
+        windowRowCount = windowRows.size,
+        fedRowCount = rows.size,
+        points = buildChartSeries(rows, stepMs),
+    )
 }
 
 /**
@@ -155,6 +273,26 @@ fun buildChartSeries(
             (sample.measuredAtMs ?: sample.receivedAtMs) to value
         }
     }.sortedBy { it.first }
+    return buildGridSeries(measured, stepMs)
+}
+
+/**
+ * 把「(时刻, 值)」序列铺到**步长网格**上（没有样本的格子 ⇒ `null` ⇒ 断线）。
+ *
+ * ## ⚠ 为什么要有这一层（曲线与累计曲线**共用**同一套铺网格逻辑）
+ *
+ * ⚠ 缺测处**必须**是 `null`（⇒ 断线）—— 绝不能把缺测抹平成一条直线（那等于编数据）。
+ * ⇒ 铺网格是**唯一的**「时间轴补齐」实现 ⇒ 率值曲线与累计曲线**断线的口径完全一致**
+ * （否则同一页里两种曲线的「缺口」表现不一样 ⇒ 用户以为其中一条是假的）。
+ *
+ * @param measured (时刻, 值) 列表（**时间升序**）。
+ * @param stepMs 步长（毫秒）。
+ */
+private fun buildGridSeries(
+    measured: List<Pair<Long, Double>>,
+    stepMs: Long,
+): List<HealthChartPoint> {
+    if (stepMs <= 0) return emptyList()
     if (measured.isEmpty()) return emptyList()
 
     val first = measured.first().first
@@ -286,19 +424,42 @@ fun WearMetricChart(
  *
  * ⇒ 以**测量时刻**为键去重，**后到的覆盖先到的**（实时缓冲更贴近当下的真实值）。
  *
+ * ## ⚠⚠ 但**窗口行优先**（所有者 2026-11-19 真机反馈：「派生量没有曲线」）
+ *
+ * ⚠⚠ **两类行会撞键**：
+ * - **窗口行**（落库的聚合行）：`measuredAtMs` = **窗口起点**（如 11:00）；
+ * - **实时缓冲的分钟行**（驱动层的原始样本）：`measuredAtMs` = **那一分钟的分钟头**（如 11:00）。
+ *
+ * ⇒ 同一分钟**完全相同** ⇒ 「后到的覆盖先到的」会让**实时分钟行顶掉窗口行**
+ *   ⇒ 那个窗口就从「落库口径」里消失了 ⇒
+ *   ① **当天合计变小**（窗口增量被换成了会话累计值 / 或干脆没有窗口行 ⇒ 无数据）；
+ *   ② **曲线取不到窗口行**（窗口行被顶光 ⇒ 曲线回退到原始行 ⇒ 口径不一致）。
+ *
+ * ⇒ ⇒ **窗口行优先**：窗口行 = 落库口径 = 当天合计 / 曲线的口径（PRD `F-WEAR-44` ⑨）
+ *   ⇒ **不能**被会话累计值顶掉。
+ * ⚠ 同类之间（窗口行 vs 窗口行 / 原始行 vs 原始行）**仍然是后到的覆盖先到的**
+ *   （实时缓冲更贴近当下的真实值）。
+ *
  * @param stored 数据库里的历史（跨重启还在）。
  * @param live 本次会话的实时缓冲。
  * @return 按测量时刻升序的合并序列。
  */
 fun mergeHistory(stored: List<HealthSample>, live: List<HealthSample>): List<HealthSample> {
     val byTime = LinkedHashMap<Long, HealthSample>()
-    for (sample in stored) {
-        byTime[sample.measuredAtMs ?: sample.receivedAtMs] = sample
-    }
-    for (sample in live) {
-        byTime[sample.measuredAtMs ?: sample.receivedAtMs] = sample
-    }
+    for (sample in stored) mergeAt(byTime, sample)
+    for (sample in live) mergeAt(byTime, sample)
     return byTime.values.sortedBy { it.measuredAtMs ?: it.receivedAtMs }
+}
+
+/**
+ * 同一时刻的两行怎么合（⚠ **窗口行优先**；见 [mergeHistory] 的说明）。
+ */
+private fun mergeAt(byTime: MutableMap<Long, HealthSample>, sample: HealthSample) {
+    val at = sample.measuredAtMs ?: sample.receivedAtMs
+    val existing = byTime[at]
+    // ⚠⚠ 已有窗口行、来的却是原始行 ⇒ **保住窗口行**（原始行是会话累计值 ⇒ 顶掉就是错数）
+    if (existing != null && existing.isWindowRow() && !sample.isWindowRow()) return
+    byTime[at] = sample
 }
 
 /**
