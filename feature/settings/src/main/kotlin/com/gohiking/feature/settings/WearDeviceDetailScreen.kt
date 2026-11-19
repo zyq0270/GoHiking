@@ -45,8 +45,11 @@ import com.gohiking.core.designsystem.component.wear.unitText
 import com.gohiking.core.designsystem.component.wear.wearReasonFixText
 import com.gohiking.core.designsystem.component.wear.wearStatusText
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.data.repository.HealthConnection
+import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.domain.HealthSample
 
 /**
  * P-23 设备详情（WEARABLE §9.4）：设备信息 + 能力明细 + 解绑。
@@ -67,6 +70,7 @@ fun WearDeviceDetailScreen(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val known by viewModel.knownDevices.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
     var showUnbindConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -156,6 +160,12 @@ fun WearDeviceDetailScreen(
                     )
                 }
             }
+        }
+        // ---- 「连上了却一条数据都没有」⇒ 让他去点亮屏幕（PRD F-WEAR-48 真机实证） ----
+        // ⚠ 表息屏 ⇒ 业务命令一律不回包（但握手仍然通）⇒ 连接状态是「已连接」，
+        //   界面上却全是「—」⇒ 用户会以为 App 坏了 ⇒ **明确告诉用户下一步做什么**。
+        if (wakeUpHintNeeded(connection, snapshot, history, capabilities)) {
+            WearWakeUpNotice()
         }
         // ---- 设备信息 ----
         WearSectionTitle(stringResource(CoreR.string.wear_device_info_section))
@@ -332,4 +342,75 @@ private fun WearInfoRow(
             )
         }
     }
+}
+
+/**
+ * 「请点亮手表屏幕」提示条（PRD `F-WEAR-48` 真机实证）。
+ *
+ * ⚠ **表息屏 ⇒ 业务命令一律不回包**（但 RFCOMM + 握手仍然通）⇒
+ *   连接状态明明是「已连接」，界面上却全是「—」。
+ *   ⇒ 用户看到的是「App 坏了」⇒ **界面必须说清楚下一步该做什么**：点亮屏幕。
+ */
+@Composable
+private fun WearWakeUpNotice(modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = WearDeviceIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = stringResource(CoreR.string.wear_wakeup_notice_title),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(CoreR.string.wear_wakeup_notice),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 要不要提示「请点亮手表屏幕」？
+ *
+ * 四个条件**同时**成立才提示（少一个都不提示 ⇒ 不制造噪音）：
+ * 1. 连接状态 = **已连接** —— 没连上就没有「息屏」这回事；
+ * 2. 实时值**一个都没有**（心率 / 血氧 / 电量都是空）；
+ * 3. 会话内**一条样本都没有**；
+ * 4. 这台设备**声称支持**至少一项健康指标 —— 一项都不支持的设备，
+ *    下面「可用指标」那块已经说清楚了，不该再被提示「点亮屏幕」。
+ *
+ * ⚠ 纯函数（不碰 Compose / Context）⇒ 可 JVM 单测。
+ */
+internal fun wakeUpHintNeeded(
+    connection: HealthConnection,
+    snapshot: HealthSnapshot,
+    history: Map<HealthCapability, List<HealthSample>>,
+    capabilities: List<HealthCapability>,
+): Boolean {
+    if (connection.state != DeviceConnectionState.READY) return false
+    if (snapshot.heartRateBpm != null) return false
+    if (snapshot.spo2Percent != null) return false
+    if (snapshot.batteryPercent != null) return false
+    if (history.isNotEmpty()) return false
+    return capabilities.isNotEmpty()
 }

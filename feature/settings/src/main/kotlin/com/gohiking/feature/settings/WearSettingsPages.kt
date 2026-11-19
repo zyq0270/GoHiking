@@ -23,6 +23,9 @@ internal enum class SettingsPage {
 
     /** P-24 添加设备（连接流程）。 */
     CONNECTING,
+
+    /** 数据仲裁（PRD `F-WEAR-39`）：从健康设备列表进入。 */
+    ARBITRATION,
     ;
 
     /** 返回键的目标页。 */
@@ -31,6 +34,7 @@ internal enum class SettingsPage {
         DEVICES -> ROOT
         DETAIL -> DEVICES
         CONNECTING -> DEVICES
+        ARBITRATION -> DEVICES
     }
 }
 
@@ -40,11 +44,13 @@ internal fun WearSettingsSubPage(
     page: SettingsPage,
     devicesViewModel: WearDevicesViewModel?,
     pairingViewModel: WearPairingViewModel?,
+    arbitrationViewModel: WearArbitrationViewModel?,
     onBack: () -> Unit,
     onOpenDevice: () -> Unit,
     onAddDevice: () -> Unit,
     onConnected: (HealthDevice) -> Unit,
     onTurnOnCollect: () -> Unit,
+    onOpenArbitration: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (page) {
@@ -55,6 +61,7 @@ internal fun WearSettingsSubPage(
                 onOpenDevice = { onOpenDevice() },
                 onAddDevice = onAddDevice,
                 onTurnOnCollect = onTurnOnCollect,
+                onOpenArbitration = onOpenArbitration,
                 onBack = onBack,
                 modifier = modifier,
             )
@@ -71,6 +78,13 @@ internal fun WearSettingsSubPage(
             WearPairingScreen(
                 viewModel = vm,
                 onConnected = onConnected,
+                onBack = onBack,
+                modifier = modifier,
+            )
+        }
+        SettingsPage.ARBITRATION -> arbitrationViewModel?.let { vm ->
+            WearArbitrationScreen(
+                viewModel = vm,
                 onBack = onBack,
                 modifier = modifier,
             )

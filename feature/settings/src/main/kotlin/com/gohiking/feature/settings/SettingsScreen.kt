@@ -129,12 +129,22 @@ fun SettingsScreen(
             },
         )
     }
+    // 数据仲裁（F-WEAR-39）：独立的设置状态 ⇒ 独立的 ViewModel（与设备页不共用）
+    val wearArbitrationViewModel: WearArbitrationViewModel? = wearFeature?.let { f ->
+        viewModel(
+            key = "wear_arbitration",
+            factory = viewModelFactory {
+                initializer { WearArbitrationViewModel(f.health, f.settings) }
+            },
+        )
+    }
     BackHandler(enabled = page != SettingsPage.ROOT) { page = page.parent() }
     if (page != SettingsPage.ROOT) {
         WearSettingsSubPage(
             page = page,
             devicesViewModel = wearDevicesViewModel,
             pairingViewModel = wearPairingViewModel,
+            arbitrationViewModel = wearArbitrationViewModel,
             onBack = { page = page.parent() },
             onOpenDevice = { page = SettingsPage.DETAIL },
             onAddDevice = {
@@ -148,6 +158,7 @@ fun SettingsScreen(
                 page = SettingsPage.DEVICES
             },
             onTurnOnCollect = { page = SettingsPage.ROOT },
+            onOpenArbitration = { page = SettingsPage.ARBITRATION },
             modifier = modifier,
         )
         return

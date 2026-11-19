@@ -10,7 +10,9 @@ import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
+import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
+import com.gohiking.core.wearable.domain.HealthSample
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -35,6 +37,15 @@ class WearDevicesViewModel(
     val connection: StateFlow<HealthConnection> = health.connection
     val snapshot: StateFlow<HealthSnapshot> = health.snapshot
     val boundDevice: StateFlow<BoundHealthDevice?> = health.boundDevice
+
+    /**
+     * 本次会话里收到的样本（按能力分组）。
+     *
+     * ⚠ 用途：**判断「连上了却一条数据都没有」**（PRD `F-WEAR-48` 真机实证：
+     *   表息屏 ⇒ 业务命令一律不回包 ⇒ 连上是连上了，数据一条都没有）⇒
+     *   界面要**明确告诉用户去点亮屏幕**，而不是让用户以为 App 坏了。
+     */
+    val history: StateFlow<Map<HealthCapability, List<HealthSample>>> = health.history
 
     /**
      * 设置（隐私组的两个开关）。

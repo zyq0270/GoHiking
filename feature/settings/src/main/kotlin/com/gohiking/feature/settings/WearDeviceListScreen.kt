@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +58,7 @@ fun WearDeviceListScreen(
     onOpenDevice: (String) -> Unit,
     onAddDevice: () -> Unit,
     onTurnOnCollect: () -> Unit,
+    onOpenArbitration: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -111,7 +113,57 @@ fun WearDeviceListScreen(
                     Text(stringResource(CoreR.string.wear_device_add))
                 }
             }
+            // ---- 数据仲裁入口（PRD F-WEAR-39：设置 → 健康设备 → 数据仲裁） ----
+            // ⚠ **没连设备也照样能进**：这一页管的是「多个来源冲突时听谁的」，
+            //   手机自己的气压计 / 计步器 / GPS 也是候选源 ⇒ 与有没有设备无关。
+            Spacer(Modifier.height(20.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            ) {
+                WearArbitrationEntryRow(onClick = onOpenArbitration)
+            }
         }
+    }
+}
+
+/**
+ * 「数据仲裁」入口行（标题 + 一句说明 + 右箭头）。
+ *
+ * 形态与设置页根页的入口行一致（`NavigateRow`）：整行可点、右侧箭头。
+ */
+@Composable
+internal fun WearArbitrationEntryRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(CoreR.string.wear_arb_entry_title),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(CoreR.string.wear_arb_entry_desc),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

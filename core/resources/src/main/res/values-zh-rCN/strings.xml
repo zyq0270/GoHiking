@@ -851,4 +851,47 @@
     <string name="wear_privacy_identifier_desc">MAC、序列号等标识只留在本机，不导出也不上传。</string>
     <string name="wear_privacy_off_notice">健康数据采集已关闭</string>
     <string name="wear_privacy_off_notice_action">去开启</string>
+
+    <!-- 数据仲裁配置（PRD F-WEAR-39 / F-WEAR-41；DEV §9.3 D-115 ⑧） -->
+    <string name="wear_arb_page_title">数据仲裁</string>
+    <string name="wear_arb_entry_title">数据仲裁</string>
+    <string name="wear_arb_entry_desc">多个来源报同一个数据时听谁的，以及每个数值多久记一次</string>
+    <string name="wear_arb_scenario_sport">运动</string>
+    <string name="wear_arb_scenario_ambient">日常</string>
+    <string name="wear_arb_scenario_sport_desc">记录进行中用这套。</string>
+    <string name="wear_arb_scenario_ambient_desc">不记录时用这套。</string>
+    <string name="wear_arb_scenario_note">两套各改各的，互不影响。颗粒度只对之后新采的数据生效，已经记下的不会重算。</string>
+    <string name="wear_arb_strategy_label">策略</string>
+    <string name="wear_arb_strategy_fallback">按优先级取第一个有数据的</string>
+    <string name="wear_arb_strategy_median_fuse">取所有来源的中位数</string>
+    <string name="wear_arb_strategy_exclusive">只用第一个来源</string>
+    <string name="wear_arb_strategy_per_device">每台设备各出各的</string>
+    <string name="wear_arb_strategy_median_note">融合取中位数，不做平均；只有一个来源时等同于按优先级取。</string>
+    <string name="wear_arb_preference_label">优先级</string>
+    <string name="wear_arb_preference_wearable_only">只用设备</string>
+    <string name="wear_arb_preference_wearable_first">设备优先</string>
+    <string name="wear_arb_preference_phone_first">手机优先</string>
+    <string name="wear_arb_preference_none">不排序</string>
+    <string name="wear_arb_debounce_label">掉线判定</string>
+    <string name="wear_arb_debounce_10s">10 秒</string>
+    <string name="wear_arb_debounce_30s">30 秒</string>
+    <string name="wear_arb_debounce_1m">1 分钟</string>
+    <string name="wear_arb_debounce_2m">2 分钟</string>
+    <string name="wear_arb_debounce_5m">5 分钟</string>
+    <string name="wear_arb_debounce_never">不判定</string>
+    <string name="wear_arb_debounce_custom">%1$d 秒</string>
+    <string name="wear_arb_granularity_label">输出颗粒度</string>
+    <string name="wear_arb_granularity_one_minute">1 分钟</string>
+    <string name="wear_arb_granularity_thirty_minutes">30 分钟</string>
+    <string name="wear_arb_source_label">当前生效源</string>
+    <string name="wear_arb_source_none">暂无来源</string>
+    <string name="wear_arb_modified">已改</string>
+    <string name="wear_arb_reset_one">恢复缺省</string>
+    <string name="wear_arb_reset_all">恢复全部缺省</string>
+    <string name="wear_arb_reset_all_confirm">把两套场景的仲裁设置全部恢复成缺省值？</string>
+    <string name="wear_arb_device_property_note">每台设备各显示各的，不合并，也不能改。</string>
+    <string name="wear_arb_choice_title">%1$s · %2$s</string>
+    <!-- 息屏提示（PRD F-WEAR-48：表息屏 ⇒ 业务命令不回包 ⇒ 界面要告诉用户去点亮屏幕） -->
+    <string name="wear_wakeup_notice_title">请点亮手表屏幕</string>
+    <string name="wear_wakeup_notice">手表息屏时不回数据。点亮屏幕就能读到数据。</string>
 </resources>

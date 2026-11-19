@@ -853,4 +853,47 @@
     <string name="wear_privacy_identifier_desc">MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.</string>
     <string name="wear_privacy_off_notice">Health data collection is off</string>
     <string name="wear_privacy_off_notice_action">Turn on</string>
+
+    <!-- 数据仲裁配置（PRD F-WEAR-39 / F-WEAR-41；DEV §9.3 D-115 ⑧） -->
+    <string name="wear_arb_page_title">Data arbitration</string>
+    <string name="wear_arb_entry_title">Data arbitration</string>
+    <string name="wear_arb_entry_desc">When two sources report the same metric, who wins — and how often a value is recorded</string>
+    <string name="wear_arb_scenario_sport">Sport</string>
+    <string name="wear_arb_scenario_ambient">Everyday</string>
+    <string name="wear_arb_scenario_sport_desc">Used while a hike is being recorded.</string>
+    <string name="wear_arb_scenario_ambient_desc">Used when nothing is being recorded.</string>
+    <string name="wear_arb_scenario_note">The two sets are separate. A new granularity only applies to data collected from now on; what is already recorded stays as it is.</string>
+    <string name="wear_arb_strategy_label">Strategy</string>
+    <string name="wear_arb_strategy_fallback">First source with data</string>
+    <string name="wear_arb_strategy_median_fuse">Median of all sources</string>
+    <string name="wear_arb_strategy_exclusive">Only the first source</string>
+    <string name="wear_arb_strategy_per_device">One value per device</string>
+    <string name="wear_arb_strategy_median_note">Fusion takes the median of the sources, never an average. With a single source it works like “first source with data”.</string>
+    <string name="wear_arb_preference_label">Priority</string>
+    <string name="wear_arb_preference_wearable_only">Device only</string>
+    <string name="wear_arb_preference_wearable_first">Device first</string>
+    <string name="wear_arb_preference_phone_first">Phone first</string>
+    <string name="wear_arb_preference_none">No order</string>
+    <string name="wear_arb_debounce_label">Offline timeout</string>
+    <string name="wear_arb_debounce_10s">10 s</string>
+    <string name="wear_arb_debounce_30s">30 s</string>
+    <string name="wear_arb_debounce_1m">1 min</string>
+    <string name="wear_arb_debounce_2m">2 min</string>
+    <string name="wear_arb_debounce_5m">5 min</string>
+    <string name="wear_arb_debounce_never">Never</string>
+    <string name="wear_arb_debounce_custom">%1$d s</string>
+    <string name="wear_arb_granularity_label">Output granularity</string>
+    <string name="wear_arb_granularity_one_minute">1 minute</string>
+    <string name="wear_arb_granularity_thirty_minutes">30 minutes</string>
+    <string name="wear_arb_source_label">Current source</string>
+    <string name="wear_arb_source_none">No source yet</string>
+    <string name="wear_arb_modified">Changed</string>
+    <string name="wear_arb_reset_one">Restore default</string>
+    <string name="wear_arb_reset_all">Restore all defaults</string>
+    <string name="wear_arb_reset_all_confirm">Restore every arbitration setting — both scenarios — to its default?</string>
+    <string name="wear_arb_device_property_note">Each device shows its own value and values are never merged, so this cannot be changed.</string>
+    <string name="wear_arb_choice_title">%1$s · %2$s</string>
+    <!-- 息屏提示（PRD F-WEAR-48：表息屏 ⇒ 业务命令不回包 ⇒ 界面要告诉用户去点亮屏幕） -->
+    <string name="wear_wakeup_notice_title">Turn on the watch screen</string>
+    <string name="wear_wakeup_notice">A watch with its screen off does not answer. Turn the screen on to read its data.</string>
 </resources>
