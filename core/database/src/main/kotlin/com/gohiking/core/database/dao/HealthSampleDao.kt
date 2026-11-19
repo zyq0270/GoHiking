@@ -104,7 +104,7 @@ interface HealthSampleDao {
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
 
     /**
-     * **该（能力 + 来源 + 时刻）是否已落过库**（常态落库去重用）。
+     * **该（能力 + 来源 + 时刻）是否已落过库**（**任意行**：窗口行 + 老原始行都算）。
      *
      * ## ⚠ 为什么需要它
      *
@@ -115,13 +115,53 @@ interface HealthSampleDao {
      * ⚠ **不用唯一索引**：实时推流设备（戒指 1 Hz）**同一秒可能来两条**（能力 + 来源 + 时刻相同）
      * ⇒ 唯一索引会把它们**静默丢掉一条**（数据丢失）⇒ 改成**写入前查一次**。
      *
-     * @return 已存在 ⇒ true（跳过写入）；没有 ⇒ false。
+     * ## ⚠⚠ **别拿它给「窗口行」去重**（PRD `F-WEAR-42` ⑤ 的坑）
+     *
+     * 它**不区分行类型** ⇒ 老版本落下的**原始行**（`windowStartMs IS NULL`，
+     * `timestamp` = 那一分钟的**分钟头**）会**挡住同分钟起点的窗口行**
+     * ⇒ 那个窗口的聚合行**永远落不进库**。
+     * ⇒ **窗口行的去重一律用 [existsWindowAt]**（只认窗口行）。
+     *
+     * @return 已存在 ⇒ 大于 0（跳过写入）；没有 ⇒ 0。
      */
     @Query(
         "SELECT COUNT(*) FROM health_sample " +
             "WHERE capability = :capability AND sourceId = :sourceId AND timestamp = :timestamp",
     )
     suspend fun existsAt(capability: String, sourceId: String, timestamp: Long): Int
+
+    /**
+     * **该（能力 + 来源 + 窗口起点）是否已落过「窗口行」**（常态落库去重用；PRD `F-WEAR-42` ⑤）。
+     *
+     * ## ⚠⚠ 为什么必须**只认窗口行**（老原始行不挡路）
+     *
+     * ⚠⚠ **老原始行与窗口行会撞键**：
+     * - 新落库的**窗口行**：`timestamp` = **窗口起点**（如 11:00）；
+     * - 老版本落下的**原始行**（`windowStartMs IS NULL`）：`timestamp` = **那一分钟的分钟头**（如 11:00）。
+     *
+     * ⇒ 两者 `timestamp` **完全相同** ⇒ 若去重键只按 `timestamp` 算，
+     * **老原始行会把同分钟起点的窗口行挡在门外** ⇒ 那个窗口的聚合行**永远落不进库**
+     * （真机实证 2026-11-19：当天心率产出 11 个窗口、库里只有 8 个；
+     * 缺的三个窗口在库里都有**同分钟的原始行**）。
+     *
+     * ⇒ **去重只在「窗口行」之间做** ⇒ 老原始行**不参与去重、不挡路**
+     *   （老原始行**留在库里**：历史原样，且仍有分钟级信息可用）。
+     *
+     * ## ⚠ 「同一窗口不重复落」**仍然有效**
+     *
+     * ⚠ 华为每次重连都会把**同一批历史**再拉一遍 ⇒ 若窗口行之间不去重，
+     * 库会**按重连次数线性膨胀** ⇒ 本查询**只看窗口行**（`windowStartMs IS NOT NULL`）
+     * ⇒ 同一窗口第二次来时照样命中 ⇒ 不重复落。
+     *
+     * @param windowStartMs 窗口起点（窗口行的 `timestamp` 就是它）。
+     * @return 已存在**窗口行** ⇒ 大于 0；没有（**含只有老原始行的情况**）⇒ 0。
+     */
+    @Query(
+        "SELECT COUNT(*) FROM health_sample " +
+            "WHERE capability = :capability AND sourceId = :sourceId " +
+            "AND windowStartMs IS NOT NULL AND windowStartMs = :windowStartMs",
+    )
+    suspend fun existsWindowAt(capability: String, sourceId: String, windowStartMs: Long): Int
 
     /**
      * **全部**样本（常态样本 + 行程样本都算）按时间范围查（健康页画历史曲线用）。
@@ -145,4 +185,34 @@ interface HealthSampleDao {
 
     @Query("DELETE FROM health_sample")
     suspend fun clear()
+}
+
+/**
+ * **落一行「窗口行」**（常态落库的去重口径 —— **唯一出处**；PRD `F-WEAR-42` ⑤）。
+ *
+ * ## ⚠ 去重键 = (能力, 来源, **窗口起点**)，且**只认窗口行**
+ *
+ * ⚠⚠ **老原始行不挡路** —— 老版本落下的原始行（`windowStartMs IS NULL`）的 `timestamp`
+ *   = 那一分钟的**分钟头**；新落库的窗口行 `timestamp` = **窗口起点**
+ *   ⇒ 同分钟时两者 `timestamp` **完全相同**
+ *   ⇒ 若去重时把原始行也算进去 ⇒ **那个窗口的聚合行永远落不进库**（真机实证 2026-11-19：
+ *   当天心率产出 11 个窗口、库里只有 8 个，缺的三个窗口在库里都有同分钟的原始行）。
+ *   ⇒ 这里**只查窗口行**（见 [HealthSampleDao.existsWindowAt]）⇒ 老原始行不参与去重。
+ *
+ * ⚠ **同一窗口不重复落** —— 华为每次重连都会把**同一批历史**再拉一遍
+ *   ⇒ 窗口行之间**仍然去重** ⇒ 库不会按重连次数线性膨胀。
+ *
+ * ⚠ **不用唯一索引**：实时推流设备（戒指 1 Hz）**同一秒可能来两条**
+ *   ⇒ 唯一索引会把它们**静默丢掉一条**（数据丢失）⇒ 改成**写入前查一次**。
+ *
+ * @return 真的落了 ⇒ true；**同一窗口已存在** ⇒ false（跳过，**不覆盖**）。
+ */
+suspend fun HealthSampleDao.insertWindowRowIfAbsent(entity: HealthSampleEntity): Boolean {
+    // ⚠ **只有窗口行才落库**（PRD `F-WEAR-42`：原始样本只作聚合输入）
+    //   ⇒ 窗口列为空 ⇒ 压根不是窗口行 ⇒ 不落（结构上正常路径不会走到这里）
+    val windowStartMs = entity.windowStartMs ?: return false
+    // ⚠ **去重只问「窗口行」** ⇒ 老原始行不挡路（同分钟起点的窗口行照样能落进去）
+    if (existsWindowAt(entity.capability, entity.sourceId, windowStartMs) > 0) return false
+    insert(entity)
+    return true
 }

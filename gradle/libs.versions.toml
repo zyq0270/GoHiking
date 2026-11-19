@@ -56,6 +56,10 @@ coil-video = { group = "io.coil-kt.coil3", name = "coil-video", version.ref = "c
 timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
 vico-compose-m3 = { group = "com.patrykandpatrick.vico", name = "compose-m3", version.ref = "vico" }
 junit4 = { group = "junit", name = "junit", version.ref = "junit" }
+# ⚠ Robolectric：在 JVM 单测里跑**真实的 android.database.sqlite**（Room in-memory 真库真 SQL）。
+#   用它是因为本仓库的 DAO 口径（常态落库去重）必须用**真实 SQLite** 验证，
+#   而 androidTest（插桩）要真机 / 模拟器 ⇒ CI 与本地都跑不动。
+robolectric = { group = "org.robolectric", name = "robolectric", version = "4.11.1" }
 # 高德三合一：地图 + 定位 + 搜索。单独引 3dmap/search 会重复类冲突（com.amap.apis.utils.core.api.*，D-17）
 amap-combined = { group = "com.amap.api", name = "3dmap-location-search", version.ref = "amapCombined" }
 

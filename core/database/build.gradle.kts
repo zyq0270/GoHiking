@@ -27,6 +27,11 @@ android {
             assets.srcDir("$projectDir/schemas")
         }
     }
+    testOptions {
+        // ⚠ Robolectric（单测里跑**真实 Room + 真实 SQLite**）需要合并后的清单与资源
+        //   （AGP 8 下不开这个 ⇒ Robolectric 找不到清单 ⇒ 启动即失败）。
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 kotlin {
@@ -56,4 +61,11 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.junit4)
+
+    // ⚠ 单测（PRD `F-WEAR-42` ⑤）：**真实 Room + 真实 SQLite** 验常态落库的去重口径
+    //   ⇒ Robolectric 在 JVM 里跑真实的 android.database.sqlite（不用真机 / 模拟器）。
+    testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

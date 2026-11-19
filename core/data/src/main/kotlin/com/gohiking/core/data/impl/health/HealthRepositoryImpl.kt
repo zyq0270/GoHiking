@@ -18,6 +18,7 @@ import com.gohiking.core.data.repository.ImmediateFetchOutcome
 import com.gohiking.core.data.repository.immediateFetchOutcomeOf
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
+import com.gohiking.core.database.dao.insertWindowRowIfAbsent
 import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.GranularitySettings
 import com.gohiking.core.wearable.arbitration.SampleSource
@@ -222,6 +223,8 @@ class HealthRepositoryImpl @Inject constructor(
      *   ⇒ 由 [ambientPlanner] 按窗口聚合 ⇒ 每个窗口一行。
      * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
      * ⚠ **聚合不跨源**（`F-WEAR-27`）⇒ 聚合器按 (指标 × 来源) 分桶 ⇒ 手机与设备互不混算。
+     * ⚠ **去重只在「窗口行」之间做**（PRD `F-WEAR-42` ⑤）：去重键 = (能力, 来源, **窗口起点**)，
+     *   且**只认窗口行** ⇒ **老原始行不挡路**（详见 [insertWindowRowIfAbsent]）。
      */
     private fun persistAmbientSample(sample: HealthSample) {
         if (recordingActive) return
@@ -288,10 +291,19 @@ class HealthRepositoryImpl @Inject constructor(
                     // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
                     //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
                     //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
-                    //   ⚠ **去重键 = (能力, 来源, 窗口起点)** ⇒ 时间戳取窗口起点 ⇒ 正好对上。
-                    if (dao.existsAt(entity.capability, entity.sourceId, entity.timestamp) == 0) {
-                        dao.insert(entity)
+                    //   ⚠ **去重键 = (能力, 来源, 窗口起点)** 且**只认窗口行**
+                    //   ⇒ **老原始行（窗口列 NULL）不挡路**（PRD `F-WEAR-42` ⑤）
+                    //   ⇒ 但**窗口行之间仍然去重**（重连重拉同一批历史不会重复落）。
+                    if (dao.insertWindowRowIfAbsent(entity)) {
                         written++
+                    } else {
+                        // ⚠ **诊断日志**：这一行没落 ⇒ 要么「同一窗口已存在」（正常：重连重拉），
+                        //   要么「不是窗口行」（结构上到不了这里）⇒ 打出来才能查。
+                        Timber.i(
+                            "健康样本窗口落库跳过（已存在或非窗口行）：指标=%s 窗口起点=%s",
+                            entity.capability,
+                            entity.windowStartMs,
+                        )
                     }
                 }
             }.onFailure { Timber.w(it, "健康样本常态落库失败") }
