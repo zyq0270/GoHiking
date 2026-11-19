@@ -129,7 +129,7 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
 }
 
 /**
- * **可累加类（步数 / 活动距离 / 活动卡路里）的「当天累计」曲线**（PRD `F-WEAR-44` ⑩）。
+ * **可累加类（步数 / 活动距离 / 活动卡路里）的「当天累计」曲线**（PRD `F-WEAR-44` ⑩ / ⑰）。
  *
  * ## ⚠⚠ 为什么画「累计」而不是「每窗口增量」
  *
@@ -141,8 +141,11 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
  *
  * ## 口径（与当天合计**同一份**）
  *
- * - **从哪批行算**：该天的**窗口行**（`value` = 窗口增量）—— 与 [dayTotalOf] **同一批**
- *   （见 [windowDeltasOf]）；
+ * - **从哪批行算**：该天**每个窗口选一行**（= [selectedWindowRowsOf]；`value` = 窗口增量）
+ *   —— 与 [dayTotalOf] **同一批**、**同一个顺序**；
+ * - ⚠⚠ **为什么不再只算「生效来源」**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 裁定）：
+ *   「**已经落盘的数据直接读取就行啊**，**按原来的数据来源画图表就行**，**都可以叫汇总**。」
+ *   ⇒ ⇒ 换策略之前的旧来源行**照常计入**（真机步数 58 ⇒ 116）；
  * - **怎么排**：**时间升序**（累计只能按时间累加）；
  * - **缺口怎么处理**：**照旧断线**（空档 ⇒ `value = null` ⇒ [splitAtGaps] 切开）⇒ **绝不插值**；
  * - **最后一点**：= 全部窗口增量之和 = **当天合计**（**逐位相等** ⇒ 界面自洽）。
@@ -158,14 +161,15 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
  */
 fun cumulativeChartSeriesOf(samples: List<HealthSample>, stepMs: Long): List<HealthChartPoint> {
     if (stepMs <= 0) return emptyList()
-    val deltas = windowDeltasOfEffective(samples)
-    if (deltas.isEmpty()) return emptyList()
-    // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一份 [windowDeltasOf]）
+    // ⚠⚠ **每个窗口只留一行**（最新落库那条赢）⇒ 同一窗口**不双倍**、旧来源行**不丢**
+    val rows = selectedWindowRowsOf(samples)
+    if (rows.isEmpty()) return emptyList()
+    // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一份 [selectedWindowRowsOf]、同一个顺序）
     //   ⇒ 最后一点与「当天合计」**逐位相等**（浮点加法不满足结合律 ⇒ 顺序不能差）。
     var running = 0.0
-    val measured = deltas.map { (atMs, delta) ->
-        running += delta
-        atMs to running
+    val measured = rows.map { row ->
+        running += row.delta
+        row.atMs to running
     }
     return buildGridSeries(measured, stepMs)
 }
@@ -321,12 +325,14 @@ fun buildChartBundle(
     val windowRows = windowRowsOf(samples)
     // ⚠⚠ 可累加类 ⇒ **当天累计**（PRD `F-WEAR-44` ⑩）
     if (metric.isCumulative) {
-        val deltas = windowDeltasOfEffective(samples)
+        // ⚠⚠ **每个窗口只留一行**（PRD `F-WEAR-44` ⑰；最新落库那条赢）
+        //   ⇒ 喂图行数 = **被选中的窗口数**（不是窗口行总数 ⇒ 同一窗口不双倍）
+        val rows = selectedWindowRowsOf(samples)
         return HealthChartBundle(
             metric = metric,
             stepMs = stepMs,
             windowRowCount = windowRows.size,
-            fedRowCount = deltas.size,
+            fedRowCount = rows.size,
             points = cumulativeChartSeriesOf(samples, stepMs),
         )
     }
@@ -640,8 +646,28 @@ fun WearMetricChart(
  * ⚠ 同类之间（窗口行 vs 窗口行 / 原始行 vs 原始行）**仍然是后到的覆盖先到的**
  *   （实时缓冲更贴近当下的真实值）。
  *
- * @param stored 数据库里的历史（跨重启还在）。
- * @param live 本次会话的实时缓冲。
+ * ## ⚠⚠⚠ **同一个窗口、两个来源的行 ⇒ 这里就只剩一行**（PRD `F-WEAR-44` ⑰ 实测结论）
+ *
+ * ⚠ 窗口行的去重键 = `measuredAtMs` = **窗口起点**
+ * ⇒ ⇒ **同一个窗口**（`windowStartMs` 相同）的两条**不同来源**的行（例：手表 301.0 /
+ *   融合源 150.5）**测量时刻完全相同** ⇒ ⇒ **在这里就被合并掉了**（后到的那条赢）。
+ * ⇒ ⇒ ⇒ **「每个窗口选一行」的选取结果，其实由本函数决定**（不是由选行函数决定）。
+ *
+ * ## ⚠⚠⚠ 为什么**不改**这个键（改成「(时刻, 来源)」）—— 拍板结论
+ *
+ * 1. ⚠⚠ **率值类不许受影响**（PRD `F-WEAR-44` ⑰ 明令：「**不要**改率值类的取行口径」）：
+ *    改键 ⇒ 同一窗口的**多个来源行都活下来** ⇒ 心率 / 血氧的「**每源一条窗口均值线**」
+ *    会**多出线**（源切换处多一条）⇒ ⇒ **违反约束**；
+ * 2. ⚠⚠ **改键也解决不了「最新落库」的判定**：窗口行上 `receivedAtMs ≡ measuredAtMs ≡ 窗口起点`
+ *    （仲裁出口 `receivedAtMs = windowStartMs`；库里 `receivedAtMs = entity.timestamp`）
+ *    ⇒ ⇒ **唯一的信号就是列表顺序** ⇒ 改键之后 tie-break 还是会落到列表顺序
+ *    ⇒ ⇒ 只会多带副作用（率值类变 + 同源重复行的风险）；
+ * 3. ✅ **保持「取数顺序 = 落库顺序」** ⇒ 本函数的「后到的覆盖先到的」**就是**「最新落库那条赢」
+ *    ⇒ ⇒ 与 [selectedWindowRowsOf] 的 tie-break（同样以列表顺序为准）**完全一致**
+ *    ⇒ ⇒ 两处永不打架。
+ *
+ * @param stored 数据库里的历史（跨重启还在；⚠ 顺序 = `ORDER BY timestamp ASC`）。
+ * @param live 本次会话的实时缓冲（⚠ 顺序 = 到达顺序）。
  * @return 按测量时刻升序的合并序列。
  */
 fun mergeHistory(stored: List<HealthSample>, live: List<HealthSample>): List<HealthSample> {
@@ -653,6 +679,9 @@ fun mergeHistory(stored: List<HealthSample>, live: List<HealthSample>): List<Hea
 
 /**
  * 同一时刻的两行怎么合（⚠ **窗口行优先**；见 [mergeHistory] 的说明）。
+ *
+ * ⚠⚠ **同一个窗口的两个来源撞键时 ⇒ 后到的那条赢**（= **最新落库**那条）
+ * ⇒ ⇒ 与 [selectedWindowRowsOf] 的 tie-break **同一套规则**（列表顺序优先）⇒ 两处永不打架。
  */
 private fun mergeAt(byTime: MutableMap<Long, HealthSample>, sample: HealthSample) {
     val at = sample.measuredAtMs ?: sample.receivedAtMs

@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -436,16 +437,6 @@ private fun DayPage(
             }
         }.toMap()
     }
-    // ⚠⚠ **诊断日志**（真机可自证「为什么没线」）
-    //   ⚠ 界面只显示「有没有线」，**不显示**「为什么没有」⇒ 真机上只能靠猜
-    //   ⇒ ⇒ 每次算完曲线打一行：窗口行几个 / 喂图几个 / 点几个 / 碎成几段 / 步长多少
-    //   ⚠ **别打太频繁**：曲线在 [remember] 里按 `group` **内容**缓存 ⇒ 内容不变就不重算、不重打。
-    LaunchedEffect(chartBundles) {
-        chartBundles.values.forEach { bundle ->
-            // ⚠ **带上日期**：健康页能左右滑动切天 ⇒ 不带日期就分不清是哪一天算的
-            Log.d(CHART_LOG_TAG, "日=${group.day} ${bundle.diagnosticLine()}")
-        }
-    }
     // ⚠⚠ **横轴域**（PRD `F-WEAR-44` ⑫①）：当天 00:00 → 当前时刻（历史天 ⇒ 那天 23:59:59.999）
     //   ⚠ **nowMs 取一次并复用**（每次重组都取 ⇒ 图会每帧抖 ⇒ 见 [chartDomainOf] 的 KDoc）
     //   ⚠ 随 `group` 变化重算 ⇒ 数据一刷新，域的右端就跟着走到「此刻」。
@@ -468,6 +459,38 @@ private fun DayPage(
                 )
             }
         }.toMap()
+    }
+    // ⚠⚠⚠ **模型 x 域**（= 喂给 Vico 的 minX / maxX + 点数 + 一格多宽）
+    //   ⇒ 用来判「**整段域一屏看不看得全**」（2026-11-19 真机症状的根因在视口，不在数据）
+    //   ⚠ 纯逻辑（[chartModelDomainOf]）⇒ 与 Vico 的口径**同一份**（单测钉死）
+    val chartModelDomains = remember(chartLinesByMetric) {
+        chartLinesByMetric.mapValues { (_, lines) -> chartModelDomainOf(lines) }
+    }
+    // ⚠⚠ **一屏多宽**（dp）—— 只用来**估算**「一屏能看几格」
+    //   ⚠ 屏幕宽 - 图表的左右留白（[CHART_HORIZONTAL_PADDING_DP]）⇒ **近似值**
+    //   ⇒ 诊断日志里会标「屏宽dp=…」⇒ 真机上能自己核对
+    //   ⚠ `LocalConfiguration.current` 是 @Composable 读 ⇒ **不能**放进 `remember { }` 里
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val viewportWidthDp = remember(screenWidthDp) {
+        chartViewportWidthDpOf(screenWidthDp)
+    }
+    // ⚠⚠ **诊断日志**（真机可自证「为什么没线」）
+    //   ⚠ 界面只显示「有没有线」，**不显示**「为什么没有」⇒ 真机上只能靠猜
+    //   ⇒ ⇒ 每次算完曲线打一行：窗口行几个 / 喂图几个 / 点几个 / 碎成几段 / 步长多少
+    //   ⚠⚠⚠ **再追加「模型域 + 一屏看几格」**（2026-11-19 真机症状：「一屏看不全」）
+    //     ⇒ 既有字段**一个字都不改** ⇒ 只在行尾**追加**
+    //   ⚠ **别打太频繁**：曲线在 [remember] 里按 `group` **内容**缓存 ⇒ 内容不变就不重算、不重打。
+    LaunchedEffect(chartBundles, chartModelDomains) {
+        chartBundles.values.forEach { bundle ->
+            // ⚠ **带上日期**：健康页能左右滑动切天 ⇒ 不带日期就分不清是哪一天算的
+            val modelSuffix = chartModelDomains[bundle.metric]?.let { modelDomain ->
+                " " + chartViewportDiagnosticOf(
+                    modelDomain,
+                    chartViewportOf(modelDomain, viewportWidthDp.toFloat()),
+                )
+            }.orEmpty()
+            Log.d(CHART_LOG_TAG, "日=${group.day} ${bundle.diagnosticLine()}$modelSuffix")
+        }
     }
     // ⚠⚠ **全页一个图例**（PRD `F-WEAR-44` ⑫③）：该页所有指标出现过的来源
     //   ⇒ ⚠⚠ **按「设备级」去重**（所有者 2026-11-19 真机截图：同名条目挤成一团）
@@ -554,7 +577,12 @@ private fun DayPage(
                                 //   ⇒ ⚠ 两个来源**不会**撞色（真机反馈：「手表」与「汇总」同色）
                                 colorAssignments = colorAssignments,
                                 palette = palette,
-                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+                                // ⚠ 左右留白用**同一个常量** ⇒ 诊断日志里的「屏宽dp」估得准
+                                modifier = Modifier.padding(
+                                    start = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                    end = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                    bottom = 8.dp,
+                                ),
                             )
                         }
                     }

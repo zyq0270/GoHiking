@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,9 @@ import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberStart
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
+import com.patrykandpatrick.vico.core.cartesian.Zoom
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
@@ -47,6 +51,9 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.round
 
 // ————————————————————————————————————————————————————————————————————————————
 // ① 带来源的数据模型（纯逻辑 ⇒ 可 JVM 单测）
@@ -168,24 +175,36 @@ fun chartSourcePointsOf(
 }
 
 /**
- * **纯函数：可累加类 ⇒ 「生效来源」的「当天累计」曲线点**（PRD `F-WEAR-44` ⑩ / ⑫⑤）。
+ * **纯函数：可累加类 ⇒ 「当天累计」曲线点**（PRD `F-WEAR-44` ⑩ / ⑰）。
  *
- * ## ⚠ 口径（与 [dayTotalOf] **同一份**，但**只算生效来源**）
+ * ## ⚠⚠ 口径：**每个窗口选一行**（= 与 [dayTotalOf] **同一份**、**同一个顺序**）
  *
  * - ⚠⚠ **只认窗口行的增量**（原始行里是**会话累计值** ⇒ 参与求和就**完全错**）；
+ * - ⚠⚠⚠ **参与的行 = [selectedWindowRowsOf]**（= 每个 `windowStartMs` 只留**最新落库**那条）
+ *   ⇒ ⇒ ① **同一窗口不双倍**；② **换策略之前的旧来源行照常计入**（**不丢**）
+ *   ⇒ ⇒ ③ 输出**时间升序**（= 累计的累加顺序）；
  * - ⚠ **值为 null / 非有限的行剔掉**（null = 设备没上报 ⇒ 不是 0）；
- * - ⚠ 求和顺序**钉死成时间升序**（浮点加法不满足结合律 ⇒ 顺序不能差）；
- * - ⚠⚠⚠ **只算「生效来源」的行**（= 该天该指标**最新一条窗口行**的来源；见 [effectiveSourceIdOf]）
- *   —— 同一天可能混着多个来源的行（手表 + 融合源 `FUSED|fused||median`）
- *   ⇒ 而这里是**跨窗口累加** ⇒ 不筛来源就 = **跨源求和** ⇒ 违反 `F-WEAR-27`「聚合不跨源」
- *   ⇒ ⇒ **曲线末点 = 当天合计 = 生效来源那批行的和**（**逐位相等** ⇒ 界面内部自洽）。
+ * - ⚠ 求和顺序**钉死成时间升序**（浮点加法不满足结合律 ⇒ 顺序不能差）。
  *
- * ## ⚠⚠ 为什么**只画生效来源那一条**（取舍：自洽 > 多源可辨）
+ * ## ⚠⚠⚠ 为什么这里**跨源累加**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 原话裁定）
  *
- * 若每个来源各画一条「按源各自累计」的线 ⇒ 界面上那个「当天合计」**对不上任何一条线**
- * ⇒ **自相矛盾**（用户看到「合计 178」但没有一条线走到 178）
- * ⇒ ⇒ **只画生效来源那一条** ⇒ 合计与末点**逐位相等**。
- * ⚠ 其它来源的行**不画**（它们的增量**不参与**当天合计 ⇒ 画出来就是**别的口径**）。
+ * > 「**已经落盘的数据直接读取就行啊**，**按原来的数据来源画图表就行**，**都可以叫汇总**。」
+ *
+ * ⇒ ⇒ 此前本函数只算「**生效来源**」那批行（见 [effectiveSourceIdOf]）
+ *   ⇒ ⇒ 用户把步数策略从「取中位数」改成「取最大值」后，**上午那些手表来源的行被整个丢掉**
+ *   ⇒ ⇒ 曲线末点对不上「当天合计」（真机：合计 58 而不是 116）⇒ ⇒ **界面自相矛盾**。
+ * ⇒ ⇒ **改口径**：参与的行 = **每个窗口选一行** ⇒ 上午的旧来源行**照常计入**
+ *   ⇒ ⇒ **曲线末点 = 当天合计**（**逐位相等** ⇒ 界面内部自洽）。
+ *
+ * ⚠⚠ **只有这一处跨源累加**：其余「不跨源聚合」的口径（详情页分组统计等）**一个字都不许动**。
+ *
+ * ## ⚠⚠ 曲线**仍是一条**，但**每一点带着它那一段的来源**
+ *
+ * ⇒ ⇒ 画布层按「**来源切换处切段、每段用该来源色**」画（见 [gridOf] + [chartSourceLinesOf]）
+ * ⇒ ⇒ 视觉上 = 「**一条累计曲线，在来源切换处变色**」⇒ 图例里**两个来源都在**。
+ * ⚠⚠ **切换处相邻两段不共享端点**（前段止于自己的最后一点、后段起于自己的第一点）
+ *   ⇒ 中间会**断开一格** ⇒ ⇒ **这是允许的**（PRD ⑰ 原话就是「切段」）
+ *   ⇒ ⚠ **不许**为了「连上」而复制端点（那会造出库里没有的点）。
  *
  * ## ⚠ **率值类不走这里**
  *
@@ -197,43 +216,47 @@ fun chartSourceCumulativePointsOf(
     stepMs: Long,
 ): List<HealthChartSourcePoint> {
     if (stepMs <= 0) return emptyList()
-    // ⚠⚠⚠ **只算「生效来源」的行**（`F-WEAR-27`「聚合不跨源」）
-    //   ⇒ 没有生效来源 ⇒ 没有可累加的曲线（不画）
-    val effectiveSourceId = effectiveSourceIdOf(samples) ?: return emptyList()
-    val rows = windowRowsOf(samples)
-        .filter { it.sourceId == effectiveSourceId }
-        .mapNotNull { row ->
-            val delta = row.value?.takeIf { it.isFinite() } ?: return@mapNotNull null
-            Measured(
-                sourceId = row.sourceId,
-                sourceName = row.sourceName,
-                atMs = row.measuredAtMs ?: row.receivedAtMs,
-                value = delta,
-            )
-        }
-        .sortedBy { it.atMs }
+    // ⚠⚠⚠ **参与的行 = 「每个窗口选一行」**（PRD `F-WEAR-44` ⑰；口径的唯一出处 = [selectedWindowRowsOf]）
+    //   ⇒ ① 同一窗口**不双倍**（最新落库那条赢）；
+    //   ⇒ ② **换策略之前的旧来源行照常计入**（**不丢** ⇒ 真机步数回到 116 而不是 58）；
+    //   ⇒ ③ 输出的顺序 = **时间升序** ⇒ 累加顺序与 [dayTotalOf] **完全一致**。
+    val rows = selectedWindowRowsOf(samples)
+    // ⚠ 一个可用的窗口行都没有 ⇒ 没有可累加的曲线（**不画**；宁可空白也不画一个错的）
     if (rows.isEmpty()) return emptyList()
-    val points = mutableListOf<HealthChartSourcePoint>()
-    // ⚠ 网格边界 = **生效来源自己**的首末点（只有一条线 ⇒ 不存在「各来源对齐」的问题）
-    val first = rows.first().atMs
-    val last = rows.last().atMs
-    // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一批窗口行、同样的时间升序）
-    //   ⇒ 曲线末点与「当天合计」**逐位相等**（界面内部自洽）
+    // ⚠⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致
+    //   （同一批行、同样的时间升序、同样的「从 0.0 起逐个 +=」）
+    //   ⇒ 曲线末点与「当天合计」**逐位相等**（浮点加法不满足结合律 ⇒ 顺序不能差）
     var running = 0.0
     val measured = rows.map { row ->
-        running += row.value
+        running += row.delta
         Measured(row.sourceId, row.sourceName, row.atMs, running)
     }
-    points += gridOf(measured, stepMs, first, last)
-    return points.sortedBy { it.timestampMs }
+    // ⚠ 网格边界 = **被选中那些行**的首末点（只有一条累计曲线 ⇒ 不存在「各来源对齐」的问题）
+    val first = measured.first().atMs
+    val last = measured.last().atMs
+    // ⚠⚠ **每个格子带着「它实际取到的那一行」的来源**（见 [gridOf]）
+    //   ⇒ ⇒ 来源切换处 ⇒ 下一格换来源 ⇒ [chartSourceLinesOf] 自然切成两段 ⇒ 两段两色
+    return gridOf(measured, stepMs, first, last).sortedBy { it.timestampMs }
 }
 
 /**
- * 把「(时刻, 值)」序列铺到**步长网格**上（没有样本的格子 ⇒ `value = null` ⇒ 断线）。
+ * 把「(时刻, 值, 来源)」序列铺到**步长网格**上（没有样本的格子 ⇒ `value = null` ⇒ 断线）。
  *
  * ⚠ 与既有 `buildGridSeries` **同一套口径**（同一格取最后一条 ⇒ 界面与库里同一份数）。
  *
- * @param measured 该来源的 (时刻, 值) 序列（**时间升序**）。
+ * ## ⚠⚠⚠ **每个格子的来源 = 「这一格实际取到的那一行」的来源**（不再是常量）
+ *
+ * ⚠⚠ 旧实现把 `sourceId` 写死成 `measured.first().sourceId`（**整条曲线一个来源**）
+ * ⇒ ⇒ **来源切换处不会变色**（PRD `F-WEAR-44` ⑰ 画布层要求）。
+ *
+ * ⇒ ⇒ 现在改成「**跟着那一行走**」：
+ *
+ * - 一格里落了行 ⇒ 取**最后一条**（与值同一套口径）⇒ **来源也取它那一条**；
+ * - ⚠⚠ **空格子（没有行落进来）⇒ 沿用上一格的来源**
+ *   —— ⚠ **不许**算到别的来源头上：那个来源的两段会被「连起来」
+ *   ⇒ ⇒ 等于把**缺测处插值**了（既有红线：缺测绝不插值）。
+ *
+ * @param measured 该来源的 (时刻, 值) 序列（**时间升序**；每行带着**自己的来源**）。
  * @param stepMs 步长。
  * @param firstMs 网格左界（**全局**第一个点 ⇒ 各来源对齐）。
  * @param lastMs 网格右界（**全局**最后一个点）。
@@ -248,15 +271,22 @@ private fun gridOf(
     val points = mutableListOf<HealthChartSourcePoint>()
     var index = 0
     var cursor = firstMs
+    // ⚠⚠⚠ **来源跟着「这一格实际取到的那一行」走**（⚠ **不再写死成第一行的来源**）
+    //   ⇒ 来源切换处 ⇒ 下一格换来源 ⇒ 画布层切段、每段用它那段的来源色（PRD `F-WEAR-44` ⑰）
+    // ⚠ 起点 = 第一行的来源（第一格**必定**落到第一行 ⇒ 下面立刻就会被覆盖成它自己的）
+    var sourceId = measured.first().sourceId
+    var sourceName = measured.first().sourceName
     while (cursor <= lastMs) {
         var value: Double? = null
-        var sourceName = measured.first().sourceName
         while (index < measured.size && measured[index].atMs < cursor + stepMs) {
             value = measured[index].value
+            // ⚠⚠⚠ **来源跟值一起换**（值取「最后一条」⇒ 来源也取「最后一条」那一条）
+            sourceId = measured[index].sourceId
             sourceName = measured[index].sourceName
             index++
         }
-        points += HealthChartSourcePoint(cursor, value, measured.first().sourceId, sourceName)
+        // ⚠ 空格子（没有行落进来）⇒ **沿用上一格的来源**（缺测处必须断线 ⇒ 不许跨来源连起来）
+        points += HealthChartSourcePoint(cursor, value, sourceId, sourceName)
         cursor += stepMs
     }
     return points
@@ -327,19 +357,27 @@ fun chartSourceLinesOf(
 /**
  * **纯函数：样本 → 按来源分组的线**（**一站式**；按指标分口径）。
  *
- * - **可累加类**（步数 / 活动距离 / 活动卡路里）⇒ **当天累计**（⚠ **只算「生效来源」**；
- *   ⇒ 只有一条线 ⇒ 末点 = 行上那个「当天合计」）；
+ * - **可累加类**（步数 / 活动距离 / 活动卡路里）⇒ **当天累计**（⚠ **每个窗口选一行**；
+ *   ⇒ 末点 = 行上那个「当天合计」）；
  * - **率值类**（心率 / 血氧 / 体温 / 压力）⇒ **窗口均值曲线**（不累计）。
  *
  * ⚠ 率值类走 [chartRowsOf]（= PRD `F-WEAR-44` ⑨「有窗口行 ⇒ 只用窗口行」）。
  *
- * ⚠⚠ **可累加类只画「生效来源」那一条**（`F-WEAR-27`「聚合不跨源」⇒ 跨源求和违规）
- * ⇒ **其它来源的行不画**（否则界面上那个「当天合计」**对不上任何一条线** ⇒ 自相矛盾）。
+ * ## ⚠⚠ 可累加类：**一条累计曲线，来源切换处切段**（PRD `F-WEAR-44` ⑰）
+ *
+ * ⚠⚠ **参与的行 = 每个窗口选一行**（[selectedWindowRowsOf]）⇒ **跨源累加**
+ *   ⇒ ⇒ 曲线末点 = 「当天合计」（**逐位相等** ⇒ 界面自洽）。
+ * ⇒ ⇒ 但**每一点带着它那一段的来源** ⇒ [chartSourceLinesOf] 按 `sourceId` 分组
+ *   ⇒ ⇒ **同一来源的所有段 = 一条线（一个颜色）**、**不同来源 = 不同线（不同颜色）**
+ *   ⇒ ⇒ 视觉上 = 「**一条累计曲线，在来源切换处切段、每段用该来源色**」
+ *   ⇒ ⇒ **图例里两个来源都在**（[chartLegendLinesOf] 从这些线派生 ⇒ 自动就有）。
  * ⇒ 率值类**照旧**每个来源各画一条（**不涉及求和** ⇒ 没有跨源问题）。
  *
  * @param samples 该指标那天的全部样本。
  * @param metric 该指标（决定走哪条口径）。
  * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
+ *   ⚠⚠ **必须与喂进 [chartSourceCumulativePointsOf] 的是同一个步长**
+ *   （本函数**原样透传** ⇒ 网格不会错位）。
  * @param domainStartMs 域的左端。
  * @param domainEndMs 域的右端。
  */
@@ -669,7 +707,314 @@ private class ChartDataRangeProvider(
 }
 
 // ————————————————————————————————————————————————————————————————————————————
-// ④ 渲染组件
+// ④ 视口：一屏看不看得全（Vico 2.1.4 的布局算式 ⇒ 纯逻辑 ⇒ 可 JVM 单测）
+// ————————————————————————————————————————————————————————————————————————————
+
+/**
+ * **Vico 2.1.4 的「点间距」**（= **一个 x「格」**占多少 dp）。
+ *
+ * ## ⚠⚠ `javap` 实测（`compose-2.1.4.aar` → `LineCartesianLayerKt.rememberLineCartesianLayer`）
+ *
+ * 默认值 = **32.0f**（dp）⇒ ⇒ **一格至少占 32dp**。
+ *
+ * ## ⚠⚠ 为什么「一格 32dp」决定「一屏看不看得全」（2026-11-19 真机症状的根因）
+ *
+ * Vico 2.x 的横轴**不是**「按域拉伸」，而是「**一格一格铺**」：
+ *
+ * - **一格** = `xStep` = **所有点 x 差分的最大公约数**（`CartesianLayerModelKt.getXDeltaGcd`）；
+ * - **内容宽** = `格数 × 一格的宽`（`CartesianLayerDimensions$DefaultImpls.getScalableContentWidth`）；
+ * - **缩放**只能**乘**这一格的宽（`MutableCartesianLayerDimensionsKt.scale`）。
+ *
+ * ⇒ ⇒ **格数越多 ⇒ 内容越宽 ⇒ 越容易超出屏幕**
+ * ⇒ ⇒ 而超出的那部分**只能靠滑动**才看得到（= 所有者说的「还是需要滑动显示后面的时间内容」）。
+ */
+const val VICO_POINT_SPACING_DP: Float = 32f
+
+/**
+ * **Vico 2.1.4 的默认最小缩放**（= **1**）。
+ *
+ * ## ⚠⚠ `javap` 实测（`compose-2.1.4.aar` → `VicoZoomStateKt.rememberVicoZoomState` 的默认值）
+ *
+ * ```
+ * initialZoom = Zoom.fixed(1f)
+ * minZoom     = Zoom.max(Zoom.fixed(1f), Zoom.Content)
+ * maxZoom     = Zoom.max(Zoom.fixed(10f), Zoom.Content)
+ * ```
+ *
+ * ⇒ ⇒ **缩放值被 `minZoom` 夹在 ≥ 1** ⇒ **缩不下去**
+ * ⇒ ⇒ 内容宽 > 屏宽时**必然溢出屏幕**（⇒ 必须滑动才看得到后面的数据）。
+ */
+const val VICO_DEFAULT_MIN_ZOOM: Float = 1f
+
+/**
+ * **我们的最小缩放**（⚠ **允许 < 1** ⇒ 长域也能缩进一屏）。
+ *
+ * ⚠⚠ **不许改回 1**：那正是本次的根因（Vico 默认的 `minZoom = 1` 会把长域卡在屏幕外）。
+ */
+const val CHART_MIN_ZOOM: Float = 0.001f
+
+/** **我们的最大缩放**（= Vico 默认的 `10f`）。 */
+const val CHART_MAX_ZOOM: Float = 10f
+
+/**
+ * **喂给 Vico 的「模型 x 域」**（= 曲线的 minX / maxX + 点数 + 一格多宽）。
+ *
+ * ## ⚠⚠ 为什么要有它（2026-11-19 真机症状：「心率图一屏看不全」）
+ *
+ * 真机截图上心率图只看到 00:00→05:00 ⇒ **分不清**是「数据只有前 5 小时」还是「视口只有 5 小时宽」
+ * ⇒ ⇒ 把「**模型域**」和「**一屏能看几格**」一起**打出来**（诊断日志）
+ * ⇒ ⇒ 而且这两个数**纯逻辑可算** ⇒ 可 JVM 单测。
+ *
+ * @property minX 模型的 x 下界（= 最早那个点的时刻；epoch 毫秒）。
+ * @property maxX 模型的 x 上界（= 最晚那个点的时刻；epoch 毫秒）。
+ * @property pointCount 喂给 Vico 的**点数**（所有段加起来）。
+ * @property xStepMs **一格**多宽（毫秒）= 点的 x 差分的最大公约数（= Vico 的 `xStep`）。
+ */
+data class HealthChartModelDomain(
+    val minX: Double,
+    val maxX: Double,
+    val pointCount: Int,
+    val xStepMs: Double,
+) {
+    /** 域里有几「格」（= `(maxX - minX) / xStep`；= Vico 的 `xLength / xStep`）。 */
+    val stepCount: Double get() = if (xStepMs > 0.0) (maxX - minX) / xStepMs else 0.0
+
+    /** 域有多宽（毫秒）。 */
+    val lengthMs: Double get() = maxX - minX
+}
+
+/**
+ * **纯函数：按来源分组的线 → 模型 x 域**（= Vico 看到的 minX / maxX / 一格多宽）。
+ *
+ * ## ⚠⚠ 必须与 Vico **同一份口径**（否则诊断日志会说谎）
+ *
+ * - `minX` / `maxX` = 所有段的 x 的最小 / 最大（= `LineCartesianLayerModel.getMinX/getMaxX`）；
+ * - `xStep` = **所有段的 x 差分的最大公约数**
+ *   （`CartesianLayerModelKt.getXDeltaGcd` 的字节码：把各段的点**首尾相接**成一条序列
+ *   ⇒ 逐个算 `|x[i] - x[i-1]|` ⇒ 折成最大公约数）
+ *   ⚠⚠ **段与段之间那一步也算进去** ⇒ 复刻时**不能**只算段内。
+ *
+ * @param lines 每个来源一条线（[buildChartSourceLines] 的产物）。
+ */
+fun chartModelDomainOf(lines: List<HealthChartSourceLine>): HealthChartModelDomain {
+    // ⚠ **首尾相接**（Vico 的 `entries` 就是这么拼的 ⇒ 差分也跨段）
+    val xs = lines.flatMap { line -> line.series.flatMap { it.xs } }
+    if (xs.isEmpty()) {
+        return HealthChartModelDomain(minX = 0.0, maxX = 0.0, pointCount = 0, xStepMs = 0.0)
+    }
+    var previous = xs.first()
+    var gcd: Double? = null
+    for (x in xs) {
+        val delta = abs(x - previous)
+        previous = x
+        if (delta != 0.0) {
+            gcd = if (gcd == null) delta else gcdWith(gcd, delta)
+        }
+    }
+    return HealthChartModelDomain(
+        minX = xs.minOrNull() ?: 0.0,
+        maxX = xs.maxOrNull() ?: 0.0,
+        pointCount = xs.size,
+        // ⚠ Vico 的口径：一个点都没有差分时 ⇒ 1.0（不是 0 ⇒ 免得除零）
+        xStepMs = gcd ?: 1.0,
+    )
+}
+
+/**
+ * **纯函数：两个 double 的最大公约数**（复刻 Vico 的 `MathKt.gcdWith`）。
+ *
+ * ⚠ Vico 的口径（`javap` 实测 `core-2.1.4.aar` → `com.patrykandpatrick.vico.core.common.MathKt`）：
+ * 欧几里得递归 + `1e-5` 容差 + 结果**保留 4 位小数**
+ * ⇒ 我们的 x 都是**整毫秒** ⇒ 结果就是普通的整数最大公约数。
+ */
+private fun gcdWith(a: Double, b: Double): Double {
+    var x = a
+    var y = b
+    while (true) {
+        if (x < y) {
+            val swap = x
+            x = y
+            y = swap
+        }
+        if (abs(y) < GCD_TOLERANCE) break
+        val remainder = x - floor(x / y) * y
+        x = y
+        y = remainder
+    }
+    // ⚠ Vico 把结果**四舍五入到 4 位小数**（`roundToNearest(value, 4)`）
+    return round(x * GCD_DECIMALS) / GCD_DECIMALS
+}
+
+/** **最大公约数的容差**（= Vico 的 `1e-5`）。 */
+private const val GCD_TOLERANCE: Double = 1e-5
+
+/** **最大公约数保留的小数位**（= Vico 的 `roundToNearest(value, 4)`）。 */
+private const val GCD_DECIMALS: Double = 10_000.0
+
+/**
+ * **一屏能不能看全**（复刻 Vico 2.1.4 的布局算式；纯逻辑 ⇒ 可 JVM 单测）。
+ *
+ * @property stepCount 域里有几「格」。
+ * @property contentWidthDp **内容宽**（dp）= 格数 × 一格的宽（= Vico 的 `getScalableContentWidth`）。
+ * @property viewportWidthDp 一屏的宽度（dp）。
+ * @property defaultVisibleStepCount **Vico 默认缩放**（`minZoom = 1`）下一屏能看几格。
+ * @property fittedVisibleStepCount **我们的缩放**（`Zoom.Content` ⇒ 刚好铺满）下一屏能看几格。
+ * @property fittedZoom 我们的缩放值（= `Zoom.Content` = 屏宽 / 内容宽）。
+ */
+data class HealthChartViewport(
+    val stepCount: Double,
+    val contentWidthDp: Float,
+    val viewportWidthDp: Float,
+    val defaultVisibleStepCount: Double,
+    val fittedVisibleStepCount: Double,
+    val fittedZoom: Float,
+) {
+    /** Vico 默认缩放下**一屏看不看全**（心率图 = ✘ ⇒ 必须滑动才能看到后面）。 */
+    val defaultFitsOneScreen: Boolean
+        get() = defaultVisibleStepCount + FIT_EPSILON >= stepCount
+
+    /** 我们的缩放下**一屏看不看全**（= ✔ 整段域一屏看全）。 */
+    val fittedFitsOneScreen: Boolean
+        get() = fittedVisibleStepCount + FIT_EPSILON >= stepCount
+}
+
+/**
+ * **纯函数：算「一屏能不能看全」**（复刻 Vico 2.1.4 的布局算式）。
+ *
+ * ## ⚠⚠ 两条算式（都是 `javap` 实测）
+ *
+ * - **内容宽** = `格数 × 一格的宽`（`getScalableContentWidth` = `xSpacing × (xLength / xStep)`）；
+ * - **一屏能看几格** = `屏宽 ÷ (一格的宽 × 缩放)`；
+ * - **Vico 默认**：缩放被 `minZoom = 1` 夹住 ⇒ 一屏能看 `屏宽 ÷ 一格的宽` 格；
+ * - **我们的**（`Zoom.Content` = 屏宽 ÷ 内容宽）⇒ 一屏**正好**装下全部格数。
+ *
+ * @param domain 模型 x 域（[chartModelDomainOf] 的产物）。
+ * @param viewportWidthDp 一屏的宽度（dp）。
+ * @param pointSpacingDp 一格多宽（dp；默认 = Vico 的 32dp）。
+ */
+fun chartViewportOf(
+    domain: HealthChartModelDomain,
+    viewportWidthDp: Float,
+    pointSpacingDp: Float = VICO_POINT_SPACING_DP,
+): HealthChartViewport {
+    val stepCount = domain.stepCount
+    val contentWidthDp = (stepCount * pointSpacingDp).toFloat()
+    // ⚠ Vico 默认缩放（= 1，被 `minZoom` 夹住）⇒ 一格就是一个「点间距」宽
+    val defaultVisibleStepCount =
+        if (pointSpacingDp > 0f) (viewportWidthDp / pointSpacingDp).toDouble() else 0.0
+    // ⚠ 我们的缩放：`Zoom.Content` = 屏宽 ÷ 内容宽 ⇒ **内容正好铺满一屏**
+    val fittedZoom = if (contentWidthDp > 0f) viewportWidthDp / contentWidthDp else 1f
+    val fittedVisibleStepCount =
+        if (pointSpacingDp > 0f) (viewportWidthDp / (pointSpacingDp * fittedZoom)).toDouble() else 0.0
+    return HealthChartViewport(
+        stepCount = stepCount,
+        contentWidthDp = contentWidthDp,
+        viewportWidthDp = viewportWidthDp,
+        defaultVisibleStepCount = defaultVisibleStepCount,
+        fittedVisibleStepCount = fittedVisibleStepCount,
+        fittedZoom = fittedZoom,
+    )
+}
+
+/**
+ * **纯函数：一屏能看到的 x 范围**（毫秒）。
+ *
+ * ⚠⚠ **这是「按布局算式算出来的」，不是从 Vico 里读出来的**
+ * ——Vico 的 `CartesianDrawingContext.getVisibleXRange` 只在**绘制时**存在
+ * ⇒ 组合期**取不到** ⇒ ⇒ **不猜**，只按同一套算式算（并在这里写明）。
+ *
+ * @param domain 模型 x 域。
+ * @param visibleStepCount 一屏能看几格（[chartViewportOf] 给的）。
+ */
+fun chartVisibleRangeMsOf(
+    domain: HealthChartModelDomain,
+    visibleStepCount: Double,
+): LongRange {
+    if (domain.pointCount == 0) return 0L..0L
+    val start = domain.minX.toLong()
+    val end = (domain.minX + visibleStepCount * domain.xStepMs)
+        .coerceAtMost(domain.maxX)
+        .toLong()
+    return start..end
+}
+
+/**
+ * **诊断后缀**（真机 logcat；**追加**在既有诊断行**后面** ⇒ 既有字段一个字都不改）。
+ *
+ * ⚠⚠ 「可见范围」是**按布局算式算出来的**，**不是**从 Vico 里读出来的
+ * （Vico 只在绘制时才有那个值 ⇒ 取不到 ⇒ **不猜**）。
+ *
+ * @param domain 模型 x 域。
+ * @param viewport 一屏的信息（[chartViewportOf] 的产物）。
+ * @param zone 时区（默认系统时区；与横轴刻度**同一份**口径）。
+ */
+fun chartViewportDiagnosticOf(
+    domain: HealthChartModelDomain,
+    viewport: HealthChartViewport,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val defaultRange = chartVisibleRangeMsOf(domain, viewport.defaultVisibleStepCount)
+    val fittedRange = chartVisibleRangeMsOf(domain, viewport.fittedVisibleStepCount)
+    return "模型域=${hmOf(domain.minX, zone)}→${hmOf(domain.maxX, zone)} " +
+        "模型点=${domain.pointCount} 格=${domain.stepCount.toInt()} " +
+        "内容宽dp=${viewport.contentWidthDp.toInt()} 屏宽dp=${viewport.viewportWidthDp.toInt()} " +
+        "默认可见=${hmOf(defaultRange.first.toDouble(), zone)}→" +
+        "${hmOf(defaultRange.last.toDouble(), zone)}(${viewport.defaultVisibleStepCount.toInt()}格) " +
+        "可见=${hmOf(fittedRange.first.toDouble(), zone)}→" +
+        "${hmOf(fittedRange.last.toDouble(), zone)}(${viewport.fittedVisibleStepCount.toInt()}格)"
+}
+
+/**
+ * **纯函数：epoch 毫秒 → `HH:mm`**（诊断日志用；与横轴刻度**同一份**格式）。
+ */
+private fun hmOf(epochMs: Double, zone: ZoneId): String =
+    Instant.ofEpochMilli(epochMs.toLong())
+        .atZone(zone)
+        .format(CANVAS_HM_FORMAT)
+
+/** 「一屏看全」判定的容差（浮点比较用）。 */
+private const val FIT_EPSILON: Double = 1e-6
+
+/**
+ * **图表的左右留白**（dp；= 页面给图表留的边距）。
+ *
+ * ⚠ 只用来**估算「一屏多宽」**（诊断日志里的「屏宽dp=…」）
+ * ⇒ **必须与页面里那条 `padding` 一致** ⇒ 所以页面那边也用这个常量。
+ */
+const val CHART_HORIZONTAL_PADDING_DP: Int = 36
+
+/**
+ * **轴刻度的「安全余量」**（dp；图表右边留的缝）。
+ *
+ * ## ⚠⚠ 为什么要有它（缩放 < 1 时的副作用）
+ *
+ * ⚠ Vico 的首/末刻度是**居中**画在域的端点上的 ⇒ 它有一半会**探出**绘图区
+ * ⇒ Vico 会给它留 `刻度宽 ÷ 2` 的边距 ⇒ 但**缩放 < 1 时那个边距也被一起缩小**
+ * （`MutableCartesianLayerDimensionsKt.scale` 把 5 个值全乘一遍）
+ * ⇒ ⇒ 末刻度会**探出画布** ⇒ 被切掉（= 所有者 22:35 截图里的「05:0x 被右缘切掉」）。
+ *
+ * ## ⚠⚠ 为什么只留 **4dp**（而不是「刻度半宽」）
+ *
+ * 按 Vico 的算式推：缩放后末刻度的右沿**仍在画布内约 12dp**（心率那种长域）
+ * ⇒ **留 4dp 就够** ⇒ 曲线照样铺满整宽（少掉的那点宽度肉眼看不见）。
+ *
+ * ⚠ 宁可少留也别多留：留太多 ⇒ 曲线右边空一截 ⇒ 用户会说「没铺满」。
+ */
+const val CHART_RIGHT_INSET_DP: Float = 4f
+
+/**
+ * **纯函数：估算「一屏多宽」**（dp）。
+ *
+ * ⚠ **近似值**（屏幕宽 - 图表左右留白）⇒ 只用来判「一屏能看几格」这种粗判
+ * ⇒ 真机上可以在诊断日志的「屏宽dp=…」里核对。
+ *
+ * @param screenWidthDp 屏幕宽（dp）。
+ */
+fun chartViewportWidthDpOf(screenWidthDp: Int): Float =
+    (screenWidthDp - CHART_HORIZONTAL_PADDING_DP).toFloat()
+
+// ————————————————————————————————————————————————————————————————————————————
+// ⑤ 渲染组件
 // ————————————————————————————————————————————————————————————————————————————
 
 /**
@@ -694,6 +1039,18 @@ private data class FlatSeries(
  * 2. **折线下方填成面积**（用**折线同色**、低透明度；底 = **y 轴基线 0**）；
  * 3. ⚠ **颜色 = 设备**（不是指标、也不是 channel）—— 同一台设备的所有段**一个颜色**；
  * 4. ⚠ **图例**（颜色 → 来源名；名字走 [wearSourceLabel] ⇒ 与别处的来源名**同一份口径**）。
+ *
+ * ## ⚠⚠⚠ 五、**整段 x 域一屏看全**（2026-11-19 22:35 真机截图：「还是需要滑动显示后面的时间内容」）
+ *
+ * ⚠⚠ **根因不在数据、也不在横轴范围，而在 Vico 的缩放默认值**（`javap` 实测 ⇒ 见 [VICO_POINT_SPACING_DP]）：
+ *
+ * - Vico 2.x 的横轴是「**一格一格铺**」的（1 格 = 32dp）；
+ * - 默认 `minZoom = 1` ⇒ **缩不下去** ⇒ 内容宽（格数 × 32dp）> 屏宽时**溢出屏幕**；
+ * - ⇒ 心率图（45 格 = 1440dp）一屏只放得下约 10 格 ⇒ **后面的数据在屏外 ⇒ 必须滑动**。
+ *
+ * ⇒ ⇒ **自己接管缩放与滑动**（`zoomState` / `scrollState`）：
+ * `initialZoom = Zoom.Content`（内容刚好铺满一屏）**且** `minZoom` 允许 **< 1**
+ * ⇒ ⇒ **整段 x 域一屏看全、曲线铺满整宽、不需要滑动**。
  *
  * ## ⚠⚠ 颜色为什么「跨指标一致」
  *
@@ -770,6 +1127,59 @@ fun WearMetricChartCanvas(
         domainStartDay != domainEndDay || (firstPointDay != null && firstPointDay != lastPointDay)
     }
     val axisFormat = if (spansDays) CANVAS_DATE_TIME_FORMAT else CANVAS_HM_FORMAT
+    // ⚠⚠⚠ **自己接管缩放状态**（Vico 2.1.4 的默认缩放 ⇒ 长域永远塞不进一屏 ⇒ 必须滑动才看得到后面）
+    //
+    // ⚠⚠⚠ `javap` 实测的**根因**（`compose-2.1.4.aar` → `VicoZoomStateKt.rememberVicoZoomState`）：
+    //
+    // ```
+    // initialZoom = Zoom.fixed(1f)
+    // minZoom     = Zoom.max(Zoom.fixed(1f), Zoom.Content)
+    // maxZoom     = Zoom.max(Zoom.fixed(10f), Zoom.Content)
+    // ```
+    //
+    // 而横轴是「**一格一格铺**」的（[VICO_POINT_SPACING_DP] = 32dp / 格）：
+    //
+    // - 内容宽 = `格数 × 32dp`（`getScalableContentWidth`）；
+    // - 缩放值被 `minZoom` 夹在 **≥ 1** ⇒ **缩不下去**；
+    // - ⇒ 内容宽 > 屏宽时**必然溢出屏幕** ⇒ 屏外那部分**只能滑动**才看得到。
+    //
+    // ⇒ 真机对上了（2026-11-19 22:35 截图）：
+    // - **心率**：00:00→22:30 = 45 格 × 32dp = **1440dp** ≫ 屏宽（约 324dp）
+    //   ⇒ 一屏只放得下约 **10 格**（00:00→05:00）⇒ **后面的数据在屏外**；
+    // - **步数**：15:00→18:45 = 7.5 格 × 32dp = 240dp < 屏宽 ⇒ 恰好一屏看全（所以它「看起来正常」）。
+    //
+    // ✅ **修法**：`initialZoom = Zoom.Content`（=「缩到内容刚好放下」）
+    //   **且** `minZoom` 允许 **< 1**（默认的 1 正是把长域卡在屏外的那一刀）。
+    // ⚠ `Zoom` 对象必须 `remember`（`rememberVicoZoomState` 拿它们当 `remember` 的 key
+    //   ⇒ 每次重组都新建 ⇒ 状态被反复重建）。
+    val minZoom = remember { Zoom.fixed(CHART_MIN_ZOOM) }
+    val maxZoom = remember { Zoom.max(Zoom.fixed(CHART_MAX_ZOOM), Zoom.Content) }
+    val zoomState = rememberVicoZoomState(
+        // ⚠ **不给手势缩放**：用户捏一下 `overridden` 就会置位 ⇒ 再也回不到「一屏看全」
+        //   ⇒ 与其让用户把图捏坏，不如**始终**保持「整段域一屏看全」。
+        zoomEnabled = false,
+        // ⚠⚠ **默认就缩到「内容刚好铺满一屏」** ⇒ 整段 x 域一屏看全 ⇒ **不用滑动**
+        initialZoom = Zoom.Content,
+        // ⚠⚠ **必须允许 < 1**（默认的 `minZoom = 1` 会把长域夹在屏幕外 ⇒ 这就是本次的根因）
+        minZoom = minZoom,
+        // ⚠ 上界照抄 Vico 默认（10f），但**不许低于 Content** ⇒ 短域也能铺满整宽
+        maxZoom = maxZoom,
+    )
+    // ⚠ **不给图表吃横向滑动**：
+    //   ① 内容已经一屏放得下 ⇒ 可滑距离 = 0（`getMaxScrollDistance` = 内容宽 - 屏宽 ⇒ 负数 ⇒ 夹成 0）；
+    //   ② 更重要：图表的 `ScrollableState` 会**吃掉横向拖动** ⇒ 抢走健康页「左右切天」的滑动。
+    val scrollState = rememberVicoScrollState(scrollEnabled = false)
+    // ⚠⚠⚠ **轴刻度「探出画布」的补偿**（缩放 < 1 时才有 ⇒ 域越长越明显）
+    //
+    // ⚠⚠ Vico 2.1.4 的副作用（`javap` 实测）：缩放 < 1 时
+    //   `MutableCartesianLayerDimensionsKt.scale` 把 **5 个值全乘一遍**
+    //   （xSpacing + 4 个 padding）⇒ **轴为首/末刻度留的边距也被缩小**
+    //   ⇒ 而首/末刻度是**居中**画在域的端点上的 ⇒ **探出绘图区**
+    //   ⇒ 探出的那一半落在**画布外** ⇒ 被切掉
+    //   （= 所有者 22:35 截图里的「05:0x 被屏幕右缘切掉」⇒ **不能再来一次**）。
+    //
+    // ⇒ ⇒ **右边留一条小缝**（[CHART_RIGHT_INSET_DP]）⇒ 末刻度有地方放
+    //   ⇒ 曲线照样铺满整宽（缝只有 4dp ⇒ 肉眼看不出来）。
     // ⚠ **图例不在这里画**（Vico 自带的 `Legend` **由图表自己画** ⇒ 画不到图表外面
     //   ⇒ 做不到「**全页只有一个图例**」）⇒ 页面级图例见 [HealthChartLegend]（同一份配色 ⇒ 颜色对得上）。
     val producer = remember { CartesianChartModelProducer() }
@@ -814,9 +1224,16 @@ fun WearMetricChartCanvas(
                 //   ⇒ 页面级图例见 [HealthChartLegend]（⚠ 用**同一份**配色 ⇒ 颜色对得上）。
             ),
             modelProducer = producer,
+            // ⚠⚠⚠ **缩放 / 滑动状态自己接管**（Vico 默认的 `minZoom = 1` ⇒ 长域卡在屏外 ⇒ 必须滑动）
+            //   ⇒ 详见上面 [VICO_POINT_SPACING_DP] 与 `zoomState` 的注释。
+            scrollState = scrollState,
+            zoomState = zoomState,
             modifier = modifier
                 .fillMaxWidth()
-                .height(heightDp),
+                .height(heightDp)
+                // ⚠⚠ **右边留一条小缝**（装探出绘图区的那个末刻度 ⇒ 缩放 < 1 时才需要）
+                //   ⚠ 缝只有 4dp ⇒ 曲线照样铺满整宽（见 [CHART_RIGHT_INSET_DP]）
+                .padding(end = CHART_RIGHT_INSET_DP.dp),
         )
     }
 }

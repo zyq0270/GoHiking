@@ -42,13 +42,14 @@ class HealthDayTotalTest {
         value: Double,
         capability: HealthCapability = HealthCapability.STEPS,
         windowMs: Long = halfHour,
+        sourceId: String = "WEARABLE|huawei-watch|w1|steps",
     ) = HealthSample(
         capability = capability,
         value = value,
         measuredAtMs = atMs,
         receivedAtMs = atMs,
         origin = SampleOrigin.DEVICE_SNAPSHOT,
-        sourceId = "WEARABLE|huawei-watch|w1|steps",
+        sourceId = sourceId,
         sourceName = "HUAWEI WATCH GT 3 Pro",
         windowStartMs = atMs,
         windowEndMs = atMs + windowMs,
@@ -140,6 +141,28 @@ class HealthDayTotalTest {
     }
 
     // ------------------------------------------------------------------ 健康页组装
+
+    @Test
+    fun `换策略之前的旧来源行照常计入当天合计`() {
+        // ⚠⚠⚠ **新口径**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 裁定）：
+        //   「**已经落盘的数据直接读取就行啊**，**按原来的数据来源画图表就行**，**都可以叫汇总**」
+        //   ⇒ 上午只有**手表来源**的窗口**不许**被丢掉（真机：58 而不是 116）。
+        val group = groupOf(
+            windowRow(todayStart, 116.0, sourceId = "WEARABLE|huawei-watch|w1|steps"),
+            windowRow(todayStart + halfHour, 58.0, sourceId = "FUSED|fused||median"),
+        )
+
+        val entries = buildDayEntries(
+            group = group,
+            display = MetricDisplay(stepsUnit = "步"),
+        )
+
+        assertEquals(
+            "⚠⚠ 两个窗口都计入（116 + 58）",
+            "174",
+            entries.single { it.metric == MetricClass.STEPS }.value,
+        )
+    }
 
     @Test
     fun `健康页的步数当天合计只算窗口行`() {

@@ -13,30 +13,33 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * **「当天合计」与「当天累计曲线」只算「生效来源」**（PRD `F-WEAR-44` ⑫⑤ / `F-WEAR-27`「聚合不跨源」）。
+ * **「生效来源」这套口径的现状** + **「当天合计 / 累计曲线」的新口径**（PRD `F-WEAR-44` ⑰）。
  *
- * ## ⚠⚠ 为什么需要这份测试
+ * ## ⚠⚠ 为什么这份测试改了（所有者 2026-11-19 原话裁定）
  *
- * 落库只存**仲裁后的出口行** ⇒ 一行 = **一个来源的一个窗口**的聚合值
- * ⇒ ⚠ **同一天同一指标可能有多个来源的行**：
+ * > 「**(a) 保持「取最大」。** 但**为什么会不计入已有数据**？**已经落盘的数据直接读取就行啊**，
+ * > **按原来的数据来源画图表就行**，**都可以叫汇总**。」
  *
- * | 时刻 | 来源 | 说明 |
- * |---|---|---|
- * | 11:00 / 12:30 | `WEARABLE\|huawei-watch\|…\|steps` | 当时仲裁选的是**手表** |
- * | 15:00 / 15:30 / 16:00 | `FUSED\|fused\|\|median` | 用户改成「多源取中位数」⇒ **融合源自成一个来源** |
+ * ⇒ 此前「当天合计」与「当天累计曲线」都只算「**生效来源**」（= 当天**最新一条**窗口行的来源）
+ * ⇒ ⇒ 用户把步数策略从「取中位数」改成「取最大值」后，**当天上午那些手表来源的行被整个丢掉**
+ * ⇒ ⇒ 合计变小（**真机：步数 58 而不是 116**）⇒ ⇒ **这不对**。
+ * ⇒ ⇒ ⇒ **新口径**：**每个窗口选一行**（= `selectedWindowRowsOf`；最新落库那条赢）
+ *   ⇒ ⇒ 上午的旧来源行**照常计入**（**不丢**）⇒ ⇒ 同一窗口**不双倍**。
  *
- * ⇒ 「当天合计」（**跨窗口求和**）与「当天累计曲线」（**跨窗口累加**）都会**跨源**
- * ⇒ ⇒ **跨源求和 = 跨源聚合** ⇒ 违反 `F-WEAR-27` / `F-WEAR-28`「绝不跨源相加」
- * ⇒ ⇒ ⇒ 两者都**只算「生效来源」的行**（= **最新一条窗口行**的来源）。
+ * ## ⭐ 这份测试现在钉死的六件事
  *
- * ## ⭐ 这份测试钉死的六件事
- *
- * 1. **生效来源 = 最新那条窗口行的来源**（不是最早那条 ⇒ 见末尾的反向验证）；
- * 2. **当天合计 = 生效来源那批行的和**（**不含**其它来源的行）；
- * 3. **累计曲线末点 = 当天合计**（**逐位相等** ⇒ 界面内部自洽）；
+ * 1. ⚠ **生效来源**这个概念**还在**（= 最新那条窗口行的来源；画布层按来源分段时仍要看它）
+ *    ⇒ 但它**不再决定合计**；
+ * 2. ⚠⚠ **当天合计 = 每个窗口选一行之后的和**（**上午的旧来源行照常计入**）；
+ * 3. ⚠⚠ **累计曲线末点 = 当天合计**（**逐位相等** ⇒ 界面内部自洽）；
  * 4. ⚠ **单来源时与旧行为逐位相等**（浮点加法**顺序不变** ⇒ **零行为变化**）；
- * 5. **没有窗口行 ⇒ 不给值 / 不画曲线**（既有口径不许被带坏）；
+ * 5. ⚠ **没有窗口行 ⇒ 不给值 / 不画曲线**（既有口径不许被带坏）；
  * 6. ⚠ **率值类（心率 / 血氧）照旧**：每个来源各画一条**窗口均值**线（**不涉及求和** ⇒ 没有跨源问题）。
+ *
+ * ## ⚠ 画布层的累计曲线（`chartSourceCumulativePointsOf`）**由另一条 lane 改**
+ *
+ * ⚠ 画布层要按「来源切换处切段、每段用该来源色」⇒ 它的口径由**画布 lane**接着改
+ * ⇒ ⇒ 本类里与画布层相关的断言**只保留与新口径不冲突的那些**（率值类 / 单来源 / 无窗口行）。
  */
 class HealthEffectiveSourceTest {
 
@@ -134,8 +137,8 @@ class HealthEffectiveSourceTest {
     /** 融合源那三行的和（**生效来源**那批行）；⚠ 用 fold 算（加法顺序与实现一致 ⇒ 逐位可比）。 */
     private val fusedSum: Double = listOf(0.51, 1.02, 5.43).fold(0.0) { acc, v -> acc + v }
 
-    /** ⚠ **全部来源**混着求和（= 旧口径 = **跨源求和** ⇒ 违规）。 */
-    private val crossSourceSum: Double =
+    /** ⚠ **新口径**：每个窗口选一行之后的和（= **全部窗口**都计入 ⇒ 上午的旧来源行**不丢**）。 */
+    private val selectedSum: Double =
         listOf(25.0, 48.0, 0.51, 1.02, 5.43).fold(0.0) { acc, v -> acc + v }
 
     // ——————————————————————————————— 生效来源 ———————————————————————————————
@@ -199,18 +202,18 @@ class HealthEffectiveSourceTest {
     // ——————————————————————————————— 当天合计 ———————————————————————————————
 
     @Test
-    fun `当天合计只算生效来源那批行`() {
+    fun `当天合计按每个窗口选一行 上午的旧来源行照常计入`() {
         val total = dayTotalOf(mixedSources)!!
 
         assertEquals(
-            "当天合计 = 生效来源（融合源）那三行的和",
-            fusedSum,
+            "⚠⚠ 每个窗口各选一行 ⇒ 五个窗口**全都**计入（上午的手表行不丢）",
+            selectedSum,
             total,
             0.0,
         )
         assertNotEquals(
-            "⚠ 绝不能是全部来源混着求和（跨源求和 = 违规）",
-            crossSourceSum,
+            "⚠⚠ 绝不能是「只算生效来源」那批行（真机看到的 58 / 6.96 就是这么来的）",
+            fusedSum,
             total,
             0.0,
         )
@@ -226,7 +229,7 @@ class HealthEffectiveSourceTest {
             ),
         )!!
 
-        assertEquals(fusedSum, total, 0.0)
+        assertEquals(selectedSum, total, 0.0)
     }
 
     @Test
@@ -247,48 +250,50 @@ class HealthEffectiveSourceTest {
     @Test
     fun `累计曲线末点等于当天合计 逐位相等`() {
         val total = dayTotalOf(mixedSources)!!
-        val last = chartSourceCumulativePointsOf(mixedSources, halfHour)
+        // ⚠⚠ 口径层（`cumulativeChartSeriesOf`）= 画布层那条累计曲线的**数据来源**
+        //   ⇒ 画布层怎么切段都不影响「末点 = 合计」这个不变量。
+        val last = cumulativeChartSeriesOf(mixedSources, halfHour)
             .last { it.value != null }
             .value!!
 
         // ⚠⚠ **逐位相等**（不是「约等于」）⇒ 界面上同一个数出现两处必须完全一样
         assertEquals(total, last, 0.0)
-        assertEquals(fusedSum, last, 0.0)
+        assertEquals(selectedSum, last, 0.0)
     }
 
     @Test
-    fun `累计曲线只画生效来源那一条`() {
-        val points = chartSourceCumulativePointsOf(mixedSources, halfHour)
+    fun `累计曲线的每个点都带着它的来源`() {
+        // ⚠⚠ 画布层要按「来源切换处切段、每段用该来源色」⇒ **每一点的来源必须算准**
+        //   ⇒ 这一份（[selectedWindowRowsOf]）是唯一出处。
+        val selected = selectedWindowRowsOf(mixedSources)
 
-        // ⚠⚠ **其它来源的行不画**（否则界面上那个「当天合计」对不上任何一条线 ⇒ 自相矛盾）
         assertEquals(
-            "只有生效来源的点",
-            setOf(fusedSourceId),
-            points.map { it.sourceId }.toSet(),
+            "上午两行是手表、下午三行是融合源",
+            listOf(watchSourceId, watchSourceId, fusedSourceId, fusedSourceId, fusedSourceId),
+            selected.map { it.sourceId },
         )
         assertEquals(
-            "累计值 = 0.51 → 1.53 → 6.96",
-            listOf(0.51, 1.02, 5.43).runningFold(0.0) { acc, v -> acc + v }.drop(1),
-            points.mapNotNull { it.value },
+            "累计值 = 25 → 73 → 73.51 → 74.53 → 79.96",
+            listOf(25.0, 48.0, 0.51, 1.02, 5.43).runningFold(0.0) { acc, v -> acc + v }.drop(1),
+            selected.runningFold(0.0) { acc, row -> acc + row.delta }.drop(1),
         )
     }
 
     @Test
-    fun `可累加类的曲线只出一条线`() {
-        val lines = buildChartSourceLines(
-            samples = mixedSources,
-            metric = MetricClass.STEPS,
-            stepMs = halfHour,
-            domainStartMs = dayStart,
-            domainEndMs = at(hm(23, 0)),
-        )
+    fun `可累加类的曲线是一条累计曲线 末点等于当天合计`() {
+        // ⚠ 累计曲线**仍是一条线**（不是每个来源各一条）⇒ 只是**按来源切换处切段**
+        //   ⇒ 口径层给的是**一条**序列 + 每点的来源。
+        val points = cumulativeChartSeriesOf(mixedSources, halfHour)
 
-        assertEquals("只有一条线（生效来源）", 1, lines.size)
-        assertEquals(fusedSourceId, lines.first().sourceId)
+        assertEquals(
+            "五个被选中的窗口 ⇒ 五个有值的点",
+            5,
+            points.count { it.value != null },
+        )
         // ⚠⚠ 末点 = 行上那个「当天合计」
         assertEquals(
             dayTotalOf(mixedSources)!!,
-            lines.first().series.flatMap { it.ys }.last(),
+            points.last { it.value != null }.value!!,
             0.0,
         )
     }
@@ -413,24 +418,30 @@ class HealthEffectiveSourceTest {
     // ——————————————————————————————— 反向验证 ———————————————————————————————
 
     @Test
-    fun `反向验证 取最早那条的来源会算出另一个数`() {
+    fun `反向验证 取最早那条会算出另一个数`() {
         // ⚠⚠ 这条断言是「反向验证」的**永久钉子**：
-        //   若把「生效来源」实现成**最早**那条（= 手表）⇒ 当天合计会变成 73.0
-        //   ⇒ 上面的「当天合计只算生效来源那批行」等断言**全部失败** ⇒ 改坏了立刻被抓住。
+        //   若把「每个窗口选一行」实现成**只算最早那批行**（= 手表）⇒ 当天合计会变成 73.0
+        //   ⇒ 上面的「当天合计按每个窗口选一行」等断言**全部失败** ⇒ 改坏了立刻被抓住。
         val earliestSourceTotal = 25.0 + 48.0
 
         val total = dayTotalOf(mixedSources)!!
 
         assertNotEquals(
-            "生效来源必须是最新的那条（取最早会得到 73）",
+            "⚠⚠ 必须计入全部被选中的窗口（只算最早那批会得到 73）",
             earliestSourceTotal,
             total,
             0.0,
         )
         assertNotEquals(
-            "生效来源必须是最新的那条（取最早会得到 73）",
+            "⚠⚠ 必须计入全部被选中的窗口（只算最早那批会得到 73）",
             earliestSourceTotal,
-            chartSourceCumulativePointsOf(mixedSources, halfHour).last { it.value != null }.value!!,
+            cumulativeChartSeriesOf(mixedSources, halfHour).last { it.value != null }.value!!,
+            0.0,
+        )
+        assertNotEquals(
+            "⚠⚠ 绝不能退回「只算生效来源那批行」（真机看到的 58 / 6.96 就是这么来的）",
+            fusedSum,
+            total,
             0.0,
         )
     }

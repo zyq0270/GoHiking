@@ -390,23 +390,29 @@ class HealthChartCanvasTest {
     }
 
     @Test
-    fun `可累加类只画生效来源那一条`() {
-        // ⚠ 步数：来源 A 两行（10 + 20）、来源 B 一行（5）⇒ **生效来源 = B**（最新那条）
+    fun `可累加类的合计按每个窗口选一行 跨来源照常计入`() {
+        // ⚠ 步数：来源 A 两行（10 + 20）、来源 B 一行（5）⇒ **三个窗口各一行** ⇒ 全部计入 = 35
         val rows = listOf(
             windowRow(HealthCapability.STEPS, atSlot(0), 10.0, sourceId = sourceA),
             windowRow(HealthCapability.STEPS, atSlot(1), 20.0, sourceId = sourceA),
             windowRow(HealthCapability.STEPS, atSlot(2), 5.0, sourceId = sourceB),
         )
 
-        val points = chartSourceCumulativePointsOf(rows, halfHour)
-
-        // ⚠⚠ **只画生效来源**（= 最新那条所在的来源 B）⇒ 来源 A 的行**不画**
-        //   （否则界面上那个「当天合计」对不上任何一条线 ⇒ 自相矛盾）
-        assertEquals("只有生效来源的点", setOf(sourceB), points.map { it.sourceId }.toSet())
-        assertEquals("来源 B 自己的累计 = 5", listOf(5.0), points.mapNotNull { it.value })
+        // ⚠⚠⚠ **新口径**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 裁定）：
+        //   **每个窗口选一行**（最新落库那条赢）⇒ **换策略之前的旧来源行照常计入**
+        //   ⇒ **不再只算「生效来源」那批行**（真机：步数 58 而不是 116）。
+        assertEquals("三个窗口各一行 ⇒ 全部计入", 35.0, dayTotalOf(rows)!!, 0.0)
         // ⚠⚠ **曲线末点 = 行上那个「当天合计」**（**逐位相等** ⇒ 界面内部自洽）
-        assertEquals(5.0, dayTotalOf(rows)!!, 0.0)
-        assertEquals(dayTotalOf(rows)!!, points.last { it.value != null }.value!!, 0.0)
+        assertEquals(
+            35.0,
+            cumulativeChartSeriesOf(rows, halfHour).last { it.value != null }.value!!,
+            0.0,
+        )
+        // ⚠⚠ 每一个点都带着它的来源（画布层按「来源切换处切段、每段用该来源色」）
+        assertEquals(
+            listOf(sourceA, sourceA, sourceB),
+            selectedWindowRowsOf(rows).map { it.sourceId },
+        )
     }
 
     @Test

@@ -30,13 +30,14 @@ class HealthChartCumulativeTest {
         value: Double,
         capability: HealthCapability = HealthCapability.STEPS,
         windowMs: Long = halfHour,
+        sourceId: String = "WEARABLE|huawei-watch|w1|steps",
     ) = HealthSample(
         capability = capability,
         value = value,
         measuredAtMs = atMs,
         receivedAtMs = atMs,
         origin = SampleOrigin.DEVICE_SNAPSHOT,
-        sourceId = "WEARABLE|huawei-watch|w1|steps",
+        sourceId = sourceId,
         sourceName = "HUAWEI WATCH GT 3 Pro",
         windowStartMs = atMs,
         windowEndMs = atMs + windowMs,
@@ -123,6 +124,33 @@ class HealthChartCumulativeTest {
         assertEquals(25.0, points[0].value!!, 1e-9)
         assertEquals(59.0, points[3].value!!, 1e-9)
         assertEquals("缺测处断线 ⇒ 两段", 2, points.splitAtGaps().size)
+    }
+
+    @Test
+    fun `多来源时 累计曲线末点仍等于当天合计 逐位相等`() {
+        // ⚠⚠⚠ **新口径**（PRD `F-WEAR-44` ⑰）：**每个窗口选一行**
+        //   ⇒ 换策略之前的旧来源行**照常计入**（真机：步数 58 而不是 116）
+        //   ⇒ ⇒ 累计曲线**仍是一条线**，但**每一点带着它的来源**（画布层按来源切段）。
+        val samples = listOf(
+            windowRow(t0, 25.0, sourceId = "WEARABLE|huawei-watch|w1|steps"),
+            windowRow(t0 + halfHour, 48.0, sourceId = "WEARABLE|huawei-watch|w1|steps"),
+            windowRow(t0 + 2 * halfHour, 34.0, sourceId = "FUSED|fused||median"),
+        )
+
+        val total = dayTotalOf(samples)!!
+        val last = cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value!!
+
+        assertEquals("三个窗口各一行 ⇒ 全部计入", 107.0, total, 0.0)
+        assertEquals(total, last, 0.0)
+        assertEquals(
+            "每一点带着它的来源",
+            listOf(
+                "WEARABLE|huawei-watch|w1|steps",
+                "WEARABLE|huawei-watch|w1|steps",
+                "FUSED|fused||median",
+            ),
+            selectedWindowRowsOf(samples).map { it.sourceId },
+        )
     }
 
     @Test
