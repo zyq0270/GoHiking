@@ -29,12 +29,27 @@ interface HealthSampleDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(items: List<HealthSampleEntity>)
 
-    /** 某次行程的全部样本，按设备时间轴升序（导出用） */
-    @Query("SELECT * FROM health_sample WHERE tripId = :tripId ORDER BY timestamp ASC")
+    /**
+     * 某次行程的全部样本，按设备时间轴升序（导出用）。
+     *
+     * ⚠⚠ 排序键 = **`(timestamp ASC, id ASC)`**（2026-11-20 补）：窗口行的 `timestamp`
+     *   = **窗口起点** ⇒ **同一窗口、不同来源的多行时间戳完全相同**
+     *   ⇒ 而「**每个窗口选一行**」（PRD `F-WEAR-44` ⑰）要判「哪一条是**最新落库**的」
+     *   ⇒ ⚠ 窗口行上**没有落库时刻**信号 ⇒ 只能靠**顺序**表达
+     *   ⇒ `id` = **自增主键** = **插入顺序** = **落库顺序**
+     *   ⇒ ⇒ 加 `, id ASC` ⇒ **列表里较后的那条 = 较晚落库的那条**（口径确定）。
+     * ⚠ 少了这个 `id ASC` ⇒ SQLite 在并列行上的顺序**不作保证**（取决于查询计划 / 索引）
+     *   ⇒ 将来任何「每窗口选一行」的用法都会**偶发选错**。
+     */
+    @Query("SELECT * FROM health_sample WHERE tripId = :tripId ORDER BY timestamp ASC, id ASC")
     suspend fun byTripId(tripId: String): List<HealthSampleEntity>
 
-    /** 记录详情页「健康数据」区块的数据源（曲线 + 实时刷新） */
-    @Query("SELECT * FROM health_sample WHERE tripId = :tripId ORDER BY timestamp ASC")
+    /**
+     * 记录详情页「健康数据」区块的数据源（曲线 + 实时刷新）。
+     *
+     * ⚠⚠ 排序键同样是 **`(timestamp ASC, id ASC)`** —— 理由见 [byTripId]。
+     */
+    @Query("SELECT * FROM health_sample WHERE tripId = :tripId ORDER BY timestamp ASC, id ASC")
     fun observeByTripId(tripId: String): Flow<List<HealthSampleEntity>>
 
     /**
@@ -106,8 +121,12 @@ interface HealthSampleDao {
     )
     suspend fun ambientSummaryBySource(fromMs: Long, toMs: Long): List<HealthSourceSummaryRow>
 
-    /** 全部常态样本（不挂行程），按时间轴升序（健康板块「最近采集」用）。 */
-    @Query("SELECT * FROM health_sample WHERE tripId IS NULL ORDER BY timestamp ASC")
+    /**
+     * 全部常态样本（不挂行程），按时间轴升序（健康板块「最近采集」用）。
+     *
+     * ⚠⚠ 排序键同样是 **`(timestamp ASC, id ASC)`** —— 理由见 [byTripId]。
+     */
+    @Query("SELECT * FROM health_sample WHERE tripId IS NULL ORDER BY timestamp ASC, id ASC")
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
 
     /**
