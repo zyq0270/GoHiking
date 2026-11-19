@@ -233,7 +233,42 @@ interface HealthRepository {
      * @param toMs 结束时刻（含，epoch 毫秒）。
      */
     suspend fun ambientHealthSamples(fromMs: Long, toMs: Long): List<HealthAmbientSample>
+
+    /**
+     * **常态落库完成**信号（PRD `F-WEAR-44` ⑦）。
+     *
+     * ## 它解决什么
+     *
+     * 健康页的曲线**从数据库读历史** ⇒ 页面显示的必须是「**已经落库**」的行。
+     * ⚠ 而落库发生在**连接就绪之后**（取数 → 聚合 → 写库）⇒
+     *   「连接一就绪就重读」读到的**还是写库之前**的库 ⇒ 页面永远停在旧数据
+     *   ⇒ **库里明明有几百行、页面却空白**（2026-11-19 真机实测：库里 554 行、页面全空）。
+     * ⇒ ⇒ 必须有一个「**这一轮取数已经落库了**」的信号 ⇒ 收到就重读一次。
+     *
+     * ## ⚠ 一轮 = 一次取数带来的那批落库（**不是**一行一次）
+     *
+     * ⚠ 一轮取数会落下**很多行**（多个指标 × 多个窗口）⇒ 若一行发一次信号
+     *   ⇒ 界面要重读几百次库 ⇒ 白跑、还把界面搅乱。
+     * ⇒ 本流**已经去抖**：一轮只发**一个**信号（见 `core/data/arbitration/AmbientPersistCoalescer`）。
+     *
+     * ⚠ **时机**：信号只在**写库真正完成之后**发（不是取数开始时发）⇒ 否则还是读在写库之前。
+     *
+     * ⚠ 默认实现是**空流**（没有落库能力的实现方 ⇒ 界面照常按自己的节奏读库）。
+     */
+    val ambientPersisted: Flow<AmbientPersistRound>
+        get() = emptyFlow()
 }
+
+/**
+ * **一轮常态落库完成**（PRD `F-WEAR-44` ⑦）。
+ *
+ * @property completedAtMs 本轮**最后一次落库完成**的时刻（epoch 毫秒）。
+ * @property rows 本轮落库的**行数**（诊断用；恒 > 0 ⇒ 「这轮确实写了东西」）。
+ */
+data class AmbientPersistRound(
+    val completedAtMs: Long,
+    val rows: Int,
+)
 
 /**
  * 某个数据类的**按来源分组**摘要（[HealthRepository.healthSummaryBySource] 的一组）。

@@ -1,9 +1,11 @@
 package com.gohiking.core.data.impl.health
 
 import com.gohiking.core.data.arbitration.AmbientFetchLoop
+import com.gohiking.core.data.arbitration.AmbientPersistCoalescer
 import com.gohiking.core.data.arbitration.AmbientRowPlanner
 import com.gohiking.core.data.arbitration.arbitrationConfig
 import com.gohiking.core.data.arbitration.deviceHealthSource
+import com.gohiking.core.data.repository.AmbientPersistRound
 import com.gohiking.core.data.repository.BoundHealthDevice
 import com.gohiking.core.data.repository.HealthAmbientSample
 import com.gohiking.core.data.repository.HealthConnection
@@ -183,6 +185,21 @@ class HealthRepositoryImpl @Inject constructor(
         scenario = GranularityScenario.AMBIENT,
     )
 
+    /**
+     * **常态落库的轮次合并器**（PRD `F-WEAR-44` ⑦）。
+     *
+     * ⚠ 一轮取数会落下**很多行**（多个指标 × 多个窗口）⇒ 由它**并成一个信号**
+     *   ⇒ 界面收到一次就重读一次库（而不是几百次）。
+     */
+    private val persistCoalescer = AmbientPersistCoalescer(scope = scope)
+
+    /**
+     * **常态落库完成**信号（PRD `F-WEAR-44` ⑦）—— 落库**真正完成**之后才发。
+     *
+     * ⚠ 健康页的曲线读的是**库** ⇒ 页面要看到最新数据 ⇒ 必须等「这轮已经落库」的信号。
+     */
+    override val ambientPersisted: Flow<AmbientPersistRound> = persistCoalescer.rounds
+
     init {
         // ⚠ 设置里的「日常套」覆盖 ⇒ 解析出**生效颗粒度** ⇒ 换给计算器
         //   （⚠ 只对新数据生效；已落库的行不动 ⇒ 见 [AmbientRowPlanner.applySettings]）
@@ -250,6 +267,7 @@ class HealthRepositoryImpl @Inject constructor(
             return
         }
         scope.launch(Dispatchers.IO) {
+            var written = 0
             runCatching {
                 val dao = db.healthSampleDao()
                 for (entity in rows) {
@@ -271,9 +289,16 @@ class HealthRepositoryImpl @Inject constructor(
                     //   ⚠ **去重键 = (能力, 来源, 窗口起点)** ⇒ 时间戳取窗口起点 ⇒ 正好对上。
                     if (dao.existsAt(entity.capability, entity.sourceId, entity.timestamp) == 0) {
                         dao.insert(entity)
+                        written++
                     }
                 }
             }.onFailure { Timber.w(it, "健康样本常态落库失败") }
+            // ⚠⚠ **写库真正完成之后**才发信号（PRD `F-WEAR-44` ⑦）
+            //   ⚠ 发在「取数开始时」⇒ 界面读在写库之前 ⇒ 拿到的还是旧库 ⇒ 等于没做。
+            //   ⚠ 一轮取数落很多行 ⇒ 由合并器**并成一轮**（见 [AmbientPersistCoalescer]）。
+            if (written > 0) {
+                persistCoalescer.onPersisted(atMs = System.currentTimeMillis(), rows = written)
+            }
         }
     }
 
