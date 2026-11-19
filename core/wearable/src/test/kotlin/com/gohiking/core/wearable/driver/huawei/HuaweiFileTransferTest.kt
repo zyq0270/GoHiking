@@ -100,14 +100,99 @@ class HuaweiFileTransferTest {
             HuaweiFileTransfer.HuaweiFileNameEncoding.HEX,
         )
         assertArrayEquals(
-            hex("010f") + "736c6565705f73746174652e62696e".toByteArray(Charsets.US_ASCII),
+            hex("010f") + "736C6565705F73746174652E62696E".toByteArray(Charsets.US_ASCII),
             hexVariant,
         )
         assertEquals(2 + 30, hexVariant.size)
-        // ⚠ hex 串本身（工具函数）不变
+        // ⚠ hex 串本身（工具函数）不变 —— ⚠ **大写**（官方 `ego.c(String)` = 大写 hex）
         assertEquals(
-            "736c6565705f73746174652e62696e",
+            "736C6565705F73746174652E62696E",
             HuaweiFileTransfer.encodeFileNameHex("sleep_state.bin"),
+        )
+    }
+
+    @Test
+    fun `文件名 hex 串是大写 官方 ego c String 是大写`() {
+        // ⚠⚠ 官方 `ego.java:125-143`：`ego.c(String)` = UTF-8 字符串 → **大写** hex 串
+        //   （`ego.a(byte[])` = 字节 → **大写** hex 串）
+        // ⇒ ⇒ 探针里那个 HEX 变体按**大写**发（才和官方中间产物一致）
+        assertEquals(
+            "736C6565705F73746174652E62696E",
+            HuaweiFileTransfer.encodeFileNameHex("sleep_state.bin"),
+        )
+        // ⚠⚠ **反向断言**：**不是**小写
+        assertFalse(
+            HuaweiFileTransfer.encodeFileNameHex("sleep_state.bin")
+                .contains("736c6565705f73746174652e62696e"),
+        )
+        // ⚠ **不影响 RAW**（默认官方口径：载荷里是**原始字节** ⇒ 大小写根本不存在）
+        assertArrayEquals(
+            hex("010f") + "sleep_state.bin".toByteArray(Charsets.UTF_8),
+            HuaweiFileTransfer.fileInfoPayload(HuaweiFileTransfer.FILE_NAME_SLEEP_STATE),
+        )
+    }
+
+    @Test
+    fun `ego e int 是变长的 类型 14 只有 1 字节`() {
+        // ⚠⚠ 官方 `ego.java:12-25`：`ego.e(int)` = **变长**（整字节、去前导 0）
+        assertArrayEquals(hex("0e"), HuaweiFileTransfer.egoEBytes(14))
+        assertArrayEquals(hex("0f"), HuaweiFileTransfer.egoEBytes(15))
+        assertArrayEquals(hex("00"), HuaweiFileTransfer.egoEBytes(0))
+        assertArrayEquals(hex("ff"), HuaweiFileTransfer.egoEBytes(255))
+        // ⚠ 类型 ≥ 256 ⇒ **2 字节**（⇒ 那时 `0F 02 00 0E` 才自洽）
+        assertArrayEquals(hex("0100"), HuaweiFileTransfer.egoEBytes(256))
+        // ⚠⚠ **反向断言**：**不是**定长 2 字节大端（那是 `ego.a(int)`）
+        assertFalse(HuaweiFileTransfer.egoEBytes(14).contentEquals(hex("000e")))
+        // ⚠ 一字节宽度下，类型 TLV = **`0F 02 0E`**（3 字节）
+        assertArrayEquals(
+            hex("0f020e"),
+            HuaweiFileTransfer.getFilePayload(14, fileTypeBytes = 1),
+        )
+    }
+
+    @Test
+    fun `0x2C01 的五个变体载荷逐字节对得上`() {
+        val fileName = HuaweiFileTransfer.FILE_NAME_SLEEP_STATE
+        val rawName = "sleep_state.bin".toByteArray(Charsets.UTF_8)
+
+        // ⚠ ① 空载荷
+        assertArrayEquals(ByteArray(0), HuaweiFileTransfer.commonFilePayloadEmpty())
+        // ⚠ ② 只带文件类型（`0F 02 0E` ⇒ **1 字节**类型）
+        assertArrayEquals(hex("0f020e"), HuaweiFileTransfer.commonFilePayloadWithType(14))
+        // ⚠ ③ 只带文件名（`01 0F` + **原始字节**）
+        assertArrayEquals(hex("010f") + rawName, HuaweiFileTransfer.commonFilePayloadWithFileName(fileName))
+        // ⚠ ④ 文件类型 + 文件名
+        assertArrayEquals(
+            hex("0f020e") + hex("010f") + rawName,
+            HuaweiFileTransfer.commonFilePayloadWithTypeAndFileName(14, fileName),
+        )
+        // ⚠ ⑤ 官方 legacy 形状（`myo.java:694-723`：文件名在前 + `02 01 <type>`）
+        assertArrayEquals(
+            hex("010f") + rawName + hex("02010e"),
+            HuaweiFileTransfer.commonFilePayloadLegacy(fileName, 14),
+        )
+        // ⚠⚠ **反向断言**：legacy 那条的**类型 TLV 标签是 `0x02`**（不是 `0x0F`）
+        assertFalse(
+            HuaweiFileTransfer.commonFilePayloadLegacy(fileName, 14)
+                .contentEquals(hex("010f") + rawName + hex("0f020e")),
+        )
+        // ⚠ 命令字 = **service 44** / command 1
+        assertEquals(44, HuaweiFileTransfer.SERVICE_ID_COMMON_FILE)
+        assertEquals(0x2C01, HuaweiFileTransfer.COMMAND_COMMON_FILE_GET)
+    }
+
+    @Test
+    fun `0x0A01 睡眠形态的区间载荷是 17 字节`() {
+        val payload = HuaweiFileTransfer.getFilePayloadWithTimeRangeSleep(0x01020304, 0x05060708)
+
+        // ⚠⚠ 官方 `muc.java:233-248`（`muc.a` ← `mub.java:374` 的 `type==2`）
+        assertEquals(17, payload.size)
+        assertArrayEquals(hex("020101830c040401020304050405060708"), payload)
+        // ⚠⚠ **反向断言**：**不是** PeriodRRI 那条（`muc.d`）
+        assertFalse(payload.contentEquals(hex("0201048f0c100401020304110405060708")))
+        assertFalse(
+            HuaweiFileTransfer.getFilePayloadWithTimeRange(0x01020304, 0x05060708)
+                .contentEquals(payload),
         )
     }
 

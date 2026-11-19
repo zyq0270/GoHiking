@@ -1,0 +1,488 @@
+package com.gohiking.core.wearable.driver.huawei
+
+import com.gohiking.core.wearable.domain.DeviceConnectionState
+import com.gohiking.core.wearable.domain.DeviceIdentity
+import com.gohiking.core.wearable.domain.HealthDevice
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import timber.log.Timber
+import java.io.IOException
+
+/**
+ * **探针的「怎么等回包」「什么时候跑」「跑几次」** —— oracle 独立复审点名的三个阻塞问题。
+ *
+ * ## ⭐ 这组测试要钉死的红线
+ *
+ * 1. ⭐⭐ **B1｜「有回包」只认「同一个 service」的帧**
+ *    - 表侧会**主动推帧**（心跳 / 推送）⇒ 「读到第一帧就返回」会把心跳当成回包
+ *      ⇒ ⇒ 探针每一步都会记「有回包」⇒ **判决实验当场失效**；
+ *    - ⇒ 判据 = **`(frame.command ushr 8) == 被探步的 serviceId`**；
+ *    - ⇒ ⚠ **不要求命令字完全相等**（表可能用同 service 的另一个命令字回应）。
+ * 2. ⭐⭐ **B2｜探针排在正式下载之后**（**正式流程不被探针污染**）
+ *    + 步超时 **2 s**、总预算 **≤ 60 s**（⇒ 不长时间占着帧锁）。
+ * 3. ⭐⭐ **B3｜「跑过」= 「跑过**且至少有一条回包**」**
+ *    ⇒ 表没醒时**下次连接再试**；表醒着时**仍只跑一次**。
+ * 4. ⭐ **④｜触发条件 = `10.10` == true || `coreSleepNewFileSupport()` == true**
+ *    ⇒ 否则 **service 44（`0x2C01`）那 5 步可能根本不跑**。
+ * 5. ⭐ **⑤｜`fileTransferProbeEnabled` 是「实例字段」**（⚠ 不是全局 `var`）。
+ *
+ * ## ⚠ 反向验证（**改动必须让这些测试变红**）
+ *
+ * - 把 B1 的 **service 过滤**去掉 ⇒ ① 必红（心跳会被当成回包）；
+ * - 把 B3 的**复位**去掉 ⇒ ④ 必红（第二次连接不再跑探针）；
+ * - 把探针**挪回正式下载之前** ⇒ ③ 必红（命令顺序反了）。
+ */
+class HuaweiFileTransferProbeGuardTest {
+
+    @Before
+    fun setUp() {
+        // ⚠⚠ 「探针跑过了没」是**进程级**标志 ⇒ 每个用例前都要复位
+        //   （否则「跑过」的判定会顺序依赖地漏到别的用例）。
+        HuaweiHealthDriver.resetFileTransferProbeRanForTest()
+    }
+
+    // ------------------------------------------------------------------ B1｜怎么等回包
+
+    @Test
+    fun `B1 心跳帧不算回包 探针必须继续等 同 service 的帧才算有回包`() = runTest {
+        val channel = ProbeScriptChannel { index, _ ->
+            if (index == 0) {
+                listOf(encryptedFrame(HEARTBEAT_COMMAND), encryptedFrame(SAME_SERVICE_COMMAND))
+            } else {
+                emptyList()
+            }
+        }
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val report = session.runFileTransferProbe()
+
+        val first = report.results.first { it.id == "P1" }
+        // ⚠⚠ **同 service 的帧 ⇒ 判「有回包」**
+        assertTrue("同 service 的帧必须算「有回包」", first.responded)
+        // ⚠⚠ **反向断言**：回包**必须**是那个同 service 的帧，**不是**心跳
+        //   （去掉 service 过滤 ⇒ 这里会拿到心跳 ⇒ 必红）
+        assertEquals(SAME_SERVICE_COMMAND, first.responseCommand)
+        // ⚠ **探针必须继续等** ⇒ 两帧都被读走了
+        assertEquals(
+            listOf(HEARTBEAT_COMMAND, SAME_SERVICE_COMMAND),
+            channel.readCommands.take(2),
+        )
+    }
+
+    @Test
+    fun `B1 只有心跳没有同 service 的帧 判无回包并写明跳过了几帧`() = runTest {
+        val channel = ProbeScriptChannel { index, _ ->
+            if (index == 0) listOf(encryptedFrame(HEARTBEAT_COMMAND)) else emptyList()
+        }
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val capture = ProbeLogCapture()
+        Timber.plant(capture)
+        val report = try {
+            session.runFileTransferProbe()
+        } finally {
+            Timber.uproot(capture)
+        }
+
+        val first = report.results.first { it.id == "P1" }
+        assertFalse("心跳不算回包", first.responded)
+        assertNull(first.responseCommand)
+        // ⚠⚠ **日志必须写明「只收到别的帧：跳过 N 帧」**
+        //   （⇒ 明天一眼能分清「表完全不理我们」与「表回了但不是我们这条命令的回包」）
+        val line = capture.probeLineOf("P1")
+        assertTrue(
+            "日志里没有「只收到别的帧」：" + line + "｜全部日志：" + capture.lines.toString(),
+            line.contains("只收到别的帧"),
+        )
+        assertTrue("日志里没有「跳过 1 帧」：" + line, line.contains("跳过 1 帧"))
+        assertTrue("日志里没有「无回包」：" + line, line.contains("无回包"))
+    }
+
+    @Test
+    fun `B1 同 service 的另一个命令字也算有回包 不要求命令字相等`() = runTest {
+        // ⚠⚠ 表**可能用同一个 service 的另一个命令字回应**（这里 `0x0A05` 应答 `0x0A02`）
+        //   ⇒ ⇒ 若要求命令字完全相等 ⇒ **会误判成「无回包」** ⇒ ⇒ 不许那么判。
+        val channel = ProbeScriptChannel { index, _ ->
+            if (index == 0) listOf(encryptedFrame(0x0A05)) else emptyList()
+        }
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val report = session.runFileTransferProbe()
+
+        val first = report.results.first { it.id == "P1" }
+        assertTrue("同 service 的另一个命令字也算「有回包」", first.responded)
+        assertEquals(0x0A05, first.responseCommand)
+    }
+
+    @Test
+    fun `B1 一个别的帧都没有时日志写明无回包超时`() = runTest {
+        val channel = ProbeScriptChannel()
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val capture = ProbeLogCapture()
+        Timber.plant(capture)
+        val report = try {
+            session.runFileTransferProbe()
+        } finally {
+            Timber.uproot(capture)
+        }
+
+        assertFalse(report.anyResponded)
+        val line = capture.probeLineOf("P1")
+        assertTrue("日志里没有「无回包（超时）」：" + line, line.contains("无回包（超时）"))
+    }
+
+    // ------------------------------------------------------------------ B3｜跑几次
+
+    @Test
+    fun `B3 全无回包之后标志被复位 下次连接会再跑`() = runTest {
+        val driver = driver()
+        val silent = ProbeScriptChannel()
+        val session1 = huaweiTestSession(silent, deadline = VirtualHuaweiDeadline())
+
+        val report1 = driver.runFileTransferProbeIfNeeded(
+            session = session1,
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNotNull(report1)
+        assertFalse(report1!!.anyResponded)
+        assertEquals(16, silent.requests.size)
+
+        // ⚠⚠ **复位** ⇒ 下次连接**再跑**（表没醒 ⇒ 可重复性不能是 0）
+        val again = ProbeScriptChannel()
+        val session2 = huaweiTestSession(again, deadline = VirtualHuaweiDeadline())
+        val report2 = driver.runFileTransferProbeIfNeeded(
+            session = session2,
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNotNull("全无回包 ⇒ 标志必须复位 ⇒ 下次连接会再跑", report2)
+        assertEquals(16, again.requests.size)
+    }
+
+    @Test
+    fun `B3 有回包之后不再跑 每进程只跑一次`() = runTest {
+        val driver = driver()
+        val chatty = ProbeScriptChannel { _, command -> listOf(encryptedFrame(command)) }
+        val session1 = huaweiTestSession(chatty, deadline = VirtualHuaweiDeadline())
+
+        val report1 = driver.runFileTransferProbeIfNeeded(
+            session = session1,
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNotNull(report1)
+        assertTrue(report1!!.anyResponded)
+        assertEquals(16, chatty.requests.size)
+
+        // ⚠⚠ **表醒着 ⇒ 不复位 ⇒ 本进程不再跑**
+        val quiet = ProbeScriptChannel()
+        val session2 = huaweiTestSession(quiet, deadline = VirtualHuaweiDeadline())
+        val report2 = driver.runFileTransferProbeIfNeeded(
+            session = session2,
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNull("有回包之后不该再跑（每进程一次）", report2)
+        assertEquals(0, quiet.requests.size)
+    }
+
+    // ------------------------------------------------------------------ ④｜触发条件
+
+    @Test
+    fun `④ 10_10 为 false 但新文件协议为 true 时探针仍然跑`() = runTest {
+        val driver = driver()
+        val channel = ProbeScriptChannel()
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val report = driver.runFileTransferProbeIfNeeded(
+            session = session,
+            maintenanceGetData = false,
+            coreSleepNewFileSupport = true,
+        )
+
+        assertNotNull("新文件协议为 true ⇒ 探针必须跑（否则 0x2C01 那 5 步白跑）", report)
+        assertEquals(16, channel.requests.size)
+    }
+
+    @Test
+    fun `④ 两个触发条件都不满足时探针不跑`() = runTest {
+        val driver = driver()
+        val channel = ProbeScriptChannel()
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        val report = driver.runFileTransferProbeIfNeeded(
+            session = session,
+            maintenanceGetData = false,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNull(report)
+        assertEquals(0, channel.requests.size)
+    }
+
+    @Test
+    fun `④ 真机链路 10_10 为 false 但 0x0131 的新文件协议位为 true 时探针仍然跑`() = runTest {
+        val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, false) })
+        val driver = driver(channel)
+
+        driver.connect(device())
+
+        // ⚠⚠ **service 44（`0x2C01`）那 5 步必须跑到**
+        //   （⇒ 否则「表若不报 10.10 ⇒ 探针一步都不跑」⇒ **明天白跑一次真机**）
+        val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
+        assertTrue(
+            "探针没跑（service 44 的命令一个都没有）：" + fileCommands.toString(),
+            fileCommands.count { it == HuaweiFileTransfer.COMMAND_COMMON_FILE_GET } == 5,
+        )
+        // ⚠ 而且**只有探针那 16 条**（`10.10` = false ⇒ 正式下载**没跑**）
+        assertEquals(
+            "正式下载不该跑（10.10=false）⇒ 只该有探针那 16 条：" + fileCommands.toString(),
+            16,
+            fileCommands.size,
+        )
+    }
+
+    // ------------------------------------------------------------------ B2｜什么时候跑
+
+    @Test
+    fun `B2 探针排在正式下载之后 正式流程不被污染`() = runTest {
+        val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, true) })
+        val driver = driver(channel)
+
+        driver.connect(device())
+
+        val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
+        // ⚠ 正式下载 = 两个文件类型 ×（`0x0A02` 握手 + `0x0A03` 查文件信息）
+        val formal = listOf(
+            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
+            HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
+            HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+        )
+        assertEquals("正式下载的命令序列不对：" + fileCommands.toString(), formal, fileCommands.take(4))
+        // ⚠⚠ **探针的 16 步必须全在正式下载之后**
+        val probeCommands = HuaweiFileTransferProbe.matrix().map { it.command }
+        assertEquals(
+            "探针的命令序列不对：" + fileCommands.toString(),
+            probeCommands,
+            fileCommands.drop(4),
+        )
+        // ⚠⚠ **反向断言**：探针**不许**排在正式下载之前
+        val formalEnd = formal.size - 1
+        assertTrue(
+            "探针必须排在正式下载之后（正式下载最后一条下标 = $formalEnd）",
+            formalEnd < 4,
+        )
+    }
+
+    @Test
+    fun `B2 步超时与总预算与步数匹配 不会长时间占着帧锁`() {
+        val steps = HuaweiFileTransferProbe.matrix()
+        // ⚠ 16 步 × 2 秒 = 32 秒 ⇒ 最坏情况 32 秒
+        assertEquals(2_000L, HuaweiFileTransferProbe.STEP_TIMEOUT_MS)
+        assertEquals(32_000L, steps.size * HuaweiFileTransferProbe.STEP_TIMEOUT_MS)
+        // ⚠⚠ 总预算**必须**与步数匹配（⇒ 最坏情况也不会超）
+        assertTrue(
+            "总预算与步数不匹配",
+            steps.size * HuaweiFileTransferProbe.STEP_TIMEOUT_MS <=
+                HuaweiFileTransferProbe.TOTAL_BUDGET_MS,
+        )
+        // ⚠⚠ **硬红线**：≤ 60 秒（旧值 90 秒 ⇒ 会挤掉当天的取数窗口）
+        assertTrue(
+            "探针总预算超了 60 秒红线",
+            HuaweiFileTransferProbe.TOTAL_BUDGET_MS <= 60_000L,
+        )
+        // ⚠⚠ **反向断言**：**不许**回到旧的 3 秒 / 90 秒
+        assertFalse(HuaweiFileTransferProbe.STEP_TIMEOUT_MS == 3_000L)
+        assertFalse(HuaweiFileTransferProbe.TOTAL_BUDGET_MS == 90_000L)
+    }
+
+    // ------------------------------------------------------------------ ⑤｜开关是实例字段
+
+    @Test
+    fun `⑤ fileTransferProbeEnabled 是实例字段 改一个不影响另一个`() {
+        val first = driver()
+        val second = driver()
+
+        // ⚠ 默认值**保持 true**（明天还要用 ⇒ 定论后再改 false）
+        assertTrue(first.fileTransferProbeEnabled)
+        assertTrue(second.fileTransferProbeEnabled)
+        assertTrue(HuaweiHealthDriver.FILE_TRANSFER_PROBE_ENABLED_DEFAULT)
+
+        // ⚠⚠ 改**一个**实例 ⇒ **另一个**不受影响（⚠ 旧实现是全局 `var` ⇒ 会漏）
+        first.fileTransferProbeEnabled = false
+
+        assertFalse(first.fileTransferProbeEnabled)
+        assertTrue(
+            "改一个实例不该影响另一个实例（旧的全局 var 会漏）",
+            second.fileTransferProbeEnabled,
+        )
+    }
+
+    // ------------------------------------------------------------------ 夹具
+
+    /** 日志收集器（**只收 Timber 的消息**）。 */
+    private class ProbeLogCapture : Timber.Tree() {
+        val lines: MutableList<String> = mutableListOf()
+
+        override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+            lines += message
+        }
+
+        /** 探针某一步的那一行日志（**找不到 ⇒ 空串** ⇒ 断言自己会红）。 */
+        fun probeLineOf(stepId: String): String = lines.firstOrNull {
+            it.contains("wearable.huawei.probe") && it.contains(" $stepId ")
+        } ?: ""
+    }
+
+    /**
+     * **探针用的假通道**（**能按脚本吐帧** ⇒ 能造「先来心跳、再来真回包」）。
+     *
+     * ⚠ **一条都不回** = 表完全不理我们（⇒ 读帧会拿到「通道已关闭」⇒ 视同无响应）。
+     */
+    private class ProbeScriptChannel(
+        /** 每收到一条请求就按脚本回帧（**第一个参数 = 第几条请求**）。 */
+        private val script: (Int, Int) -> List<HuaweiFrame> = { _, _ -> emptyList() },
+    ) : HuaweiChannel {
+
+        /** 客户端发来的请求（**命令字**，按顺序）。 */
+        val requests: MutableList<Int> = mutableListOf()
+
+        /** 被读走的帧（**命令字**，按顺序）⇒ 断言「探针有没有继续等」。 */
+        val readCommands: MutableList<Int> = mutableListOf()
+
+        private val pending = ArrayDeque<HuaweiFrame>()
+
+        override suspend fun writeFrame(frame: HuaweiFrame) {
+            val index = requests.size
+            requests += frame.command
+            script(index, frame.command).forEach { pending += it }
+        }
+
+        override suspend fun readFrame(): HuaweiFrame {
+            val frame = pending.removeFirstOrNull() ?: throw IOException("通道已关闭")
+            readCommands += frame.command
+            return frame
+        }
+
+        override fun close() = Unit
+    }
+
+    /** **探针的假通道**（**一条都不回** ⇒ 表完全不理我们）。 */
+    private fun driver() = driver(ProbeScriptChannel())
+
+    /** **驱动**（**虚拟时钟** ⇒ 单测不真的等）。 */
+    private fun driver(channel: HuaweiChannel) = HuaweiHealthDriver(
+        channelFactory = { channel },
+        localIdentityProvider = {
+            HuaweiLocalIdentity(authId = HuaweiFakeChannel.LOCAL_AUTH_ID, deviceName = "测试手机")
+        },
+        deadline = VirtualHuaweiDeadline(),
+    )
+
+    /** **被测设备**。 */
+    private fun device() = HealthDevice(
+        deviceId = "huawei-1",
+        vendorId = null,
+        modelName = "HUAWEI WATCH GT 3 Pro",
+        identity = DeviceIdentity(
+            address = "AA:BB:CC:DD:EE:01",
+            serial = null,
+            vendorCode = null,
+            productCode = null,
+        ),
+        firmwareVersion = null,
+        capabilities = emptySet(),
+        connection = DeviceConnectionState.IDLE,
+    )
+
+    /**
+     * **握手之后的业务应答器**（**明文帧** ⇒ 不需要知道会话密钥）。
+     *
+     * @param maintenanceGetData 官方位图的 `10.10` 是不是 true。
+     * @return 回包；**null = 表侧不回包**。
+     */
+    private fun businessResponse(frame: HuaweiFrame, maintenanceGetData: Boolean): HuaweiFrame? =
+        when (frame.command) {
+            // ⚠ 能力位图（`10.10` = 表侧放不放行维护数据）
+            HuaweiBusinessCommand.COMMAND_CAPABILITY_QUERY ->
+                plainFrame(frame.command, capabilityResponse(maintenanceGetData))
+            // ⚠ 扩展位图（`0x0131` 的载荷只能来自它）
+            HuaweiBusinessCommand.COMMAND_EXTENDED_BITMAP ->
+                plainFrame(frame.command, HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, byteArrayOf(0x01)))))
+            // ⚠ 设置位图的回包（⚠ TLV `0x02` = 位标志 ⇒ bit1 = 「新睡眠文件协议」）
+            HuaweiBusinessCommand.COMMAND_SET_BITMAP ->
+                plainFrame(frame.command, HuaweiTlvCodec.build(listOf(HuaweiTlv(0x02, byteArrayOf(0x02)))))
+            // ⚠ 其它业务命令（文件传输 / 分钟块 …）一律**不回包**
+            else -> null
+        }
+
+    /** **明文回包**（**不带加密信封** ⇒ 会话层按明文帧解）。 */
+    private fun plainFrame(command: Int, tlv: ByteArray): HuaweiFrame = HuaweiFrame(
+        command = command,
+        payload = byteArrayOf((command shr 8).toByte(), (command and 0xFF).toByte()) + tlv,
+        control = HuaweiFrameControl.SINGLE,
+    )
+
+    /**
+     * **能力位图回包**（真机形态：容器 `0x81` 里 `0x02` / `0x04` 交替）。
+     *
+     * @param maintenanceGetData service 10 的第 3 组（= `10.10`）是不是 true。
+     */
+    private fun capabilityResponse(maintenanceGetData: Boolean): ByteArray {
+        val inner = HuaweiTlvCodec.build(
+            listOf(
+                HuaweiTlv(0x02, byteArrayOf(0x01)),
+                HuaweiTlv(0x04, ByteArray(30)),
+                HuaweiTlv(0x02, byteArrayOf(0x07)),
+                HuaweiTlv(0x04, ByteArray(27)),
+                HuaweiTlv(0x02, byteArrayOf(0x0A)),
+                HuaweiTlv(
+                    0x04,
+                    byteArrayOf(0x01, 0x01, if (maintenanceGetData) 0x01 else 0x00),
+                ),
+            ),
+        )
+        return HuaweiTlvCodec.build(listOf(HuaweiTlv(0x81, inner)))
+    }
+
+    /** **加密回包**（⇒ 会话层走的是真的解密路径）。 */
+    private fun encryptedFrame(command: Int): HuaweiFrame = HuaweiCryptoChannel.encrypt(
+        dataKey = HuaweiFakeMinuteChannel.DATA_KEY,
+        command = command,
+        plainTlvPayload = HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, byteArrayOf(0x01)))),
+        iv = ByteArray(HuaweiCryptoChannel.IV_BYTES) { it.toByte() },
+    )
+
+    private companion object {
+
+        /** **心跳 / 推送帧**的命令字（service 7 ⇒ **与探针的 service 10 / 44 都不同**）。 */
+        const val HEARTBEAT_COMMAND: Int = 0x0701
+
+        /** **同 service（10）的另一个命令字**（表**可能**用它来回应）。 */
+        const val SAME_SERVICE_COMMAND: Int = 0x0A05
+
+        /** **文件传输那几条命令**（用来从命令流里挑出「正式下载 + 探针」）。 */
+        val FILE_COMMANDS: Set<Int> = setOf(
+            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
+            HuaweiFileTransfer.COMMAND_GET_FILE,
+            HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+            HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
+            HuaweiFileTransfer.COMMAND_FILE_BLOCK,
+            HuaweiFileTransfer.COMMAND_TRANSFER_END,
+            HuaweiFileTransfer.COMMAND_COMMON_FILE_GET,
+        )
+    }
+}

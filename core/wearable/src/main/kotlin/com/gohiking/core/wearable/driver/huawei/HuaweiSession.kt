@@ -848,21 +848,25 @@ class HuaweiSession(
      * **六条命令一条都没回包**（同一时刻**分钟块正常在收** ⇒ **不是息屏**）
      * ⇒ ⇒ **表把我们这几条直接忽略了** ⇒ **载荷 / 顺序至少有一处不对**。
      *
-     * ⇒ ⇒ 本方法把**几种可能的命令 / 载荷**依次发出去（每条**只等 3 秒**），
+     * ⇒ ⇒ 本方法把**几种可能的命令 / 载荷**依次发出去（每条**只等 2 秒**），
      * **记录哪一条有回包、回包原始 hex 是什么**。
      *
-     * ## 日志格式（**一眼能看出哪条通了**）
+     * ## 日志格式（**一眼能看出哪条通了** —— **三种情况分得开**）
      *
      * ```
-     * wearable.huawei.probe P1 cmd=0a02 payload=060101 ⇒ 有回包 raw=…
-     * wearable.huawei.probe P4 cmd=0a01 payload=0f02000e ⇒ 无回包
+     * wearable.huawei.probe P1 svc=10 cmd=0a02 payload=060101 ⇒ 有回包 raw=0101
+     * wearable.huawei.probe P4 svc=10 cmd=0a01 payload=0f02000e ⇒ 无回包（超时）
+     * wearable.huawei.probe P4 svc=10 cmd=0a01 payload=0f02000e ⇒ 无回包（只收到别的帧：跳过 3 帧）
      * ```
+     *
+     * ⚠⚠ **「有回包」只认「同一个 service」的帧**（2026-11-20 oracle 独立复审 B1）
+     * ⇒ ⇒ 表推的**心跳 / 推送帧**（别的 service）**不算回包**（⇒ **跳过并计数**）。
      *
      * ## ⚠⚠ 四条纪律
      *
      * 1. **复用同一把 [frameLock]**（与分钟块取数同一把）⇒ 不抢帧；
      * 2. **复用 [HuaweiDeadline]**（**绝不用 `withTimeout`** —— 真机实证它会被卡住）；
-     * 3. **有界**：总预算 ≤ [HuaweiFileTransferProbe.TOTAL_BUDGET_MS]（60 秒）
+     * 3. **有界**：总预算 ≤ [HuaweiFileTransferProbe.TOTAL_BUDGET_MS]（**40 秒**）
      *    ⇒ 超了**立刻**放弃剩下的步骤（**如实记账**，不假装跑完了）；
      * 4. **不得崩**：发送 / 解密 / 解析的任何异常**只记日志**（这一步挂了不影响别的）。
      *
@@ -870,8 +874,8 @@ class HuaweiSession(
      * （尤其**不声明** `HealthCapability.SLEEP` —— 探针位只进日志）。
      *
      * @param fileType 文件类型（14 = `sleep_state.bin` / 15 = `sleep_data.bin`）。
-     * @param stepTimeoutMs 每一步等回包的超时（默认 3 秒）。
-     * @param totalBudgetMs 整轮墙钟预算（默认 60 秒）。
+     * @param stepTimeoutMs 每一步等回包的超时（默认 **2 秒**）。
+     * @param totalBudgetMs 整轮墙钟预算（默认 **40 秒**）。
      * @return 探针报告（**每一步都有记录**：回了包 / 没回包 / 出错）。
      */
     suspend fun runFileTransferProbe(
@@ -900,19 +904,10 @@ class HuaweiSession(
                 )
                 break
             }
-            val result = runProbeStep(step, stepTimeoutMs)
-            results += result
+            val outcome = runProbeStep(step, stepTimeoutMs)
+            results += outcome.result
             // ⚠ **日志写在协程体里**（⇒ Timber 的 tag 才是 `HuaweiSession`）
-            if (result.responded) {
-                Timber.i("wearable.huawei.probe %s", result.describe())
-            } else {
-                Timber.w(
-                    "wearable.huawei.probe %s（目的：%s）%s",
-                    result.describe(),
-                    step.purpose,
-                    result.error?.let { "错误：$it" } ?: "",
-                )
-            }
+            logProbeStep(step, outcome)
         }
         val report = HuaweiFileProbeReport(
             results = results,
@@ -930,19 +925,79 @@ class HuaweiSession(
     }
 
     /**
+     * **探针一步的日志**（**三种情况一眼分得开** —— 2026-11-20 oracle 独立复审 B1）。
+     *
+     * | 情况 | 日志长相 | 含义 |
+     * |---|---|---|
+     * | **有回包** | `⇒ 有回包 raw=…` | 表**回应了**这条命令（**同一个 service**） |
+     * | **无回包（超时）** | `⇒ 无回包（超时）` | **一个别的帧都没有** ⇒ 表完全不理我们 |
+     * | **只收到别的帧** | `⇒ 无回包（只收到别的帧：跳过 N 帧）` | 表在说话，但**不是回应我们** |
+     *
+     * ⚠⚠ **为什么必须分三种** —— 表侧会**主动推帧**（心跳 / 推送）
+     * ⇒ ⇒ 「等到了任意一帧」**不等于**「表回应了我们这条命令」
+     * ⇒ ⇒ 明天一眼就能分清「**表完全不理我们**」与「**表回了但不是我们这条命令的回包**」。
+     *
+     * @param step 这一步（**目的说明**要打进去）。
+     * @param outcome 这一步的结果（**含跳过的帧数**）。
+     */
+    private fun logProbeStep(
+        step: HuaweiFileTransferProbe.Step,
+        outcome: HuaweiProbeStepOutcome,
+    ) {
+        val result = outcome.result
+        val skipped = outcome.skippedFrames
+        // ⚠⚠ **这一行自己拼**（不调 `HuaweiFileProbeResult.describe()`）：
+        //   探针文件（`HuaweiFileTransferProbe.kt`）**这次一个字都不许改**（矩阵 / 载荷钉死）
+        //   ⇒ ⇒ 这里按**文档里的格式**拼：`P1 svc=10 cmd=0a02 payload=060101 ⇒ …`
+        //   ⇒ ⚠ 另外本函数还要多带一段「**跳过了几帧别的帧**」⇒ `describe()` 表达不了
+        //     ⇒ ⇒ 两者都自己拼 ⇒ **格式必须与 `describe()` 一致**（否则两处日志对不上）
+        val head = "%s svc=%d cmd=%04x payload=%s".format(
+            result.id,
+            result.serviceId,
+            result.command,
+            result.payloadHex,
+        )
+        if (result.responded) {
+            Timber.i(
+                "wearable.huawei.probe %s ⇒ 有回包 raw=%s%s",
+                head,
+                result.responseHex ?: "",
+                if (skipped > 0) "（跳过 $skipped 帧别的帧）" else "",
+            )
+            return
+        }
+        val note = when {
+            // ⚠ 发送失败（写帧就挂了）⇒ **不是**「等不到回包」
+            result.error != null -> "（发送失败：${result.error}）"
+            // ⚠⚠ **只收到别的帧** ⇒ 表在说话，但不是回应我们
+            skipped > 0 -> "（只收到别的帧：跳过 $skipped 帧）"
+            // ⚠ 一个别的帧都没有 ⇒ **表完全不理我们**
+            else -> "（超时）"
+        }
+        Timber.w(
+            "wearable.huawei.probe %s ⇒ 无回包%s（目的：%s）",
+            head,
+            note,
+            step.purpose,
+        )
+    }
+
+    /**
      * **跑探针的一步**（**不得崩**：任何异常都只记日志）。
      *
      * @param step 这一步。
      * @param timeoutMs 等回包的超时。
+     * @return 这一步的结果（**含「跳过了几帧别的帧」**）。
      */
     private suspend fun runProbeStep(
         step: HuaweiFileTransferProbe.Step,
         timeoutMs: Long,
-    ): HuaweiFileProbeResult {
+    ): HuaweiProbeStepOutcome {
         var error: String? = null
         var responded = false
         var responseCommand: Int? = null
         var responseHex: String? = null
+        var skippedFrames = 0
         try {
             sendCommand(step.command, step.payload)
         } catch (e: CancellationException) {
@@ -951,14 +1006,16 @@ class HuaweiSession(
             error = "发送失败：${e.message}"
         }
         if (error == null) {
-            val reply = awaitProbeResponseOrNull(step.command, timeoutMs)
+            val awaited = awaitProbeResponseOrNull(step.serviceId, step.command, timeoutMs)
+            skippedFrames = awaited.skippedFrames
+            val reply = awaited.reply
             if (reply != null) {
                 responded = true
                 responseCommand = reply.command
                 responseHex = reply.payload.take(PROBE_RAW_HEX_DUMP_BYTES).toByteArray().toHex()
             }
         }
-        return HuaweiFileProbeResult(
+        val result = HuaweiFileProbeResult(
             id = step.id,
             command = step.command,
             payloadHex = step.payloadHex,
@@ -968,45 +1025,72 @@ class HuaweiSession(
             responseHex = responseHex,
             error = error,
         )
+        return HuaweiProbeStepOutcome(result = result, skippedFrames = skippedFrames)
     }
 
     /**
-     * **等探针那一步的回包**（**任何命令都算** —— 探针要的是「表有没有反应」）。
+     * ⭐⭐ **等探针那一步的回包**（**只认「同一个 service」的帧**）。
      *
-     * ⚠ 与 [awaitAnyResponseOrNull] 的区别：**不筛命令字** ⇒
-     * 就算表回的是**别的命令**（例如它用 `0x0A05` 应答）⇒ 也**算「有回包」**
-     * ⇒ ⇒ **这才是「表到底认不认这条命令」的判决实验**。
+     * ## ⚠⚠ **为什么必须按 service 过滤**（2026-11-20 oracle 独立复审 B1）
      *
-     * ⚠ **日志一条都不打**（写在 lambda 里 ⇒ Timber 的 tag 会变成合成类 ⇒ logcat 抓不到）。
+     * 本仓**承认表侧会主动推帧**（心跳 / 推送）⇒ ⇒ 「读到**第一帧**就返回」会把
+     * **心跳**当成「表回应了这条命令」⇒ ⇒ 3 秒窗口内来一个心跳的概率很高
+     * ⇒ ⇒ **P1…P16 几乎每一步都会记「有回包」** ⇒ ⇒ **判决实验当场失效**
+     * ⇒ ⇒ 明天会得出「全都通了」或「这步通了」的**假结论**。
      *
+     * ⇒ ⇒ **判据 = `(frame.command ushr 8) == 被探步的 serviceId`**
+     * （⚠ wire 命令字 = `serviceId shl 8 | commandId`）。
+     *
+     * ## ⚠⚠ **为什么不要求命令字完全相等**
+     *
+     * 表**可能用同一个 service 的另一个命令字回应**（例如用 `0x0A05` 应答 `0x0A02`）
+     * ⇒ ⇒ 要求完全相等会**误判成「无回包」** ⇒ ⇒ **只按 service 过滤**。
+     *
+     * ## ⚠ **日志一条都不打**（写在 lambda 里 ⇒ Timber 的 tag 会变成合成类 ⇒ logcat 抓不到）。
+     *
+     * @param serviceId 被探这一步的 **service 号**（`10` / `44`）。
      * @param expectedCommand 期望的命令字（**仅用于日志标签**）。
      * @param timeoutMs 等回包的超时。
-     * @return 回包；**没等到 ⇒ null**。
+     * @return 回包 + **跳过的帧数**（心跳 / 别的 service 的帧）。
      */
     private suspend fun awaitProbeResponseOrNull(
+        serviceId: Int,
         expectedCommand: Int,
         timeoutMs: Long,
-    ): HuaweiPendingResponse? = try {
-        deadline.within(timeoutMs, "probe=%04x".format(expectedCommand)) {
-            var found: HuaweiPendingResponse? = null
-            while (found == null) {
-                val frame = channel.readFrame()
-                val decrypted = decryptIfNeeded(frame) ?: return@within null
-                respondedCommands += frame.command
-                found = HuaweiPendingResponse(
-                    command = frame.command,
-                    payload = responsePayload(decrypted, frame.command),
-                    skipped = emptyList(),
-                )
+    ): HuaweiProbeAwait {
+        // ⚠⚠ **跳过的帧记在 lambda 外面** ⇒ 超时 / 读帧失败时**也拿得到数量**
+        //   （「只收到别的帧：跳过 N 帧」这条日志靠它）
+        val skipped = mutableListOf<Int>()
+        val reply = try {
+            deadline.within(timeoutMs, "probe=%04x".format(expectedCommand)) {
+                var found: HuaweiPendingResponse? = null
+                while (found == null) {
+                    val frame = channel.readFrame()
+                    val frameService = (frame.command ushr 8) and 0xFF
+                    if (frameService != serviceId) {
+                        // ⚠⚠ **心跳 / 推送帧 / 别的 service 的回包** ⇒ **跳过并计数**
+                        //   （⚠ **不算「有回包」** ⇒ 否则判决实验失效）
+                        skipped += frame.command
+                        continue
+                    }
+                    val decrypted = decryptIfNeeded(frame) ?: return@within null
+                    respondedCommands += frame.command
+                    found = HuaweiPendingResponse(
+                        command = frame.command,
+                        payload = responsePayload(decrypted, frame.command),
+                        skipped = skipped.toList(),
+                    )
+                }
+                found
             }
-            found
+        } catch (e: CancellationException) {
+            // ⚠⚠ **取消必须原样透传**（上层取消 / 整串 deadline 到点）⇒ 绝不当成「超时」
+            throw e
+        } catch (e: Exception) {
+            // 通道断开 / 读帧异常 ⇒ 视同「没有响应」（**不崩**）
+            null
         }
-    } catch (e: CancellationException) {
-        // ⚠⚠ **取消必须原样透传**（上层取消 / 整串 deadline 到点）⇒ 绝不当成「超时」
-        throw e
-    } catch (e: Exception) {
-        // 通道断开 / 读帧异常 ⇒ 视同「没有响应」（**不崩**）
-        null
+        return HuaweiProbeAwait(reply = reply, skippedFrames = skipped.size)
     }
 
     /**
@@ -2550,6 +2634,32 @@ private data class HuaweiPendingResponse(
         return result
     }
 }
+
+/**
+ * **探针等回包的结果**（**含「跳过了几帧别的帧」**）。
+ *
+ * ⚠⚠ 「跳过的帧数」是 **2026-11-20 oracle 独立复审 B1** 要的东西：
+ * 表侧会**主动推帧**（心跳 / 推送）⇒ ⇒ 「无回包」必须能分清
+ * 「**表完全不理我们**」与「**表回了但不是我们这条命令的回包**」。
+ *
+ * @property reply 等到的回包（**null** = 没等到 ⇒ 无回包）。
+ * @property skippedFrames 等回包期间**跳过**的帧数（心跳 / 别的 service 的帧）。
+ */
+private data class HuaweiProbeAwait(
+    val reply: HuaweiPendingResponse?,
+    val skippedFrames: Int,
+)
+
+/**
+ * **探针一步的产物**（结果 + 跳过的帧数）。
+ *
+ * @property result 这一步的结果（进报告）。
+ * @property skippedFrames 这一步**跳过**的别的帧数（进日志）。
+ */
+private data class HuaweiProbeStepOutcome(
+    val result: HuaweiFileProbeResult,
+    val skippedFrames: Int,
+)
 
 /**
  * **取到的一块分钟数据**（`0x070B` 响应的解析结果）。

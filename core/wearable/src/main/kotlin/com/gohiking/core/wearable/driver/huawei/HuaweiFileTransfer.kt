@@ -37,6 +37,7 @@ import java.io.File
  * | `0x0A04` | 请求文件数据块 | `TLV(0x01)`=文件名 `TLV(0x02)`=offset(4B BE) `TLV(0x03)`=len(4B BE) | ack = `[errorCode, applyOffset]` |
  * | `0x0A05` | 文件数据块 | — | ⚠ **不是 TLV**：`[index:1B][data…]` |
  * | `0x0A06` | 传输结束 | `TLV{01 01 01}` | — |
+ * | `0x2C01` | **service 44**（通用文件请求 / legacy 5.44.x）—— ⚠ **睡眠很可能走这条** | ⚠ **形态未确证**（U6）⇒ 探针 5 个变体 | ⚠ 只记原始字节 |
  *
  * ## ⭐ 官方时序（**2026-11-20 在本机反编译源二次核验**）
  *
@@ -107,15 +108,20 @@ import java.io.File
  * ⇒ ⇒ 文件名编码做成**开关**（[HuaweiFileNameEncoding]）：默认 **RAW（官方）**，
  * **HEX**（上一版）保留 ⇒ 探针两条都发 ⇒ 真机一跑就能定死。
  *
- * ### ⚠⚠ **`ego.e(int)` 是 1 字节**（⇒ 文件类型只有 1 字节的官方怪写法）
+ * ### ⚠⚠ **`ego.e(int)` 是「变长」的**（2026-11-20 取证二次核验）
  *
- * 由 `mbt.java:176-200` 的**缓冲区大小对账**反证：`ego.e(int)` 必须产出 **1 字节**
- * （否则 `ByteBuffer.allocate(length2)` 装不下）⇒ ⇒ 官方 `muw.java:191`
- * 的 `ego.e(15) + ego.e(2) + ego.e(i)` 在 `i = 14` 时是 **`0F 02 0E`**
- * （⚠ **长度字段说 2、值只有 1 字节** ⇒ 官方自身不自洽）。
+ * 官方 `ego.java:12-25`：`0≤i<16` ⇒ `"0"+hex`（**1 字节**）；`i≥16` ⇒ `toHexString` 补到偶数
+ * ⇒ ⇒ **长度随值变化**（1~4 字节）。
+ *
+ * ⇒ 文件类型 14 ⇒ `ego.e(14)` = **`"0e"`（1 字节）**
+ * ⇒ ⇒ 官方 `muw.java:191` 的 `ego.e(15) + ego.e(2) + ego.e(i)` 在 `i = 14` 时是 **`0F 02 0E`**
+ * （⚠ **长度字段说 2、值只有 1 字节** ⇒ 官方自身不自洽；**只有类型 ≥ 256 时才自洽**）。
  *
  * ⚠ 而 `muc.java:349-356`（Part 管理器）用的是 `{15, 2, hi, lo}` ⇒ **`0F 02 00 0E`**（自洽）。
  * ⇒ ⇒ **两种都做成可注入**（[getFilePayload] 的 `fileTypeBytes` 参数）⇒ 探针两条都发。
+ *
+ * ⚠ **别把 `ego.e(int)`（变长）和 `ego.a(int)`（定长 2 字节大端）搞混**
+ * ⇒ ⇒ 我们的等价实现见 [egoEBytes]。
  *
  * ## ⚠ 「时间区间」怎么传 —— **默认不传**（**可切换**）
  *
@@ -124,21 +130,41 @@ import java.io.File
  *
  * ⚠ **带区间的是「Part / 新协议」路径**（`muc` = `HwFileTransferTaskManagerPart`）：
  *
- * | 方法 | 字节布局 | 出处 |
- * |---|---|---|
- * | `muc.d(int,int,…)` | `02 01 04` + `8F 0C` + `10 04 <start4>` + `11 04 <end4>` | `muc.java:196-211` |
- * | `muc.a(int,int,…)` | `02 01 01` + `83 0C` + `04 04 <start4>` + `05 04 <end4>` | `muc.java:233-248` |
+ * | 方法 | 语义 | 字节布局 | 出处 |
+ * |---|---|---|---|
+ * | `muc.a(int,int,…)` | ⭐ **睡眠**（`mub.java:374` 的 `type==2`） | `02 01 01` + `83 0C` + `04 04 <start4>` + `05 04 <end4>` | `muc.java:233-248` |
+ * | `muc.d(int,int,…)` | **PeriodRRI**（`mub.java:393` 的 `type==4`） | `02 01 04` + `8F 0C` + `10 04 <start4>` + `11 04 <end4>` | `muc.java:196-211` |
+ *
+ * ⚠⚠ **2026-11-20 取证订正**：**`muc.d` 那条不是睡眠**（是周期 RR 频次）⇒
+ * ⇒ **睡眠那一条是 `muc.a`** ⇒ ⇒ [getFilePayloadWithTimeRangeSleep]（睡眠）
+ * 与 [getFilePayloadWithTimeRange]（PeriodRRI）**是两条不同的载荷** ⇒ 探针两条都发。
  *
  * ⚠⚠ **上一条 lane 说的「`{12, 16, 4}` 里 len=16 与只给 4 字节对不上」** —— **已解**：
  * **`16`（0x10）是「标签」不是长度**（`12`（0x0C）才是那段容器的长度 = 12）
  * ⇒ ⇒ 17 个字节**逐字节对得上**（`3 + 2 + 12 = 17`，与 `ByteBuffer.allocate(17)` 一致）。
  *
- * - `ego.i(int)` = **4 字节**（由 `muc.java:196-211` 的 17 字节对账反证）
- *   ⇒ ⚠ **大端**（按同族 `ego.a(int)` = 2 字节大端反推；`ego.java` 没导出 ⇒ 标「推断」）；
- * - 区间的**单位 = unix 秒**（`HwDevicePeriodRriFileManager.i()`：`currentTimeMillis() / 1000`）。
+ * - `ego.i(int)` = **4 字节大端**（`ego.java:192-194`）⇒ 区间时间戳是 **BE4**；
+ * - 区间的**单位 = unix 秒**（⭐ **实证**：`mnx.c(int[])` = `{start/1000, end/1000}`，
+ *   `HwExerciseRunPlanUtil.java:1381`）⇒ ⇒ **不是毫秒**；
+ * - ⚠⚠ **区间不是用 `ego.c(int)` 写的** —— `ego.c(int)` 是 **VarInt 且上限 2097151**
+ *   ⇒ unix 秒会**直接抛异常** ⇒ ⇒ 官方那两段用的是 `ego.i(int)`（定长 4B BE）。
  *
- * ⇒ ⇒ [getFilePayloadWithTimeRange] 按 `muc.d` 的布局造（**可切换**）
+ * ⇒ ⇒ [getFilePayloadWithTimeRangeSleep] / [getFilePayloadWithTimeRange] 各自按对应布局造
  * ⇒ ⇒ ⚠ **是否还要叠上文件类型 ⇒ 未确证** ⇒ 探针两种都发（叠 / 不叠）。
+ *
+ * ## ⭐⭐ **`0x2C01`（service 44）—— 睡眠原文件**很可能走这条**
+ *
+ * 官方 `nic.java:238-248` → `mnx`（文件名 + 类型 14/15 + 区间）→ **`myo`**
+ * （`CommonFileRequestManager`）⇒ ⇒ **`myo` 自己拼 `5.44.x` 载荷**
+ * ⇒ ⇒ **既不调 `muw.c`（`0x0A01`）也不调 `muc.d`** ⇒ ⇒ **睡眠取文件很可能走 `0x2C01`**。
+ *
+ * ⚠ **哪条路生效由表的 `configureSupportCoreSleepNewFile` 决定**（`nic.java:64-76`）
+ * ⇒ ⇒ 我们**真机已读到 `flags=0x0e` ⇒ bit1 = 1 ⇒ 新文件协议 = true**
+ * ⇒ ⇒ **`0x2C01` 的优先级很高**（但**不猜** ⇒ 两个都探）。
+ *
+ * ⚠ **`0x2C01` 的线格式未确证**（取证报告 U6）⇒ ⇒ 载荷构造见
+ * [commonFilePayloadEmpty] / [commonFilePayloadWithType] / [commonFilePayloadWithFileName] /
+ * [commonFilePayloadWithTypeAndFileName] / [commonFilePayloadLegacy]。
  *
  * ## ⚠ 纯逻辑 ⇒ 可 JVM 单测
  *
@@ -166,6 +192,37 @@ object HuaweiFileTransfer {
 
     /** 传输结束（service `0x0A` + command `0x06`）。 */
     const val COMMAND_TRANSFER_END: Int = 0x0A06
+
+    // ------------------------------------------------------------------ service 号
+
+    /**
+     * **service 10**（文件传输 / 维护）—— 命令字的高字节 = `0x0A`。
+     */
+    const val SERVICE_ID_FILE_TRANSFER: Int = 0x0A
+
+    /**
+     * ⭐⭐ **service 44**（通用文件请求；官方 legacy 5.44.x）—— 命令字的高字节 = `0x2C`。
+     *
+     * ## ⚠⚠ **为什么它很可能是「睡眠原文件」那条路**
+     *
+     * 官方 `nic.java:238-248`（`BluetoothTransImpl`）把 `mnx`（文件名 + 文件类型 14/15 +
+     * 时间区间）交给 **`myo`（`CommonFileRequestManager`）**⇒ ⇒ **`myo` 自己拼 `5.44.x` 载荷**
+     * ⇒ ⇒ **既不调 `muw.c`（`0x0A01`）也不调 `muc.d`** ⇒ ⇒ 睡眠的「取文件」**很可能走 `0x2C01`**。
+     *
+     * ⚠ **哪条路生效由表侧能力位 `configureSupportCoreSleepNewFile` 决定**
+     * （`nic.java:64-76`）⇒ ⇒ 我们**两个都探**（不猜）。
+     *
+     * ⚠ 官方出处：`myo.java:694-723`（`setServiceID(44)` + `setCommandID(1)`）。
+     */
+    const val SERVICE_ID_COMMON_FILE: Int = 44
+
+    /**
+     * ⭐⭐ **取文件（service 44 / command 1）= `0x2C01`**。
+     *
+     * ⚠ **线格式未确证**（取证报告 U6）⇒ ⇒ **不猜** ⇒ ⇒ **靠探针试**（空载荷 / 只带类型 /
+     * 带文件名 / 带文件名+类型 / 官方 legacy 形状）。
+     */
+    const val COMMAND_COMMON_FILE_GET: Int = 0x2C01
 
     // ------------------------------------------------------------------ 文件类型
 
@@ -236,6 +293,30 @@ object HuaweiFileTransfer {
 
     /** 时间区间**终点**的 TLV 标签（`0x11`；4 字节大端）。 */
     const val TAG_TIME_RANGE_END: Int = 0x11
+
+    // ---- **睡眠**「带时间区间」那套的标签（官方 `muc.java:233-248` = `muc.a`）
+    //
+    // ⚠⚠ **别和上面那套搞混**：上面那套（`0x8F` / `0x10` / `0x11`）是 **`muc.d` = PeriodRRI**
+    // （周期 RR 频次）⇒ **不是睡眠**；睡眠是 **`muc.a`**（`mub.java:374` 的 `type==2` 分支）。
+
+    /** **睡眠**区间那段的**容器** TLV 标签（`0x83`；长度 = 12）。 */
+    const val TAG_TIME_RANGE_CONTAINER_SLEEP: Int = 0x83
+
+    /** **睡眠**区间**起点**的 TLV 标签（`0x04`；4 字节大端）。 */
+    const val TAG_TIME_RANGE_START_SLEEP: Int = 0x04
+
+    /** **睡眠**区间**终点**的 TLV 标签（`0x05`；4 字节大端）。 */
+    const val TAG_TIME_RANGE_END_SLEEP: Int = 0x05
+
+    /** **睡眠**区间那段的**模式值**（`0x02` 的值 = `0x01` = 「文件类别：睡眠」）。 */
+    const val TIME_RANGE_MODE_SLEEP: Int = 0x01
+
+    /**
+     * **`0x2C01`（service 44）legacy 载荷**里「文件类型」的 TLV 标签（`0x02`）。
+     *
+     * ⚠ 官方 `myo.java:694-723`：`01 <len> <文件名>` + `02 01 <ego.e(type)>`。
+     */
+    const val TAG_FILE_TYPE_COMMON: Int = 0x02
 
     // ---- `0x0A02` 响应里的标签
     //
@@ -349,11 +430,17 @@ object HuaweiFileTransfer {
      * → `muw.java:291-323`（`0x0A04`）→ `nbs.java:299-315`（`0x0A05`）
      * → `mpu.java:606-616`（`0x0A06`）。
      *
-     * ⚠⚠ **官方睡眠路径其实不发 `0x0A01`**（它只在 DFX 分支 `muw.java:132` 被调用）
-     * ⇒ ⇒ **默认走的是 [OFFICIAL_SLEEP_COMMAND_SEQUENCE]**（= 官方睡眠路径，**逐条一致**）
-     * ⇒ ⇒ **这条 = 开关「开」时**的那条（= 上一版的行为，**完整保留**）。
+     * ## ⚠⚠ **为什么它不叫「官方」**（2026-11-20 oracle 独立复审 ⑤）
+     *
+     * ⚠⚠ **官方睡眠路径根本不发 `0x0A01`**（它只在 DFX 分支 `muw.java:132` 被调用
+     * ⇒ 见本文件 KDoc「`0x0A01` 在官方睡眠路径里根本不发」）
+     * ⇒ ⇒ **这一条**（含 `0x0A01`）**不是官方睡眠路径** ⇒ ⇒ **不能叫 `OFFICIAL…`**
+     * ⇒ ⇒ 名字差一个词、含义相反 ⇒ **明天改开关的人极可能改错**
+     * ⇒ ⇒ 改名为 **[COMMAND_SEQUENCE_WITH_FILE_NAME]**（「**带**文件名命令的那条」）。
+     *
+     * ⚠ 真正的官方睡眠路径 = [OFFICIAL_SLEEP_COMMAND_SEQUENCE]（**没有 `0x0A01`**）。
      */
-    val OFFICIAL_COMMAND_SEQUENCE: List<Int> = listOf(
+    val COMMAND_SEQUENCE_WITH_FILE_NAME: List<Int> = listOf(
         COMMAND_GET_TRANSFER_PARAM,
         COMMAND_GET_FILE,
         COMMAND_QUERY_FILE_INFO,
@@ -422,7 +509,7 @@ object HuaweiFileTransfer {
     fun commandSequence(
         fileNameCommandEnabled: Boolean = FILE_NAME_COMMAND_ENABLED_DEFAULT,
     ): List<Int> = if (fileNameCommandEnabled) {
-        OFFICIAL_COMMAND_SEQUENCE
+        COMMAND_SEQUENCE_WITH_FILE_NAME
     } else {
         OFFICIAL_SLEEP_COMMAND_SEQUENCE
     }
@@ -525,15 +612,25 @@ object HuaweiFileTransfer {
     const val PROTOCOL_VERSION_AW_MARKER: String = "AW"
 
     /**
-     * ⚠ **文件名 hex 的大小写**（**默认小写**）。
+     * ⚠ **文件名 hex 的大小写**（**默认大写**）。
      *
-     * ⚠⚠ **官方的大小写未确证** —— `ego.a(byte[])`（bytes → hex）**没被导出**
-     * ⇒ ⇒ 默认**小写**（十六进制的常规写法）。
+     * ## ⭐ **为什么改成大写**（2026-11-20 取证二次核验）
      *
-     * ⚠ **真机若回 `100005`（格式错）/ `100006`（参数错）⇒ 把这个改成 `true`（大写）重试**
-     * ⇒ ⇒ **一次只改这一个开关**（⇒ 真机一眼能定位是大小写的问题）。
+     * 官方 `ego.java` 的语义表：
+     *
+     * | 方法 | 语义 |
+     * |---|---|
+     * | `ego.c(String)` | UTF-8 字符串 → **大写** hex 串（`ego.java:125-143`） |
+     * | `ego.a(byte[])` | 字节 → **大写** hex 串（`ego.java:82-104`） |
+     * | `ego.a(String)` | hex 串 → 字节（**大小写都吃**） |
+     *
+     * ⇒ ⇒ 官方 `muw.java:252-258` 那条链（`ego.c(str)` → 拼串 → `ego.a(str)`）
+     * **中间那串是大写** ⇒ ⇒ **探针里那个 HEX 变体按大写发**（才和官方中间产物一致）。
+     *
+     * ⚠ **只影响 HEX 变体**（默认 [FILE_NAME_ENCODING] = **RAW** ⇒ 载荷里的文件名是**原始字节**，
+     * 大小写**根本不存在**）⇒ ⇒ **生产默认路径零影响**。
      */
-    const val FILE_NAME_HEX_UPPER_CASE: Boolean = false
+    const val FILE_NAME_HEX_UPPER_CASE: Boolean = true
 
     /**
      * ⚠ **文件名 TLV 的长度字段**用哪个数（**默认 = 原始字节数**，= 官方口径）。
@@ -589,7 +686,7 @@ object HuaweiFileTransfer {
     }
 
     /**
-     * **取文件**（`0x0A01`）**带时间区间**的明文载荷。
+     * **取文件**（`0x0A01`）**带时间区间**的明文载荷 —— ⚠⚠ **这是「PeriodRRI」形态，不是睡眠**。
      *
      * ```
      * 02 01 04                     ← TLV(tag=0x02, len=1, value=0x04)
@@ -601,11 +698,16 @@ object HuaweiFileTransfer {
      * ⚠⚠ **17 字节**（`3 + 2 + 12`）⇒ 与官方 `ByteBuffer.allocate(17)` **逐字节对得上**
      * （`muc.java:196-211`）。
      *
+     * ⚠⚠ **2026-11-20 取证订正**：这条是 **`muc.d` = PeriodRRI（周期 RR 频次）**
+     * （`mub.java:393` 的 `type==4` 分支）⇒ ⇒ **不是睡眠**。
+     * ⇒ ⇒ **睡眠那一条是 [getFilePayloadWithTimeRangeSleep]**（`muc.a`）。
+     *
      * ⚠⚠ **上一版说的「`{12, 16, 4}` 里 len=16 与只给 4 字节对不上」已经解开**：
      * **`16`（0x10）是「标签」不是长度**；`12`（0x0C）才是那段容器的长度。
      *
-     * ⚠ **单位 = unix 秒**（`HwDevicePeriodRriFileManager.i()`：`currentTimeMillis() / 1000`）。
-     * ⚠ **4 字节大端**（按同族 `ego.a(int)` = 2 字节大端反推；`ego.java` 没导出 ⇒ **推断**）。
+     * ⚠ **单位 = unix 秒**（官方 `mnx.c(int[])` = `{start/1000, end/1000}`；实证
+     * `HwExerciseRunPlanUtil.java:1381`）。
+     * ⚠ **4 字节大端**（`ego.i(int)` = 4 字节 BE；`ego.java:192-194`）。
      *
      * ⚠⚠ **这个变体里没有文件类型**（官方 `muc.d` 就没带）⇒
      * **是否要叠上文件类型 ⇒ 未确证** ⇒ 探针两种都发（见 [getFilePayloadWithTimeRangeAndType]）。
@@ -633,6 +735,51 @@ object HuaweiFileTransfer {
     }
 
     /**
+     * ⭐⭐ **取文件**（`0x0A01`）**带时间区间（睡眠形态）**的明文载荷。
+     *
+     * ```
+     * 02 01 01                     ← TLV(tag=0x02, len=1, value=0x01 = 「文件类别：睡眠」)
+     * 83 0C                        ← TLV(tag=0x83, len=12)
+     *    04 04 <起点 4B 大端>       ← TLV(tag=0x04, len=4)
+     *    05 04 <终点 4B 大端>       ← TLV(tag=0x05, len=4)
+     * ```
+     *
+     * ## ⚠⚠ **这才是「官方睡眠那一条」**
+     *
+     * - `muc.a(start, end, handler)`（`muc.java:233-248`）
+     *   ⇒ 由 **`mub.java:374`** 的 `type == 2`（睡眠）分支调用；
+     * - ⇒ **17 字节**（`3 + 2 + 12`）⇒ 与官方 `ByteBuffer.allocate(17)` **逐字节对得上**；
+     * - ⇒ **别和 [getFilePayloadWithTimeRange]（`muc.d` = PeriodRRI）搞混**。
+     *
+     * ⚠ **单位 = unix 秒**（`mnx.c(int[])` 口径）；⚠ **4 字节大端**（`ego.i(int)`）。
+     *
+     * @param startEpochSeconds 起点（unix 秒）。
+     * @param endEpochSeconds 终点（unix 秒）。
+     */
+    fun getFilePayloadWithTimeRangeSleep(
+        startEpochSeconds: Int,
+        endEpochSeconds: Int,
+    ): ByteArray {
+        val inner = HuaweiTlvCodec.build(
+            listOf(
+                HuaweiTlv(TAG_TIME_RANGE_START_SLEEP, uint32BigEndian(startEpochSeconds.toLong())),
+                HuaweiTlv(TAG_TIME_RANGE_END_SLEEP, uint32BigEndian(endEpochSeconds.toLong())),
+            ),
+        )
+        // ⚠ 官方把整段包成 `83 <len=12>` ⇒ 12 = 2 个 TLV 各 6 字节
+        val container = ByteArray(2 + inner.size)
+        container[0] = TAG_TIME_RANGE_CONTAINER_SLEEP.toByte()
+        container[1] = inner.size.toByte()
+        inner.copyInto(container, 2)
+        val outer = byteArrayOf(
+            TAG_TIME_RANGE_MODE.toByte(),
+            0x01,
+            TIME_RANGE_MODE_SLEEP.toByte(),
+        )
+        return outer + container
+    }
+
+    /**
      * **取文件**（`0x0A01`）**带时间区间 + 文件类型**的明文载荷。
      *
      * ```
@@ -655,6 +802,112 @@ object HuaweiFileTransfer {
         startEpochSeconds,
         endEpochSeconds,
     )
+
+    // ------------------------------------------------------------------ `0x2C01`（service 44）载荷
+
+    /**
+     * ⭐⭐ **`ego.e(int)` 的等价字节**（**变长**：整字节、去掉前导 0）。
+     *
+     * ## ⚠⚠ **为什么不能定长 2 字节**
+     *
+     * 官方 `ego.java:12-25`：
+     *
+     * | 值 | `ego.e(int)` | 字节数 |
+     * |---|---|---|
+     * | `14` | `"0e"` | **1** |
+     * | `15` | `"0f"` | **1** |
+     * | `255` | `"ff"` | **1** |
+     * | `256` | `"0100"` | **2** |
+     *
+     * ⚠ `ego.a(int)` 才是**定长 2 字节大端** ⇒ ⇒ **两者不能混**。
+     * ⇒ 文件类型 14 ⇒ **`0F 02 0E`（3 字节）**；`0F 02 00 0E`（4 字节）**只在类型 ≥ 256 时自洽**。
+     *
+     * @param value 那个 int（**≥ 0**）。
+     */
+    fun egoEBytes(value: Int): ByteArray {
+        require(value >= 0) { "ego.e(int) 只处理非负数：$value" }
+        var size = 1
+        var rest = value ushr 8
+        while (rest != 0) {
+            size += 1
+            rest = rest ushr 8
+        }
+        val out = ByteArray(size)
+        var remaining = value
+        for (index in size - 1 downTo 0) {
+            out[index] = (remaining and 0xFF).toByte()
+            remaining = remaining ushr 8
+        }
+        return out
+    }
+
+    /**
+     * ⭐ **`0x2C01`（service 44 / command 1）的载荷：空**。
+     *
+     * ⚠ **线格式未确证**（取证报告 U6）⇒ ⇒ **不猜** ⇒ ⇒ **先探「空载荷」**：
+     * **只要表回了包（哪怕是错误码）⇒ 这条路就是活的**。
+     */
+    fun commonFilePayloadEmpty(): ByteArray = ByteArray(0)
+
+    /**
+     * ⭐ **`0x2C01` 的载荷：只带文件类型**（**照 `0x0A01` 的形状** ⇒ `0F 02 0E`）。
+     *
+     * ⚠ `ego.e(14)` = `"0e"`（**1 字节**）⇒ ⇒ 载荷 = **`0F 02 0E`**（3 字节；
+     * ⚠ 长度字段写死 `0x02` 是官方 `ego.e(2)` 的写法 ⇒ **官方自身就不自洽** ⇒ **照抄**）。
+     *
+     * @param fileType 文件类型（14 / 15）。
+     */
+    fun commonFilePayloadWithType(fileType: Int): ByteArray =
+        getFilePayload(fileType, fileTypeBytes = 1)
+
+    /**
+     * ⭐ **`0x2C01` 的载荷：只带文件名**（`01 0F` + **原始字节**）。
+     *
+     * ⚠ 官方 `myo.java:694-723`：`01 <len:1B> <文件名 UTF-8 字节>` ⇒ **原始字节**。
+     *
+     * @param fileName 文件名（如 `sleep_state.bin`）。
+     */
+    fun commonFilePayloadWithFileName(fileName: String): ByteArray =
+        fileInfoPayload(fileName, HuaweiFileNameEncoding.RAW)
+
+    /**
+     * ⭐ **`0x2C01` 的载荷：文件类型 + 文件名**（`0F 02 0E` + `01 0F` + 原始字节）。
+     *
+     * ⚠ **官方没有这一条** ⇒ ⇒ **探针专用** ⇒ 未确证 ⇒ 真机一试便知。
+     *
+     * @param fileType 文件类型（14 / 15）。
+     * @param fileName 文件名（如 `sleep_state.bin`）。
+     */
+    fun commonFilePayloadWithTypeAndFileName(
+        fileType: Int,
+        fileName: String,
+    ): ByteArray = getFilePayload(fileType, fileTypeBytes = 1) +
+        fileInfoPayload(fileName, HuaweiFileNameEncoding.RAW)
+
+    /**
+     * ⭐ **`0x2C01` 的载荷：官方 legacy 5.44.x 的形状**（`myo.java:694-723`）。
+     *
+     * ```
+     * 01 <len> <文件名 UTF-8 原始字节>
+     * 02 01 <文件类型 ego.e(type)>        ← ⚠ 这里类型 TLV 的标签是 0x02（不是 0x0F）
+     * ```
+     *
+     * ## ⚠⚠ **官方那条还带两段区间**（`05 04 <start>` / `06 04 <end>`）⇒ ⇒ **我们不抄**
+     *
+     * 官方用 `ego.c(int)` 写时间 ⇒ **`ego.c(int)` 是 VarInt 且上限 2097151**
+     * ⇒ ⇒ **unix 秒（~1.79e9）会直接抛异常** ⇒ ⇒ 官方那条 legacy 路**根本塞不进 unix 秒**
+     * ⇒ ⇒ **我们不猜 VarInt 的线格式** ⇒ **只发「文件名 + 类型」这两段**。
+     *
+     * @param fileName 文件名（如 `sleep_state.bin`）。
+     * @param fileType 文件类型（14 / 15）。
+     */
+    fun commonFilePayloadLegacy(
+        fileName: String,
+        fileType: Int,
+    ): ByteArray = fileInfoPayload(fileName, HuaweiFileNameEncoding.RAW) +
+        HuaweiTlvCodec.build(
+            listOf(HuaweiTlv(TAG_FILE_TYPE_COMMON, egoEBytes(fileType))),
+        )
 
     /**
      * **取传输参数**（`0x0A02`）的明文载荷 —— **按官方变体**。

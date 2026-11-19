@@ -16,6 +16,10 @@ import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.ble.ConnectTimeouts
 import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
+import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepData
+import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepDay
+import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepLog
+import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import timber.log.Timber
@@ -254,7 +258,7 @@ class HuaweiHealthDriver(
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
             }
-            // ⚠⭐ **睡眠文件探针**（service 10 的「维护 / 文件传输」）——**纯表侧**
+            // ⚠⭐ **睡眠文件下载**（service 10 的「维护 / 文件传输」）——**纯表侧**
             //   （不碰账号、不碰云）⇒ 从表里下载 `sleep_state.bin` / `sleep_data.bin`。
             //   ⚠ **只在表侧自述支持时才试**（官方位图的 `10.10` = `configureMaintenanceGetData`
             //   = 「可取维护数据」）⇒ 表侧不放行就**一条都不发**（不浪费时间、不冒险）。
@@ -263,33 +267,19 @@ class HuaweiHealthDriver(
             //   ⇒ tag 变成合成的 lambda 类名 ⇒ `adb logcat -s HuaweiHealthDriver:V` 抓不到）。
             val supportsMaintenance =
                 official?.caps?.get(HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY) == true
+            // ⚠⚠⚠ **④ 触发条件放宽**（2026-11-20 oracle 独立复审）
+            //
+            // ⚠ **旧口径**（只看 `10.10`）⇒ ⇒ **表若不报 `10.10`，探针一步都不跑**
+            //   ⇒ ⇒ **service 44（`0x2C01`）那 5 步也可能根本不跑** ⇒ ⇒ 白跑一次真机。
+            //
+            // ⇒ ⇒ 触发条件改成 **`10.10` == true || `coreSleepNewFileSupport()` == true**
+            //   （后者 = `0x0131` 回包里的「新睡眠文件协议」位 ⇒ 真机日志里
+            //   `wearable.huawei.file sleepProto flags=0e newFile=true` ⇒ **我们已经读得到**）。
+            val supportsNewFileProtocol = session.coreSleepNewFileSupport() == true
             if (supportsMaintenance) {
-                // ⚠⭐⭐ **文件传输探针**（2026-11-20 新增）—— **一次真机运行就能定论**
-                //   「表到底认哪条命令 / 哪个载荷」（2026-11-19 六条命令一条都没回包）。
-                //   ⚠ **每个进程只跑一次**（⇒ 不拖慢日常连接）⇒ 真机复测时**重启 App**即可再跑。
-                //   ⚠⚠ **绝不影响正式流程**：探针跑完（或放弃）**照样**走下面的正式下载。
-                if (fileTransferProbeEnabled && fileTransferProbeRan.compareAndSet(false, true)) {
-                    var probed: HuaweiFileProbeReport? = null
-                    try {
-                        probed = deadline.within(
-                            HuaweiFileTransferProbe.TOTAL_BUDGET_MS + FILE_FETCH_GUARD_MS,
-                            "文件传输探针",
-                        ) {
-                            session.runFileTransferProbe()
-                        }
-                    } catch (e: CancellationException) {
-                        // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "wearable.huawei.fail 文件传输探针失败（不阻断连接）")
-                    }
-                    // ⚠⭐ **自证日志**：一跑就知道「哪几条通了」
-                    Timber.i(
-                        "wearable.huawei.probe 汇总：回包 %s（预算耗尽=%s）",
-                        probed?.respondedIds?.toString() ?: "-",
-                        probed?.budgetExceeded?.toString() ?: "-",
-                    )
-                }
+                // ⚠⭐ **睡眠原始字节先攒起来**（type → 字节）⇒ 循环结束后**一次性解析**
+                //   （state 与 data 要合起来看 ⇒ 不能各解析各的）。
+                val sleepFileBytes = mutableMapOf<Int, ByteArray>()
                 for (fileType in SLEEP_FILE_TYPES) {
                     var fetched: HuaweiFileFetchResult? = null
                     try {
@@ -307,6 +297,8 @@ class HuaweiHealthDriver(
                         Timber.w(e, "wearable.huawei.fail 睡眠文件传输失败（不阻断连接）")
                     }
                     val result = fetched
+                    // ⚠ 攒字节（**空字节不算** ⇒ 没取到就当没有）
+                    result?.bytes?.takeIf { it.isNotEmpty() }?.let { sleepFileBytes[fileType] = it }
                     Timber.i(
                         "wearable.huawei.file 汇总 type=%d bytes=%d expect=%d complete=%s path=%s",
                         fileType,
@@ -316,12 +308,107 @@ class HuaweiHealthDriver(
                         result?.outputPath ?: "-",
                     )
                 }
+                // ⚠⭐⭐ **解析睡眠原始文件**（2026-11-20 新增）⇒ 打两行**自证日志**。
+                //
+                // ## ⚠⚠ 这一版**只取证与自证**（PRD 红线）
+                //
+                // - **不落库**（不写数据库）、**不上界面**（不改 UI）；
+                // - ⚠⚠ **绝不**声明 `HealthCapability.SLEEP` —— 文件能不能取到、
+                //   解析结果对不对**都还没真机验证过** ⇒ 声明它就是**谎报能力**；
+                // - ⚠ **不判定睡眠阶段**（官方用闭源 `libCPC.so` 从 PPG + 加速度算
+                //   ⇒ 我们算不了 ⇒ **不编**）⇒ 只给「分段 + 每段时长 + 入睡 / 醒来 + 总时长」。
+                //
+                // ## ⚠ 日志**打在协程体里**（不在 lambda 里）⇒ `Timber` 的 tag 稳定
+                //   （= 本类名 ⇒ `adb logcat -s HuaweiHealthDriver:V` 抓得到）。
+                try {
+                    val stateBytes = sleepFileBytes[HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE]
+                    val dataBytes = sleepFileBytes[HuaweiFileTransfer.FILE_TYPE_SLEEP_DATA]
+                    if (stateBytes != null || dataBytes != null) {
+                        val stateResult = if (stateBytes != null) {
+                            HuaweiSleepState.parseSleepState(stateBytes)
+                        } else {
+                            null
+                        }
+                        val dataResult = if (dataBytes != null) {
+                            HuaweiSleepData.parseSleepData(dataBytes)
+                        } else {
+                            null
+                        }
+                        Timber.i(
+                            "wearable.huawei.sleep %s",
+                            HuaweiSleepLog.parseSummaryLine(
+                                stateBytes = stateBytes?.size,
+                                state = stateResult,
+                                dataBytes = dataBytes?.size,
+                                data = dataResult,
+                            ),
+                        )
+                        // ⚠⚠ **日志绝不能写在 lambda 里**（`?.let { Timber… }` ⇒ tag 变成
+                        //   合成的 lambda 类名 ⇒ logcat 抓不到）⇒ 一律用 `if`。
+                        val invalidNote = HuaweiSleepLog.invalidRecordsNote(stateResult)
+                        if (invalidNote != null) {
+                            Timber.i("wearable.huawei.sleep %s", invalidNote)
+                        }
+                        val failureNote = HuaweiSleepLog.failureNote(dataResult)
+                        if (failureNote != null) {
+                            Timber.w("wearable.huawei.sleep %s", failureNote)
+                        }
+                        // ⚠⭐ **取证补充行**（真机自证用）：state 时间跨度 + ACC 的 len 分布
+                        //   / PPG 的 count 范围（⇒ 报告 §8.2 / §8.3 的判据一眼可核）。
+                        val stateRangeNote = HuaweiSleepLog.stateRangeNote(stateResult)
+                        if (stateRangeNote != null) {
+                            Timber.i("wearable.huawei.sleep %s", stateRangeNote)
+                        }
+                        val detailLine = HuaweiSleepLog.accPpgDetailLine(dataResult)
+                        if (detailLine != null) {
+                            Timber.i("wearable.huawei.sleep %s", detailLine)
+                        }
+                        // ⚠ **时区偏移可注入**（聚合层只认一个固定偏移）⇒ 这里给**手机当前的本地偏移**
+                        val tzOffsetMinutes =
+                            java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                        val days = if (stateResult != null) {
+                            HuaweiSleepDay.aggregateByLocalDate(stateResult.segments, tzOffsetMinutes)
+                        } else {
+                            emptyList()
+                        }
+                        for (day in days) {
+                            Timber.i("wearable.huawei.sleep %s", HuaweiSleepLog.daySummaryLine(day))
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                    throw e
+                } catch (e: Exception) {
+                    // ⚠ **解析挂了也不阻断连接**（这一版只是取证 ⇒ 失败就记日志）
+                    Timber.w(e, "wearable.huawei.fail 睡眠文件解析失败（不阻断连接）")
+                }
             } else {
                 Timber.i(
                     "wearable.huawei.file %s=false ⇒ 跳过文件下载（表侧不放行）",
                     HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
                 )
             }
+            // ⚠⚠⚠ **探针整块挪到「正式下载之后」**（2026-11-20 oracle 独立复审 B2）
+            //
+            // ## ⚠ 为什么必须挪
+            //
+            // ① **污染维护态** —— 官方睡眠路径第一条是 `0x0A02`（握手进维护态），
+            //    而探针会连发**多种 `0x0A02` 变体**（含 DFX 变体与空载荷）与
+            //    **多条官方睡眠路径根本不发的 `0x0A01`** ⇒ 表可能回错误码、
+            //    把后续 `0x0A03` 判非法 ⇒ **正式下载失败，而分不清是
+            //    「官方路径不行」还是「探针搞坏的」**；
+            // ② **连接被拖 ~90 s**（READY 延后 ⇒ 违反「取数不阻塞」的精神）；
+            // ③ **帧锁饥饿** —— 周期取数（20 s 预算）与样本流读帧**全程排队**。
+            //
+            // ⇒ ⇒ **探针排在正式下载之后** ⇒ **正式流程不再被探针污染**
+            // ⇒ ⇒ **分得清「谁搞坏的」**。
+            //
+            // ⚠⚠ **帧锁语义一个字都没动**（样本流「不持锁等帧」那条红线不许破）。
+            runFileTransferProbeIfNeeded(
+                session = session,
+                maintenanceGetData = supportsMaintenance,
+                coreSleepNewFileSupport = supportsNewFileProtocol,
+            )
             // ⚠ **发布验证过的能力** ⇒ 界面「可用指标」不再显示「不知道这台设备支持哪些指标」
             //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「**要到了就算支持**」）
             session.publishVerifiedCapabilities()
@@ -348,6 +435,109 @@ class HuaweiHealthDriver(
             throw e
         }
     }
+
+    /**
+     * ⭐⭐ **跑一次「文件传输探针」**（**触发条件 + 开关 + 「每进程一次」标志**都在这里）。
+     *
+     * ## ⚠⚠ **为什么在「正式下载之后」才跑**（2026-11-20 oracle 独立复审 B2）
+     *
+     * 探针会连发**多种 `0x0A02` 变体**（含 DFX 变体与空载荷）与**多条官方睡眠路径
+     * 根本不发的 `0x0A01`** ⇒ ⇒ **放在正式下载之前**会污染维护态
+     * ⇒ ⇒ **正式下载失败时分不清**是「官方路径不行」还是「探针搞坏的」
+     * ⇒ ⇒ **挪到正式下载之后** ⇒ **正式流程不再被探针污染**。
+     *
+     * ## ⚠⚠ **触发条件 = `10.10` == true || `coreSleepNewFileSupport()` == true**（④）
+     *
+     * ⚠ **旧口径只看 `10.10`** ⇒ ⇒ 表若不报 `10.10`，**连 service 44 那 5 步都不跑**
+     * ⇒ ⇒ 白跑一次真机。
+     *
+     * ## ⚠⚠ **「跑过」的判据 = 「跑过**且至少有一条回包**」**（2026-11-20 B3）
+     *
+     * 「**表息屏 ⇒ 业务命令一律不回包**」是已知常态 ⇒ ⇒ 第一次连接时表没醒
+     * ⇒ ⇒ 16 步全「无回包」⇒ ⇒ **若标志仍置位 ⇒ 本进程内以后再连多少次都不跑**
+     * ⇒ ⇒ 明天真机的**可重复性 ≈ 0**。
+     *
+     * ⇒ ⇒ **全无回包 ⇒ 复位标志** ⇒ **表醒着时仍只跑一次**（有回包就不复位）。
+     *
+     * @param session 本次会话（探针在它上面跑）。
+     * @param maintenanceGetData 官方位图的 `10.10`（表侧放不放行维护数据）。
+     * @param coreSleepNewFileSupport `0x0131` 的「新睡眠文件协议」位。
+     * @return 探针报告；**没跑 ⇒ null**。
+     */
+    internal suspend fun runFileTransferProbeIfNeeded(
+        session: HuaweiSession,
+        maintenanceGetData: Boolean,
+        coreSleepNewFileSupport: Boolean,
+    ): HuaweiFileProbeReport? {
+        if (!fileTransferProbeEnabled) {
+            Timber.i("wearable.huawei.probe 开关=关 ⇒ 不跑")
+            return null
+        }
+        if (!maintenanceGetData && !coreSleepNewFileSupport) {
+            Timber.i(
+                "wearable.huawei.probe 触发条件不满足（%s=%s newFile=%s）⇒ 不跑",
+                HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
+                maintenanceGetData.toString(),
+                coreSleepNewFileSupport.toString(),
+            )
+            return null
+        }
+        if (!fileTransferProbeRan.compareAndSet(false, true)) {
+            Timber.i("wearable.huawei.probe 本进程已经跑过 ⇒ 不再跑")
+            return null
+        }
+        var probed: HuaweiFileProbeReport? = null
+        try {
+            probed = deadline.within(
+                HuaweiFileTransferProbe.TOTAL_BUDGET_MS + FILE_FETCH_GUARD_MS,
+                "文件传输探针",
+            ) {
+                session.runFileTransferProbe()
+            }
+        } catch (e: CancellationException) {
+            // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+            // ⚠ 这一轮**不算「跑过」** ⇒ 复位 ⇒ 下次连接还能再试
+            fileTransferProbeRan.set(false)
+            throw e
+        } catch (e: Exception) {
+            // ⚠ 超时 / 任意异常都吞掉：连接照常用（链路已通）
+            // ⚠ 这一轮**不算「跑过」** ⇒ 复位 ⇒ 下次连接还能再试
+            fileTransferProbeRan.set(false)
+            Timber.w(e, "wearable.huawei.fail 文件传输探针失败（不阻断连接）")
+        }
+        // ⚠⚠⚠ **B3：全无回包 ⇒ 表可能没醒 ⇒ 复位「跑过了」标志** ⇒ **下次连接再试**
+        //   （表醒着时**不**复位 ⇒ **每进程只跑一次**）
+        if (probed?.anyResponded != true) {
+            fileTransferProbeRan.set(false)
+            Timber.i(
+                "wearable.huawei.probe 全无回包（表可能没醒）⇒ 复位「跑过了」标志 ⇒ 下次连接再试",
+            )
+        }
+        // ⚠⭐ **自证日志**：一跑就知道「哪几条通了」
+        Timber.i(
+            "wearable.huawei.probe 汇总：回包 %s（预算耗尽=%s）",
+            probed?.respondedIds?.toString() ?: "-",
+            probed?.budgetExceeded?.toString() ?: "-",
+        )
+        return probed
+    }
+
+    /**
+     * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**要不要跑**。
+     *
+     * ⚠⚠ **默认 `true`** —— 2026-11-19 真机：**六条命令一条都没回包**
+     * ⇒ ⇒ 需要**一次真机运行就能定论** ⇒ ⇒ 探针**默认开**。
+     *
+     * ⚠⚠ **这是「实例字段」**（⚠ **不是** companion 里的全局 `var`）
+     * ⇒ ⇒ **测试里改它不会顺序依赖地漏到别的测试**（改一个实例不影响另一个实例）
+     * ⇒ ⇒ companion 里只留一个默认值常量（[FILE_TRANSFER_PROBE_ENABLED_DEFAULT]）。
+     *
+     * ⚠ **每个进程只跑一次**（见 [fileTransferProbeRan]）⇒ 不拖慢日常连接
+     * ⇒ ⇒ 真机复测时**重启 App**即可再跑一次。
+     *
+     * ⚠⚠ **定论之后**请把它改成 `false`（⇒ 正式流程不再被探针占用通道）。
+     */
+    var fileTransferProbeEnabled: Boolean = FILE_TRANSFER_PROBE_ENABLED_DEFAULT
 
     companion object {
 
@@ -417,17 +607,18 @@ class HuaweiHealthDriver(
         const val FILE_FETCH_GUARD_MS: Long = 5_000
 
         /**
-         * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**要不要跑**。
+         * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**默认要不要跑**。
          *
          * ⚠⚠ **默认 `true`** —— 2026-11-19 真机：**六条命令一条都没回包**
          * ⇒ ⇒ 需要**一次真机运行就能定论** ⇒ ⇒ 探针**默认开**。
          *
-         * ⚠ **每个进程只跑一次**（见 [fileTransferProbeRan]）⇒ 不拖慢日常连接
-         * ⇒ ⇒ 真机复测时**重启 App**即可再跑一次。
+         * ⚠ **这是「实例字段」的默认值**（[fileTransferProbeEnabled]）
+         * ⇒ ⇒ companion 里**只留这一个常量**（⚠ **不再有全局 `var`**）
+         * ⇒ ⇒ **测试改一个实例不会漏到别的测试**。
          *
          * ⚠⚠ **定论之后**请把它改成 `false`（⇒ 正式流程不再被探针占用通道）。
          */
-        var fileTransferProbeEnabled: Boolean = true
+        const val FILE_TRANSFER_PROBE_ENABLED_DEFAULT: Boolean = true
 
         /**
          * ⭐⭐ **「文件名命令」（`0x0A01`）要不要发** —— **运行时开关**（**默认关**）。
@@ -445,9 +636,24 @@ class HuaweiHealthDriver(
 
         /**
          * **文件传输探针**这个进程**跑过了没**（**原子** ⇒ 并发连接也只跑一次）。
+         *
+         * ## ⚠⚠ **「跑过」的判据 = 「跑过**且至少有一条回包**」**（2026-11-20 oracle 复审 B3）
+         *
+         * ⚠ 探针**全无回包**时**复位**它（见 [runFileTransferProbeIfNeeded]）
+         * ⇒ ⇒ **表醒着时仍只跑一次**；**表没醒 ⇒ 下次连接再试**。
          */
         private val fileTransferProbeRan: java.util.concurrent.atomic.AtomicBoolean =
             java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * **复位「探针这个进程跑过了没」这个标志**（**单测用**）。
+         *
+         * ⚠ 这个标志是**进程级**的（companion 里的原子布尔）⇒ ⇒ 单测**每个用例前都要复位**
+         * ⇒ ⇒ 否则「跑过」的判定会**顺序依赖**地漏到别的用例。
+         */
+        internal fun resetFileTransferProbeRanForTest() {
+            fileTransferProbeRan.set(false)
+        }
     }
 }
 
