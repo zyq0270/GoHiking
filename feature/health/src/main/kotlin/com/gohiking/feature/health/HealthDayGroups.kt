@@ -3,6 +3,7 @@ package com.gohiking.feature.health
 import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -65,18 +66,47 @@ internal fun Long.toLocalDate(): LocalDate =
     Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /**
- * 该天某项能力**最后一条样本**自带的**来源**（wire 串 + 显示名快照）。
+ * 该天该指标的**来源**（wire 串 + 显示名快照）—— 与「界面上那个值」**同一批行**。
  *
- * ## ⚠ 为什么来源要跟着「那一条样本」走（PRD `F-WEAR-44` ⑥）
+ * ## ⚠⚠ 为什么**不能**取「最后一条样本」（2026-11-19 真机实测：派生量整行没有来源）
  *
- * - 这一页显示的是「**那一天落下来的数据**」⇒ 来源必须与那一行**同源**
- *   （否则会出现「值是手表测的、来源却写本机计步器」这种自相矛盾）；
- * - ⚠⚠ **不能用「实时快照」的来源**：设备没连上时快照是空的 ⇒ 来源也会跟着空
- *   ⇒ 就会出现「**有值却没来源**」（违反「有值 ⇒ 显示来源」这条红线）。
+ * - 界面上**派生量**（步数 / 活动距离 / 活动卡路里）的值 = **当天合计** = **Σ 窗口行增量**
+ *   （见 [dayTotalOf]）⇒ **值是「那批窗口行」算出来的**；
+ * - 而「该天最后一条样本」通常是**本次会话的实时缓冲行**（分钟级、**会话累计值**）
+ *   ⇒ ⚠⚠ 它**不是**产生那个值的那批行 ⇒ 来源取自它 = **值与来源不同源**；
+ * - ⚠⚠ 更糟：华为驱动**故意不写来源**（`sourceId = "unknown"` / `sourceName = null`，
+ *   KDoc：来源由**数据层**在**落库时**按当时绑定的设备补上 —— 驱动层「不编」来源）
+ *   ⇒ **实时缓冲行天生没有来源** ⇒ 取「最后一条」⇒ 来源**整行消失**
+ *   （所有者真机截图：心率 / 血氧有来源，**步数 / 活动距离 / 活动卡路里没有**）。
  *
- * @return 来源；该天该项**没有样本** ⇒ null（⇒ 界面不显示来源那一行）。
+ * ## ⇒ 口径：**来源跟着值走**（同一批行）
+ *
+ * 1. **有窗口行** ⇒ 来源取**窗口行**（值就是它们算出来的 ⇒ 同一批行 ⇒ 不会自相矛盾）
+ *    ⇒ 批内按**时间升序**取**最后一条带来源的**（老数据里有些行没来源 ⇒ 换一个更可靠的）；
+ * 2. **没有窗口行** ⇒ 退回「**其它样本**」（率值类的值 = 最后一条样本的值 ⇒ 来源跟着那一条走）。
+ *
+ * ## ⚠ 老数据（已落库、来源为空的行）怎么办
+ *
+ * - 批内**还有**别的行带来源 ⇒ 取那条（**不编造**，只是换一条更可靠的）；
+ * - 整批行都取不到 ⇒ **null** ⇒ 界面**不显示来源那一行**
+ *   （⚠ 绝不返回「未知来源」这种断言 —— 见 `wearSourceLabel` 的 KDoc）。
+ *
+ * @return 来源；该天该项没有样本 / 样本全都没有来源 ⇒ `null`（⇒ 界面不显示来源那一行）。
  */
-fun sourceOfLastSample(group: HealthDayGroup, capability: HealthCapability): SampleSource? {
-    val sample = group.lastSampleOf(capability) ?: return null
-    return SampleSource(sourceId = sample.sourceId, sourceName = sample.sourceName)
+fun sourceOfDayValue(group: HealthDayGroup, capability: HealthCapability): SampleSource? {
+    val samples = group.samples[capability].orEmpty()
+    if (samples.isEmpty()) return null
+    // ⚠⚠ **窗口行优先**：当天合计 = Σ 窗口行增量（`dayTotalOf`）⇒ 值与来源必须同一批行
+    //   ⚠ **再排除无值的窗口行**（与 `effectiveSourceIdOf` 同一口径）⇒ 否则「生效来源」
+    //   与「来源行」可能落在**两条不同的行**上 ⇒ 界面上「合计」与「来源」对不上。
+    val windowRows = samples.filter { it.isWindowRow() && it.value != null }
+    val batch = if (windowRows.isNotEmpty()) windowRows else samples
+    // ⚠ 批内取**最后一条带来源的**（`group.samples` 已按测量时刻升序 ⇒ 越靠后越新）
+    batch.lastOrNull { it.sourceName?.isNotBlank() == true }
+        ?.let { return SampleSource(sourceId = it.sourceId, sourceName = it.sourceName) }
+    // ⚠ 名字空着、但**来源 id 认得出**（如手机传感器链）⇒ 界面仍能本地化出名字 ⇒ 也算「有来源」
+    batch.lastOrNull { it.sourceId.isNotBlank() && it.sourceId != UNKNOWN_SOURCE_ID }
+        ?.let { return SampleSource(sourceId = it.sourceId, sourceName = it.sourceName) }
+    // ⚠⚠ 整批行都取不到来源 ⇒ **不显示来源那一行**（绝不编一个「未知来源」）
+    return null
 }

@@ -405,14 +405,17 @@ private fun DayPage(
     // ⚠ 活动距离 / 活动卡路里**同样要标测量时刻**（PRD `F-WEAR-44` ⑤）⇒ 与心率 / 血氧 / 步数同款
     val distanceAtMs = group.lastSampleOf(HealthCapability.DISTANCE)?.measuredAtMs
     val caloriesAtMs = group.lastSampleOf(HealthCapability.CALORIES)?.measuredAtMs
-    // ⚠ **来源跟着「该天那一条样本」走**（PRD `F-WEAR-44` ⑥「有值 ⇒ 显示来源」）：
-    //   设备没连上时快照是空的 ⇒ 从快照取来源 ⇒ 会出现「有值却没来源」。
-    //   ⚠ 取不到（该天没样本）⇒ 退回「实时来源」⇒ 再取不到 ⇒ 不显示来源（没有值就没有来源）。
-    val heartRateSrc = sourceOfLastSample(group, HealthCapability.HEART_RATE)
-    val spo2Src = sourceOfLastSample(group, HealthCapability.SPO2)
-    val stepsSrc = sourceOfLastSample(group, HealthCapability.STEPS)
-    val distanceSrc = sourceOfLastSample(group, HealthCapability.DISTANCE)
-    val caloriesSrc = sourceOfLastSample(group, HealthCapability.CALORIES)
+    // ⚠ **来源跟着「界面上那个值所依据的那批行」走**（PRD `F-WEAR-44` ⑥「有值 ⇒ 显示来源」）：
+    //   ⚠⚠ **不能取「该天最后一条样本」**（那是**实时缓冲的会话累计行** ⇒ 天生没有来源
+    //     ⇒ 派生量的来源行会**整行消失**；真机截图 2026-11-19）。
+    //   ⇒ 改用 [sourceOfDayValue]：**有窗口行 ⇒ 取窗口行的来源**（当天合计就是它们算出来的 ⇒ 同一批行）；
+    //     没有窗口行 ⇒ 才回退到「其它样本」。
+    //   ⚠ 取不到（该天的行全都没有来源）⇒ 退回「实时来源」⇒ 再取不到 ⇒ 不显示来源（没有值就没有来源）。
+    val heartRateSrc = sourceOfDayValue(group, HealthCapability.HEART_RATE)
+    val spo2Src = sourceOfDayValue(group, HealthCapability.SPO2)
+    val stepsSrc = sourceOfDayValue(group, HealthCapability.STEPS)
+    val distanceSrc = sourceOfDayValue(group, HealthCapability.DISTANCE)
+    val caloriesSrc = sourceOfDayValue(group, HealthCapability.CALORIES)
     val dayDisplay = display.copy(
         heartRateSource = wearSourceLabel(heartRateSrc?.sourceId, heartRateSrc?.sourceName)
             ?: display.heartRateSource,
@@ -464,6 +467,35 @@ private fun DayPage(
             Log.d(CHART_LOG_TAG, "日=${group.day} ${bundle.diagnosticLine()}")
         }
     }
+    // ⚠⚠ **横轴域**（PRD `F-WEAR-44` ⑫①）：当天 00:00 → 当前时刻（历史天 ⇒ 那天 23:59:59.999）
+    //   ⚠ **nowMs 取一次并复用**（每次重组都取 ⇒ 图会每帧抖 ⇒ 见 [chartDomainOf] 的 KDoc）
+    //   ⚠ 随 `group` 变化重算 ⇒ 数据一刷新，域的右端就跟着走到「此刻」。
+    val nowMs = remember(group) { System.currentTimeMillis() }
+    val domain = remember(group) { chartDomainOf(group.day, nowMs) }
+    // ⚠⚠ **按来源分线**（PRD `F-WEAR-44` ⑫①）：**同一来源的所有段 = 一条线 = 一个颜色**
+    //   ⇒ 颜色由 sourceId 的**稳定哈希**决定 ⇒ **跨指标同色**（见 [chartColorIndexOf]）。
+    val chartLinesByMetric = remember(group, domain) {
+        group.samples.mapNotNull { (capability, samples) ->
+            capability.toMetricClass()?.let { metric ->
+                // ⚠ **步长 = 该指标的生效颗粒度**（与落库同一份口径 ⇒ 见 [chartStepMsOf]）
+                val stepMs = chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS
+                metric to buildChartSourceLines(
+                    samples = samples,
+                    metric = metric,
+                    stepMs = stepMs,
+                    domainStartMs = domain.startMs,
+                    domainEndMs = domain.endMs,
+                )
+            }
+        }.toMap()
+    }
+    // ⚠⚠ **全页一个图例**（PRD `F-WEAR-44` ⑫③）：该页所有指标出现过的来源
+    //   ⇒ ⚠⚠ **按「设备级」去重**（所有者 2026-11-19 真机截图：同名条目挤成一团）
+    //     ⇒ 手表的心率 / 血氧 / 步数 / 距离是 4 个 channel ⇒ **归并成一条**
+    //   ⇒ 颜色与各图**完全一致**（同一套下标算法 ⇒ 同一台设备跨指标同色）。
+    val legendLines = remember(chartLinesByMetric) {
+        chartLegendLinesOf(chartLinesByMetric.values.flatten())
+    }
     val (withData, withoutData) = entries.partition { it.hasData }
     // ⚠ 折叠状态**按天各存一份**（切天不会串）
     var showNoData by rememberSaveable(group.day) { mutableStateOf(false) }
@@ -479,6 +511,16 @@ private fun DayPage(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(contentPadding = contentPadding) {
+            // ⚠⚠ **全页一个图例**（PRD `F-WEAR-44` ⑫③）⇒ 放在列表最上方
+            //   ⇒ 图例里的颜色**在所有指标图里通用**（颜色 = 来源 ⇒ 跨指标同色）。
+            if (legendLines.isNotEmpty()) {
+                item(key = "legend") {
+                    HealthChartLegend(
+                        lines = legendLines,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+                    )
+                }
+            }
             withData.groupedByMetricGroup().forEach { (metricGroup, groupEntries) ->
                 item(key = "group-${metricGroup.name}") {
                     WearMetricGroupTitle(
@@ -500,12 +542,18 @@ private fun DayPage(
                     //        （首屏「库里还没读到」时就是这个形态 ⇒ 回退的分钟样本碎成一片单点段）；
                     //     ③ 不画 ⇒ **整个图表 item 都不进列表** ⇒ 界面上不留空白的大图框（规则 C）。
                     val bundle = chartBundles[entry.metric]
+                    // ⚠⚠ **按来源分线**（颜色 = 来源 ⇒ 跨指标同色；PRD `F-WEAR-44` ⑫）
+                    val lines = chartLinesByMetric[entry.metric]
                     if (bundle != null &&
-                        chartDrawDecisionOf(bundle) == ChartDrawDecision.DRAW
+                        chartDrawDecisionOf(bundle) == ChartDrawDecision.DRAW &&
+                        // ⚠ 一个来源都画不出来（全是单点段）⇒ 不画（规则 A）
+                        lines != null && lines.isNotEmpty()
                     ) {
                         item(key = "chart-${entry.metric.name}") {
-                            WearMetricChart(
-                                points = bundle.points,
+                            WearMetricChartCanvas(
+                                lines = lines,
+                                domainStartMs = domain.startMs,
+                                domainEndMs = domain.endMs,
                                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
                             )
                         }

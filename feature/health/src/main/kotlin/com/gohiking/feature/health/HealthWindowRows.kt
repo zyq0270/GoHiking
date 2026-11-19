@@ -20,6 +20,15 @@ import com.gohiking.core.wearable.domain.HealthSample
  * ⇒ 把两者一起求和 ⇒ 「**累计值之和**」⇒ **完全错**
  *   （用户看到的「不是当天数据、像是把整库数据算进来了」）。
  * ⇒ ⇒ **当天合计只认窗口行**（见 `dayTotalOf`）；**曲线也只认窗口行**（见 `chartRowsOf`）。
+ *
+ * ## ⚠⚠⚠ 本文件还有第三层口径：**「生效来源」**（PRD `F-WEAR-44` ⑫⑤ / `F-WEAR-27`）
+ *
+ * 落库只存**仲裁后的出口行** ⇒ 一行 = **一个来源的一个窗口**的聚合值
+ * ⇒ ⚠ **同一天同一指标可能有多个来源的行**（例：用户把步数改成「多源取中位数」
+ * ⇒ 当天更早的行是手表来源、后来的行是**融合源** `FUSED|fused||median`）
+ * ⇒ ⇒ 「当天合计」与「当天累计曲线」都要**跨窗口求和**
+ * ⇒ ⇒ **跨源求和 = 跨源聚合** ⇒ 违反 `F-WEAR-27`「聚合不跨源」与 `F-WEAR-28`「绝不跨源相加」
+ * ⇒ ⇒ ⇒ **两者都只算「生效来源」的行**（见 [effectiveSourceIdOf] / [windowDeltasOfEffective]）。
  */
 
 /**
@@ -86,3 +95,85 @@ internal fun windowDeltasOf(samples: List<HealthSample>): List<Pair<Long, Double
             (row.measuredAtMs ?: row.receivedAtMs) to delta
         }
         .sortedBy { it.first }
+
+/**
+ * **该天该指标的「生效来源」**（= **最新一条窗口行**的来源标识；纯函数 ⇒ 可 JVM 单测）。
+ *
+ * ## ⚠⚠ 为什么需要它（PRD `F-WEAR-44` ⑫⑤ / `F-WEAR-27`「聚合不跨源」）
+ *
+ * 落库只存**仲裁后的出口行** ⇒ 一行 = **一个来源的一个窗口**的聚合值
+ * ⇒ ⚠ **同一天同一指标可能有多个来源的行**：
+ *
+ * | 时刻 | 来源 | 说明 |
+ * |---|---|---|
+ * | 11:00 / 12:30 | `WEARABLE\|huawei-watch\|…\|steps` | 当时仲裁选的是手表 |
+ * | 15:00 / 15:30 | `FUSED\|fused\|\|median` | 用户改成「多源取中位数」⇒ 融合源**自成一个来源** |
+ *
+ * ⇒ 「当天合计」（跨窗口求和）与「当天累计曲线」（跨窗口累加）**都会跨源**
+ * ⇒ ⇒ **跨源求和 = 跨源聚合** ⇒ `F-WEAR-27` 明令禁止（`F-WEAR-28`：「绝不跨源相加」）
+ * ⇒ ⇒ ⇒ 两者都**只算生效来源的行**。
+ *
+ * ## 口径
+ *
+ * - **取谁**：该天该指标**最新一条窗口行**的 `sourceId`
+ *   （= **最后一次仲裁输出的来源** ⇒ 最贴近「现在生效的那个」）；
+ * - ⚠ **只看有值的窗口行**：`value` 为 null / 非有限的行**不参与任何求和**
+ *   ⇒ 拿它当「生效来源」会让当天合计直接变成「无数据」（把一整天凭空清空）；
+ * - ⚠ **并列时取较晚的那条**（先比测量时刻、再比接收时刻；完全并列 ⇒ 取列表里较后的）
+ *   ⇒ 口径**确定** ⇒ 同一份数据永远算出同一个生效来源。
+ *
+ * ## ⚠⚠ 单来源时 = 现状（**零行为变化**）
+ *
+ * 库里每个能力今天都只有 1 个来源 ⇒ 生效来源 = 那个来源 ⇒ 过滤后**还是同一批行**
+ * ⇒ ⇒ 当天合计与曲线**逐位不变**（见 [windowDeltasOfEffective]）。
+ *
+ * @param samples 该天该指标的样本（任意顺序）。
+ * @return 生效来源的标识；**一个可用的窗口行都没有** ⇒ `null`（⇒ 没有生效来源）。
+ */
+fun effectiveSourceIdOf(samples: List<HealthSample>): String? {
+    var best: HealthSample? = null
+    var bestAt = Long.MIN_VALUE
+    var bestReceived = Long.MIN_VALUE
+    for (row in windowRowsOf(samples)) {
+        // ⚠ **值为 null / 非有限的窗口行不参与任何求和** ⇒ 不能拿它当「生效来源」
+        //   （否则当天合计会直接变成「无数据」⇒ 把一整天凭空清空）
+        val value = row.value ?: continue
+        if (!value.isFinite()) continue
+        val at = row.measuredAtMs ?: row.receivedAtMs
+        val received = row.receivedAtMs
+        // ⚠⚠ **取最新**（不是最早）：`at` 更大就换；`at` 并列时比 `received`
+        //   ⇒ 完全并列时**列表里较后的那条**赢（= 后落库的那条 ⇒ 更接近「最后一次仲裁输出」）
+        if (best == null || at > bestAt || (at == bestAt && received >= bestReceived)) {
+            best = row
+            bestAt = at
+            bestReceived = received
+        }
+    }
+    return best?.sourceId
+}
+
+/**
+ * **该天该指标的「生效来源」的窗口增量序列**（时间升序）——
+ * **当天合计**与**当天累计曲线**的**同一份口径**（PRD `F-WEAR-44` ⑫⑤）。
+ *
+ * ## ⚠⚠ 为什么只算「生效来源」（`F-WEAR-27`「聚合不跨源」）
+ *
+ * - 可累加量（步数 / 活动距离 / 活动卡路里）的「当天合计」= **跨窗口求和**；
+ * - 而同一天可能**混着多个来源的行**（见 [effectiveSourceIdOf] 的表）
+ *   ⇒ 不筛来源就 = **跨源求和** ⇒ 重复计数 + 伪数据（`F-WEAR-27` / `F-WEAR-28`）；
+ * - ⇒ ⇒ 只取**生效来源**的那些行。
+ *
+ * ## ⚠⚠ **单来源时逐位相等**（浮点加法**顺序不变**）
+ *
+ * 过滤**只删行、不改顺序**（[windowDeltasOf] 里的 `sortedBy` 是**稳定**排序
+ * ⇒ 同一批行的相对次序不变）⇒ 加法顺序不变 ⇒ 浮点结果**bit 级相等**。
+ * ⚠ 今天库里每个能力都只有 1 个来源 ⇒ **零行为变化**。
+ *
+ * @param samples 该天该指标的样本（任意顺序）。
+ * @return 生效来源的 (测量时刻, 窗口增量) 列表（**时间升序**）；没有生效来源 ⇒ 空列表。
+ */
+internal fun windowDeltasOfEffective(samples: List<HealthSample>): List<Pair<Long, Double>> {
+    val sourceId = effectiveSourceIdOf(samples) ?: return emptyList()
+    // ⚠⚠ **只删行、不改顺序** ⇒ 单来源时与 [windowDeltasOf] **逐位相等**
+    return windowDeltasOf(samples.filter { it.sourceId == sourceId })
+}

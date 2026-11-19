@@ -22,7 +22,7 @@ import java.time.ZoneId
  * ## 这条红线钉住三件事
  *
  * 1. **今天这一页照样给值**（已落库的读数与「设备连没连」无关）；
- * 2. **有值 ⇒ 显示来源**（来源跟着「该天那一条样本」走 ⇒ 不能因为没连就丢了来源）；
+ * 2. **有值 ⇒ 显示来源**（来源跟着「界面上那个值所依据的那批行」走 ⇒ 不能因为没连就丢了来源）；
  * 3. **无值 ⇒ 不显示来源**（来源描述的是「这个数哪来的」⇒ 没有数就不该有来源）。
  */
 class HealthStoredValuesTest {
@@ -72,11 +72,11 @@ class HealthStoredValuesTest {
     }
 
     @Test
-    fun `有值就有来源 来源跟着该天那一条样本走`() {
+    fun `有值就有来源 来源跟着界面上那个值所依据的那批行走`() {
         val group = todayGroup(sample(todayStart, 70.0))
 
         // ⚠ 设备没连上时**实时快照是空的** ⇒ 来源只能从**该天的样本**上取
-        val source = sourceOfLastSample(group, HealthCapability.HEART_RATE)
+        val source = sourceOfDayValue(group, HealthCapability.HEART_RATE)
         assertNotNull("有样本就该能取到来源", source)
         assertEquals("HUAWEI WATCH GT 3 Pro", source!!.sourceName)
 
@@ -84,7 +84,7 @@ class HealthStoredValuesTest {
         val other = todayGroup(
             sample(todayStart, 70.0, sourceId = "PHONE_SENSOR|phone||step-counter", sourceName = "本机计步器"),
         )
-        assertEquals("本机计步器", sourceOfLastSample(other, HealthCapability.HEART_RATE)?.sourceName)
+        assertEquals("本机计步器", sourceOfDayValue(other, HealthCapability.HEART_RATE)?.sourceName)
     }
 
     @Test
@@ -115,6 +115,6 @@ class HealthStoredValuesTest {
     fun `该天没有样本时取不到来源`() {
         val group = todayGroup(sample(todayStart, 70.0))
 
-        assertNull("该天没有血氧样本 ⇒ 取不到来源", sourceOfLastSample(group, HealthCapability.SPO2))
+        assertNull("该天没有血氧样本 ⇒ 取不到来源", sourceOfDayValue(group, HealthCapability.SPO2))
     }
 }

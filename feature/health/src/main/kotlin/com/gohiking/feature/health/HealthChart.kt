@@ -158,7 +158,7 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
  */
 fun cumulativeChartSeriesOf(samples: List<HealthSample>, stepMs: Long): List<HealthChartPoint> {
     if (stepMs <= 0) return emptyList()
-    val deltas = windowDeltasOf(samples)
+    val deltas = windowDeltasOfEffective(samples)
     if (deltas.isEmpty()) return emptyList()
     // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一份 [windowDeltasOf]）
     //   ⇒ 最后一点与「当天合计」**逐位相等**（浮点加法不满足结合律 ⇒ 顺序不能差）。
@@ -321,7 +321,7 @@ fun buildChartBundle(
     val windowRows = windowRowsOf(samples)
     // ⚠⚠ 可累加类 ⇒ **当天累计**（PRD `F-WEAR-44` ⑩）
     if (metric.isCumulative) {
-        val deltas = windowDeltasOf(samples)
+        val deltas = windowDeltasOfEffective(samples)
         return HealthChartBundle(
             metric = metric,
             stepMs = stepMs,

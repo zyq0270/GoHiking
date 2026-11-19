@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
  *   用户看到的是「心率 73（测于 13:34）」，而不是假装这就是此刻的值。
  *
  * @param group 该天的数据（[HealthDayGroup]）。
- * @param display 单位与已本地化来源名（**来源跟着该天那一条样本走**；见 [sourceOfLastSample]）。
+ * @param display 单位与已本地化来源名（**来源跟着「界面上那个值所依据的那批行」走**；见 [sourceOfDayValue]）。
  * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
  */
 fun buildDayEntries(
@@ -107,7 +107,7 @@ fun buildDayEntries(
 /**
  * **可累加量（步数 / 活动距离 / 活动卡路里）的当天合计**（纯函数 ⇒ 可 JVM 单测）。
  *
- * ## 口径（PRD `F-WEAR-44` ⑨；所有者 2026-11-19 真机验收反馈修正）
+ * ## 口径（PRD `F-WEAR-44` ⑨ / ⑫⑤；所有者 2026-11-19 真机验收反馈修正）
  *
  * - **参与**：**窗口行**（`windowStartMs` / `windowEndMs` 非空）⇒ 它的 `value` 是
  *   **窗口增量**（`SUM_DELTA` 的增量之和）⇒ 当天总量 = 当天所有窗口增量**相加**；
@@ -115,6 +115,11 @@ fun buildDayEntries(
  *   （驱动层把表侧的每分钟增量累加成累计 ⇒ 每一行都在往上爬）
  *   ⇒ 把两者一起求和 = 「**累计值之和**」⇒ **完全错**
  *   （所有者真机反馈：「数值不对，像是把整库数据算进来了」）；
+ * - ⚠⚠⚠ **只算「生效来源」的行**（PRD `F-WEAR-44` ⑫⑤ / `F-WEAR-27`「聚合不跨源」）：
+ *   同一天同一指标**可能混着多个来源的行**（例：用户把步数改成「多源取中位数」
+ *   ⇒ 更早的行是手表来源、后来的行是**融合源** `FUSED|fused||median`）
+ *   ⇒ 而这里是**跨窗口求和** ⇒ 不筛来源就 = **跨源求和** ⇒ **重复计数 + 伪数据**
+ *   ⇒ ⇒ 只取**生效来源**（= 最新一条窗口行的来源；见 [effectiveSourceIdOf]）的那些行；
  * - ⚠ **一个窗口行都没有 ⇒ `null`**（界面显示「无数据」）
  *   ⇒ **宁可空白，也不显示一个错的数**（绝不把累计值当增量显示）。
  *
@@ -122,19 +127,22 @@ fun buildDayEntries(
  *
  * 最后一条 = 「从会话开始到此刻的累计」⇒ 不是今天走了多少（取它 = 用户看到的又是那个错数）。
  *
- * ## ⚠⚠ 求和的**行与顺序**都跟「累计曲线」共用一份（[windowDeltasOf]）
+ * ## ⚠⚠ 求和的**行与顺序**都跟「累计曲线」共用一份（[windowDeltasOfEffective]）
  *
  * 曲线最后一点必须 = 这个数（PRD `F-WEAR-44` ⑩「界面内部必须自洽」）
- * ⇒ 两处**喂同一批行、用同一个求和顺序** ⇒ 抽成 [windowDeltasOf] 共用。
+ * ⇒ 两处**喂同一批行、用同一个求和顺序** ⇒ 抽成 [windowDeltasOfEffective] 共用。
  * ⚠ 不读系统时钟、不碰 Compose ⇒ 可被 JVM 单测直接覆盖。
  *
  * @param samples 该天该指标的样本（任意顺序）。
  * @return 当天合计；**没有可用的窗口增量** ⇒ `null`。
  */
 fun dayTotalOf(samples: List<HealthSample>): Double? {
-    // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 已在 [windowDeltasOf] 里剔掉
-    val deltas = windowDeltasOf(samples)
+    // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 已在 [windowDeltasOfEffective] 里剔掉
+    // ⚠⚠ **只算「生效来源」的行** ⇒ 不跨源求和（`F-WEAR-27`）
+    val deltas = windowDeltasOfEffective(samples)
     if (deltas.isEmpty()) return null
+    // ⚠⚠ 求和顺序 = **时间升序**（[windowDeltasOfEffective] 已排好）
+    //   ⇒ 与「累计曲线」的累加顺序**完全一样** ⇒ 末点与这个数**逐位相等**
     return deltas.sumOf { it.second }
 }
 
