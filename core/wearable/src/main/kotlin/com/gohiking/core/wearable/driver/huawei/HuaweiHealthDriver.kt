@@ -149,18 +149,26 @@ class HuaweiHealthDriver(
             //   ⚠ **必须排在取数之前** —— 取数要独占通道（184 块 × 每步 8 s 超时），
             //   排在后面就永远轮不到（2026-11-19 真机实测踩过）。
             //   ⚠ **只打日志、不发布到界面**（界面只认「我们真的取到了东西」⇒ 绝不谎报能力）。
+            //
+            // ⚠⚠ **日志必须打在 `withTimeout` 的 lambda **之外**（2026-11-19 真机踩过）：
+            //   `Timber.i` 的 tag 取自「调用栈里第一个非 timber 帧」⇒ 写在 lambda 里，
+            //   那一帧是**合成的 lambda 类**（形如 `HuaweiHealthDriver$connect$…`）
+            //   ⇒ logcat 的 tag **不是** `HuaweiHealthDriver`
+            //   ⇒ 用 `adb logcat -s HuaweiHealthDriver:V` 抓**根本抓不到**这行（误判成「没打日志」）。
+            //   ⇒ 这里改成：lambda 里只**取值**，日志在方法体里打（tag 稳定、且异常时也照打）。
+            var official: HuaweiCapabilityMap.CapabilityReport? = null
             try {
-                // ⚠ 两轮（先 1+7，再全量兜底）⇒ 每轮最多 3 s ⇒ 封顶给 4 倍
+                // ⚠ 两轮（先 1+7，再官方那 26 个）⇒ 每轮最多 3 s ⇒ 封顶给 4 倍
                 withTimeout(HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 4) {
-                    val official = session.queryOfficialCapabilities()
-                    Timber.i(
-                        "wearable.huawei.cap 官方位图：%s",
-                        official?.let { session.describeOfficialCapabilities(it) } ?: "（无响应）",
-                    )
+                    official = session.queryOfficialCapabilities()
                 }
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 能力位图查询失败（不阻断连接）")
             }
+            Timber.i(
+                "wearable.huawei.cap 官方位图：%s",
+                official?.let { session.describeOfficialCapabilities(it) } ?: "（无响应）",
+            )
             // ⚠ **主动拉一次分钟数据**：华为健康数据**不走实时流**
             //   （官方 App 是「查计数 0x070A → 按块拉 0x070B」）⇒ 只读帧永远等不到心率。
             //   拉到的样本**先放进会话缓冲** ⇒ 上层订阅样本流时立刻能拿到。
