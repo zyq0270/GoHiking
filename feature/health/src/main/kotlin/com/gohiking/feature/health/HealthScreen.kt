@@ -162,19 +162,19 @@ private fun HealthContent(
     val noDataText = stringResource(CoreR.string.wear_metric_no_data)
 
     /**
-     * 某项指标的**历史曲线点**（时间 + 值）。
+     * 某项指标的**历史曲线点**（时间 + 值；**缺测处为 null ⇒ 线上断开**）。
      *
      * ⚠ 时间用**测量时刻**（设备时钟；已同步）⇒ 曲线的横轴是「什么时候测的」，
      * **不是**「什么时候收到的」—— 对**按需查询型**设备这两者差几小时。
+     * ⚠ 步长 = **1 分钟**（分钟块的原始粒度）；等「按颗粒度落库」接上后，
+     * 曲线改读聚合行 ⇒ 步长自动跟随用户的颗粒度设置。
      */
     val chartPointsOf: (MetricClass) -> List<HealthChartPoint> = { metric ->
         val capability = metric.toHealthCapability()
         if (capability == null) {
             emptyList()
         } else {
-            state.history[capability].orEmpty().mapNotNull { sample ->
-                sample.value?.let { HealthChartPoint(sample.measuredAtMs ?: sample.receivedAtMs, it) }
-            }
+            buildChartSeries(state.history[capability].orEmpty(), CHART_STEP_MS)
         }
     }
 
@@ -245,9 +245,10 @@ private fun HealthContent(
                     //   「各个指标中都应该画图展示历史数据」）
                     //   ⇒ 对**按需查询型**设备尤其关键：一次连接就能拉到一整段历史
                     //   （真机实测：15 块 × 48 分钟）⇒ 只显示「当前值」等于把数据浪费掉。
-                    //   ⚠ 点数不够（< 3）⇒ 不画线（两三个点连成线会误导）。
+                    //   ⚠ **缺测处断线**（value = null ⇒ Vico 不连线）⇒ 不把缺测抹平成直线。
+                    //   ⚠ 有值的点少于 [MIN_CHART_POINTS] ⇒ 不画线（两三个点连成线会误导）。
                     val points = chartPointsOf(entry.metric)
-                    if (points.size >= MIN_CHART_POINTS) {
+                    if (points.count { it.value != null } >= MIN_CHART_POINTS) {
                         item(key = "current-chart-${entry.metric.name}") {
                             WearMetricChart(
                                 points = points,
@@ -476,6 +477,14 @@ private fun measuredAtText(atMs: Long): String {
     )
     return stringResource(R.string.health_measured_at, timeText)
 }
+
+/**
+ * 曲线的**时间步长**（毫秒）= **1 分钟**（分钟块的原始粒度）。
+ *
+ * ⚠ 等「按颗粒度落库」（`F-WEAR-40` / `F-WEAR-42`）接上后，曲线改读**聚合行**
+ * ⇒ 步长自动跟随用户在「数据仲裁」页设的颗粒度 ⇒ 这个常量就退役了。
+ */
+private const val CHART_STEP_MS: Long = 60_000L
 
 /** 「最近采集时间」的格式：时:分（数字中立格式，M4 i18n 校对）。 */
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

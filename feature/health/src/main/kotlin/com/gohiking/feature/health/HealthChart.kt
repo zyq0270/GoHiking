@@ -18,6 +18,7 @@ import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
 import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
+import com.gohiking.core.wearable.domain.HealthSample
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -27,18 +28,105 @@ import java.util.Locale
  * 曲线上的一点（时间 + 值）。
  *
  * @property timestampMs 该点的**测量时刻**（设备时钟；已同步 ⇒ 可与墙钟对齐）。
- * @property value 数值。
+ * @property value 数值；**null = 该时刻没有数据** ⇒ 线上**断开**（不连）。
  */
 data class HealthChartPoint(
     val timestampMs: Long,
-    val value: Double,
+    val value: Double?,
 )
+
+/**
+ * 把「有数据的样本」变成「**时间轴上完整**的曲线序列」（缺测处为 `null` ⇒ 断线）。
+ *
+ * ## ⚠ 为什么不能直接把样本连成线
+ *
+ * 设备**只在有佩戴/有心率时才有数**（真机实测：一天 1440 分钟里只有零星若干分钟有数据）
+ * ⇒ 直接把「有数据的点」依次连成线 ⇒ **缺测的那一大段被一条直线抹平**
+ * ⇒ 看起来像「这段时间心率一直是 70」，而真相是「**这段时间没测**」
+ * ⇒ **那是在编数据**（PRD 红线）。
+ *
+ * ⇒ 所以这里先按**步长**把时间轴**补齐**（每个步长一个点），
+ * 没有样本的步长 ⇒ `value = null` ⇒ 曲线上是一段**断口**，一眼看得出「这里没数据」。
+ *
+ * @param samples 该能力的样本（**任意顺序**；内部会按测量时刻排序）。
+ * @param stepMs 步长（毫秒）—— 曲线的时间分辨率。
+ *   ⚠ 应等于**输出颗粒度**（PRD `F-WEAR-40`）：1 分钟 / 30 分钟。
+ * @return 补齐后的序列（**按时间升序**）；没有有效样本 ⇒ 空列表。
+ */
+fun buildChartSeries(
+    samples: List<HealthSample>,
+    stepMs: Long,
+): List<HealthChartPoint> {
+    if (stepMs <= 0) return emptyList()
+    // 只取**有值**的样本（null = 设备没上报 ⇒ 不是值是 0）
+    val measured = samples.mapNotNull { sample ->
+        sample.value?.let { value ->
+            (sample.measuredAtMs ?: sample.receivedAtMs) to value
+        }
+    }.sortedBy { it.first }
+    if (measured.isEmpty()) return emptyList()
+
+    val first = measured.first().first
+    val last = measured.last().first
+    val points = mutableListOf<HealthChartPoint>()
+    var index = 0
+    var cursor = first
+    while (cursor <= last) {
+        // 落在 [cursor, cursor + step) 这一格里的样本 ⇒ 取**最后一条**
+        // （同一格内后者更接近这一格的末端）
+        var value: Double? = null
+        while (index < measured.size && measured[index].first < cursor + stepMs) {
+            value = measured[index].second
+            index++
+        }
+        points += HealthChartPoint(cursor, value)
+        cursor += stepMs
+    }
+    return points
+}
+
+/**
+ * 把序列按「缺测处」切成**若干连续段**（每段内部没有缺测 ⇒ 段内可以连成线）。
+ *
+ * ## ⚠ 为什么需要它（Vico 2.1.4 的限制）
+ *
+ * Vico 2.1.4 的 `series(x, y)` 的 y 是 **`Collection<Number>`，不接受 null**
+ * （实测 `javap`：`series(Collection<? extends Number>, Collection<? extends Number>)`）
+ * ⇒ **它没有「空值断线」的能力** ⇒ 把缺测点直接喂进去，只能自己补一个数（那就是**编数据**）。
+ *
+ * ⇒ 所以这里**先按缺测处切段**，再**每段画一条线**（`BuilderScope.series()` 可多次调用
+ * ⇒ 一个图层里放多条线段）⇒ 缺测处**自然断开**，不连线。
+ *
+ * @return 连续段列表（**按时间升序**；没有有效点 ⇒ 空列表）。
+ */
+fun List<HealthChartPoint>.splitAtGaps(): List<List<HealthChartPoint>> {
+    val segments = mutableListOf<List<HealthChartPoint>>()
+    var current = mutableListOf<HealthChartPoint>()
+    for (point in this) {
+        if (point.value == null) {
+            // 缺测 ⇒ 收尾当前段（断口就在这里）
+            if (current.isNotEmpty()) {
+                segments += current
+                current = mutableListOf()
+            }
+            continue
+        }
+        current += point
+    }
+    if (current.isNotEmpty()) segments += current
+    return segments
+}
 
 /**
  * **指标历史曲线**（Vico 形态）。
  *
  * ⚠ **与记录详情「健康数据」区块的心率曲线同款**（`F-WEAR-09`「不新增视觉语言」）：
  * 同一个 Vico 折线图、同样的横轴时间格式 ⇒ 两处看起来是**一套**东西。
+ *
+ * ## ⚠ 缺测处**断线**（所有者 2026-11-19 指示：「没有数据就不画线」）
+ *
+ * 序列里 `value == null` 的点是**缺测** ⇒ 曲线在那里**断开**（见 [splitAtGaps]）
+ * ⇒ 一眼看得出「这段时间没测」⇒ **不会**把缺测抹平成一条直线（那等于编数据）。
  *
  * ## 为什么每个指标都要有曲线（所有者 2026-11-19 指示）
  *
@@ -56,12 +144,19 @@ fun WearMetricChart(
     modifier: Modifier = Modifier,
     heightDp: Dp = 160.dp,
 ) {
-    val xs = points.map { it.timestampMs.toDouble() }
-    val ys = points.map { it.value }
+    // ⚠ 缺测处切段 ⇒ 每段一条线（Vico 2.1.4 不支持空值断线 ⇒ 自己切）
+    val segments = remember(points) { points.splitAtGaps() }
     val producer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(points) {
+    LaunchedEffect(segments) {
         producer.runTransaction {
-            lineSeries { series(xs, ys) }
+            segments.forEach { segment ->
+                lineSeries {
+                    series(
+                        segment.map { it.timestampMs.toDouble() },
+                        segment.map { it.value ?: 0.0 },
+                    )
+                }
+            }
         }
     }
     CartesianChartHost(
