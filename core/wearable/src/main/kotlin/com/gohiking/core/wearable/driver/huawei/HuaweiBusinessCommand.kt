@@ -268,21 +268,14 @@ object HuaweiBusinessCommand {
     // ------------------------------------------------------------------ 固定常量
 
     /**
-     * 能力位图查询载荷的**外层 TLV tag**（`0x01`）。
+     * 能力位图查询载荷的**容器 tag**（`0x81`）。
      *
-     * ⚠ 官方源码（`ckd.java:138`）：`put((byte) 1).put((byte) 3).put(cph.f(0x81)).put(varint(size))`
-     * ⇒ `0x01` + 长度 + `0x81` + varint(size)。
-     */
-    const val CAPABILITY_QUERY_TAG: Int = 0x01
-
-    /**
-     * 能力位图查询载荷的**标记字节**（`0x81`）。
-     *
+     * ⚠ 官方 TLV 解析器（`cqh.java:13`）：**tag ≥ 0x80 即容器**（其 value 递归解析）。
      * ⚠ 官方写的是 `cph.f(TsExtractor.TS_STREAM_TYPE_AC3)`，
      * 而 `TS_STREAM_TYPE_AC3 = 129 = 0x81`（ExoPlayer 常量表里借用的常量池），
      * `cph.f()` 取**最短大端字节** ⇒ 单字节 `0x81`。
      */
-    const val CAPABILITY_QUERY_MARKER: Int = 0x81
+    const val CAPABILITY_QUERY_CONTAINER_TAG: Int = 0x81
 
     /** 写设备时间的载荷长度（字节）—— **6**（4 字节秒 + 2 字节时区）。 */
     const val SET_DEVICE_TIME_PAYLOAD_BYTES: Int = 6
@@ -340,23 +333,32 @@ object HuaweiBusinessCommand {
      * **能力位图查询**（`0x0103`）的明文载荷（**官方字节级对齐**）。
      *
      * ```
-     * 0x01 0x0L 0x81 <varint totalSize> <service 条目…>
+     * 0x81 <varint totalSize> <service 条目…>
      *
      * service 条目 = 0x02 0x01 <varint svcId>
      *             + 0x03 <varint n> <varint cmdId…>
      * ```
      *
-     * - `0x01` = 外层 TLV 的 **tag**；`0x0L` = **长度**（= `1 + varint(totalSize).size`）；
-     * - `0x81` = 官方的**标记字节**（官方源码写的是 `cph.f(TsExtractor.TS_STREAM_TYPE_AC3)`，
-     *   而 `TS_STREAM_TYPE_AC3 = 129 = 0x81`，`cph.f()` 取其**最短大端字节** ⇒ 单字节 `0x81`）；
-     * - `totalSize` = **service 条目区**的字节数（官方：`* 3 + list.size() + 2` 逐 service 累加）。
+     * - `0x81` = **容器 tag**（官方 TLV 解析器：`tag ≥ 0x80` 即容器，见 `cqh.java:13`）；
+     * - `totalSize` = **service 条目区**的字节数（= 容器的长度）。
      *
-     * ⚠ **官方源码把长度字节写死成 `0x03`**（`ckd.java:138`）⇒ 它发请求时 `totalSize`
-     * **必然 ≥ 128**（varint 占 2 字节）⇒ 我们的长度按**实际 varint 长度**算，
-     * 在 `totalSize ≥ 128` 时与官方**逐字节相同**。
+     * ## ⚠⚠ 载荷里**绝不能**出现命令字 `01 03`
      *
-     * ⚠ 2026-11-19 真机实测：**载荷头错了表侧就不回包**（之前我们发的是 `0x11 <varint>`，
-     * 缺了 `0x01` 外壳、标记字节也错 ⇒ `0x0103` 始终无响应）。
+     * 官方 5A 帧的物理结构：
+     * ```
+     * [serviceId][commandId]   ← 2 字节，【明文】，不加密
+     * [7C 01 01][7D len IV][7E len ct]
+     *    ct = AES-GCM(key, IV, 明文载荷) ‖ 16 字节 tag
+     * ```
+     * ⇒ **命令字由 [HuaweiCryptoChannel.encrypt] 在密文外拼**（`payload[0]/[1]`）
+     * ⇒ 载荷里再写一遍 ⇒ 表侧解密后第一个 tag 变成 `0x01` 而不是 `0x81`
+     * ⇒ **TLV 解析失败 ⇒ 静默丢帧 ⇒ 一帧回包都没有**（2026-11-19 真机实测）。
+     *
+     * ⚠ 官方源码里那段 `put((byte) 1).put((byte) 3)` **就是命令字**
+     * （serviceId=1 / commandId=3），**不是** TLV 的 tag+length ⇒ 别误读成「多一层壳」。
+     *
+     * ⚠ **位序不会因为少问几个 service 而错位** —— 位图是**按 service 独立**
+     * 按 `cot.b(z).get(svcId)` 的下标排列（`ckd.java:222`）⇒ 少问只是少几个 key。
      *
      * @param entries 每个 service 要问的 commandId 列表（**必须是官方顺序表的完整列表**
      *   —— 见 [HuaweiCommandOrder.OFFICIAL]；**只发子集会让位图错位**）。
@@ -380,13 +382,11 @@ object HuaweiBusinessCommand {
             }
         }
         val body = region.toByteArray()
-        val sizeVar = HuaweiTlvCodec.writeVarInt(body.size)
         val out = ByteArrayOutputStream()
-        out.put(CAPABILITY_QUERY_TAG)
-        // ⚠ 长度 = 标记字节(1) + varint(totalSize) 的字节数（官方写死 3 ⇒ 它那里 varint 是 2 字节）
-        out.put(1 + sizeVar.size)
-        out.put(CAPABILITY_QUERY_MARKER)
-        out.put(sizeVar)
+        // ⚠ **只有 TLV**（容器 tag + 长度 + 条目区）——⚠ **命令字由加密层在密文外拼**，
+        //   这里再写一遍 ⇒ 表侧解密后第一个 tag 变成 0x01 ⇒ TLV 解析失败 ⇒ 静默丢帧
+        out.put(CAPABILITY_QUERY_CONTAINER_TAG)
+        out.put(HuaweiTlvCodec.writeVarInt(body.size))
         out.put(body)
         return out.toByteArray()
     }
@@ -543,36 +543,71 @@ object HuaweiBusinessCommand {
     // ------------------------------------------------------------------ 0x0102 支持服务
 
     /**
-     * **支持服务**（`0x0102`）的明文载荷：`TLV(0x01, 服务 id 数组)`。
+     * **支持服务**（`0x0102`）的明文载荷：`TLV(0x01, 服务 id 字节序列)`。
      *
      * ```
-     * 01 <varint len> <varint n> <varint svcId…>
+     * 01 <varint len> <svcId…>
      * ```
      *
-     * ⚠ **数组的编码沿用本协议既有的「数组」写法**（`<varint n> <varint 元素…>`，
-     * 与 `0x0103` 的 `0x03 <varint n> <varint cmdId…>` 同族）。
+     * ⚠ **没有 count 前缀**（官方 `ckh.java:79-83`：命令字 `01 02` 之后是
+     * `01` + `varint(46)` + **46 个 serviceId 字节**）⇒ 那个 varint 是 **TLV 的长度**，
+     * **不是**元素个数 ⇒ 我们多塞一个 count ⇒ **与官方不一致**（2026-11-19 反编译订正）。
+     *
+     * ⚠ 官方是问**全部 46 个候选 service**（`cot.e()` 去掉第 0 个）；我们只问已确证可用的几个
+     * ⇒ **响应位图仍按 46 个候选排列**（位图与请求无关）⇒ 解析时要用
+     * [HuaweiCommandOrder.SERVICE_ORDER] 对齐下标。
      *
      * @param serviceIds 要问的服务 id（如 `1` / `7`）。
      */
     fun supportedServicesPayload(serviceIds: List<Int>): ByteArray {
         val out = ByteArrayOutputStream()
-        out.put(HuaweiTlvCodec.writeVarInt(serviceIds.size))
         for (serviceId in serviceIds) {
             require(serviceId in 0..0xFF) { "serviceId 必须是 1 字节：$serviceId" }
-            out.put(HuaweiTlvCodec.writeVarInt(serviceId))
+            out.put(serviceId)
         }
         return HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, out.toByteArray())))
     }
 
     /**
-     * 解析 **支持服务**（`0x0102`）响应里的**服务 id 数组**。
+     * 解析 **支持服务**（`0x0102`）响应。
+     *
+     * ## 两种形态都认（**不猜**）
+     *
+     * | 形态 | 判据 | 含义 |
+     * |---|---|---|
+     * | **官方** | `TLV(0x01)` 的值是 **hex 字符串**，解出 **46 个字节** | 每个字节 = 一个候选 service 的支持位（`01` = 支持）⇒ 按 [HuaweiCommandOrder.SERVICE_ORDER] 的**下标 +1** 对齐（官方 `ckh.java:121`：`list2.add(1)` 无条件加 service 1，再 `list.get(i + 1)`） |
+     * | 旧形态 | 值是 `varint count` + 若干 id | 直接就是 id 列表 |
+     *
+     * ⚠ 判不出来 ⇒ 返回**空列表**（**绝不编造**服务列表）。
      *
      * @param payload 响应载荷（**命令字之后**的 TLV 字节；**已解密**）。
-     * @return 服务 id 列表；**TLV 解析不了 / 数组解不了 ⇒ 空列表**。
      */
     fun parseSupportedServices(payload: ByteArray): List<Int> {
         val tlvs = HuaweiTlvCodec.parse(payload) ?: return emptyList()
         val value = HuaweiTlvCodec.find(tlvs, 0x01)?.value ?: return emptyList()
+        val candidates = HuaweiCommandOrder.SERVICE_ORDER
+
+        // 形态 A（官方）：值是 hex 字符串，解出的字节数 = 候选 service 数 - 1（第 0 个 service 1 无条件）
+        val text = value.toString(Charsets.US_ASCII)
+        val isHex = text.length >= 2 && text.length % 2 == 0 &&
+            text.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (isHex) {
+            val bytes = ByteArray(text.length / 2) { i ->
+                text.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            if (bytes.size == candidates.size - 1) {
+                val result = mutableListOf(1) // ⚠ 官方无条件包含 service 1
+                bytes.forEachIndexed { index, byte ->
+                    if (byte.toInt() == 1) {
+                        val serviceId = candidates.getOrNull(index + 1) ?: return@forEachIndexed
+                        result += serviceId
+                    }
+                }
+                return result
+            }
+        }
+
+        // 形态 B（旧）：varint count + id 列表
         val count = HuaweiTlvCodec.readVarInt(value, 0) ?: return emptyList()
         val result = mutableListOf<Int>()
         var offset = count.nextOffset

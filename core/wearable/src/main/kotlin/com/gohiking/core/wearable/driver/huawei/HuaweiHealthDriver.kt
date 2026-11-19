@@ -150,7 +150,8 @@ class HuaweiHealthDriver(
             //   排在后面就永远轮不到（2026-11-19 真机实测踩过）。
             //   ⚠ **只打日志、不发布到界面**（界面只认「我们真的取到了东西」⇒ 绝不谎报能力）。
             try {
-                withTimeout(HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 2) {
+                // ⚠ 两轮（先 1+7，再全量兜底）⇒ 每轮最多 3 s ⇒ 封顶给 4 倍
+                withTimeout(HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 4) {
                     val official = session.queryOfficialCapabilities()
                     Timber.i(
                         "wearable.huawei.cap 官方位图：%s",

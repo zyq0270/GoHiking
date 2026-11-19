@@ -165,6 +165,29 @@ object DefaultArbitrationRules {
             fusionAllowed = false,
         ),
 
+        // R5' · 活动距离：与步数同源同性质（可累加量）⇒ 同规则（设备优先 + 锁定 + 不融合）
+        //   ⚠ **不是行程的 GPS 轨迹长度** —— 不同的物理量、不同的界面上下文 ⇒ 不合并、不互算（D-37）
+        MetricClass.DISTANCE to ArbitrationRule(
+            metric = MetricClass.DISTANCE,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_FIRST,
+            switchDebounceMs = 60 * SECOND,
+            minHoldMs = ArbitrationRule.HOLD_FOREVER_MS,
+            freezeOnFirstValid = true,
+            fusionAllowed = false,
+        ),
+
+        // R5'' · 活动卡路里：同 R5'（可累加量 ⇒ 设备优先 + 锁定 + 不融合）
+        MetricClass.CALORIES to ArbitrationRule(
+            metric = MetricClass.CALORIES,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_FIRST,
+            switchDebounceMs = 60 * SECOND,
+            minHoldMs = ArbitrationRule.HOLD_FOREVER_MS,
+            freezeOnFirstValid = true,
+            fusionAllowed = false,
+        ),
+
         // R9 · 配速：手机 GPS 链与轨迹/地图/海拔同一坐标系 ⇒ 手机优先
         MetricClass.PACE to ArbitrationRule(
             metric = MetricClass.PACE,

@@ -89,6 +89,9 @@ internal class JringHealthSession(
         // ⚠ 戒指的步数随 0x03 今日汇总 / 心率历史块的步数字段一起上报（**不是独立测量**）
         //   ⇒ 由仲裁把「设备步数」与「手机计步链」一起选源，**这里不开测量窗口**。
         HealthCapability.STEPS,
+        // ⚠ 戒指**不报**活动距离 / 活动卡路里（PRD F-WEAR-46/47 是华为表的能力）⇒ 无对应命令
+        HealthCapability.DISTANCE,
+        HealthCapability.CALORIES,
         -> false
     }
 

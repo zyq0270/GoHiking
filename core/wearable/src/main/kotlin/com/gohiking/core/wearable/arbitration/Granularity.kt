@@ -110,6 +110,10 @@ val MetricClass.aggregationMode: AggregationMode
         // 可累加量：窗口内取**增量之和**
         MetricClass.STEPS,
         MetricClass.ASCENT,
+        // ⚠ 活动距离 / 活动卡路里同样是**累计量**（源报累计值）⇒ 窗口值必须是**增量之和**
+        //   （否则曲线一路爬升 ⇒ 看不出「这一段走了多远」）
+        MetricClass.DISTANCE,
+        MetricClass.CALORIES,
         -> AggregationMode.SUM_DELTA
 
         // 设备属性：瞬时量 ⇒ 取窗口内最后一个

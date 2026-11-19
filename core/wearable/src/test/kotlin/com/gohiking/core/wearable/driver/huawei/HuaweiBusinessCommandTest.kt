@@ -24,10 +24,10 @@ class HuaweiBusinessCommandTest {
             listOf(HuaweiCapabilityQueryEntry(serviceId = 7, commandIds = listOf(23))),
         )
 
-        // 01 02 81 06 | 02 01 07 03 01 17
-        //   └ 01 = 外层 TLV tag；02 = 长度（标记 1 字节 + varint 1 字节）；81 = 官方标记字节
-        //   └ 06 = totalSize（service 条目区字节数）
-        assertArrayEquals(hex("01028106020107030117"), payload)
+        // 81 06 | 02 01 07 03 01 17
+        //   └ 81 = 容器 tag；06 = service 条目区字节数
+        // ⚠ **载荷里没有命令字 `01 03`** —— 命令字由加密层在密文外拼
+        assertArrayEquals(hex("8106020107030117"), payload)
     }
 
     @Test
@@ -39,8 +39,8 @@ class HuaweiBusinessCommandTest {
             ),
         )
 
-        // 01 02 81 0d | 02 01 07 03 02 17 1c | 02 01 01 03 01 08   （totalSize = 7 + 6 = 13）
-        assertArrayEquals(hex("0102810d0201070302171c020101030108"), payload)
+        // 81 0d | 02 01 07 03 02 17 1c | 02 01 01 03 01 08   （totalSize = 7 + 6 = 13）
+        assertArrayEquals(hex("810d0201070302171c020101030108"), payload)
     }
 
     @Test
@@ -54,10 +54,9 @@ class HuaweiBusinessCommandTest {
             listOf(HuaweiCapabilityQueryEntry(serviceId = 7, commandIds = List(486) { 23 })),
         )
 
-        // ⚠ totalSize ≥ 128 ⇒ varint 占 2 字节 ⇒ **长度字节 = 3**
-        //   ⇒ 这一串与官方 `put(1).put(3).put(0x81).put(varint(size))` **逐字节相同**
-        assertArrayEquals(hex("010381836c"), payload.copyOfRange(0, 5))
-        assertEquals(5 + 492, payload.size)
+        // 容器 tag(1) + varint(492)(2) + 条目区(492) = 495
+        assertArrayEquals(hex("81836c"), payload.copyOfRange(0, 3))
+        assertEquals(3 + 492, payload.size)
     }
 
     @Test
@@ -265,15 +264,28 @@ class HuaweiBusinessCommandTest {
     fun `支持服务逐字节`() {
         val payload = HuaweiBusinessCommand.supportedServicesPayload(listOf(1, 7))
 
-        // 01 03 | 02 01 07   （tag1 = 数组：<varint n=2> <varint 1> <varint 7>）
-        assertArrayEquals(hex("0103020107"), payload)
+        // 01 02 | 01 07
+        //   └ tag=0x01、长度=2、**值就是 serviceId 字节序列**（官方形态，**没有 count 前缀**）
+        //     （官方 `ckh.java:79`：命令字 `01 02` 之后是 `01` + `varint(46)` + 46 个 id 字节）
+        assertArrayEquals(hex("01020107"), payload)
     }
 
     @Test
-    fun `支持服务的响应能解析回服务 id`() {
-        val payload = HuaweiBusinessCommand.supportedServicesPayload(listOf(1, 7))
+    fun `支持服务的响应按官方位图解析`() {
+        // 官方响应：`TLV(0x01)` 的值是**位图的 hex 串**（每个候选 service 一个字节，01=支持）
+        val candidates = HuaweiCommandOrder.SERVICE_ORDER
+        val bytes = ByteArray(candidates.size - 1) { 0 }
+        bytes[0] = 1 // ⇒ candidates[1] 那个 service 被支持
+        val hexText = bytes.joinToString("") { "%02x".format(it) }
+        val payload = HuaweiTlvCodec.build(
+            listOf(HuaweiTlv(0x01, hexText.toByteArray(Charsets.US_ASCII))),
+        )
 
-        assertEquals(listOf(1, 7), HuaweiBusinessCommand.parseSupportedServices(payload))
+        val parsed = HuaweiBusinessCommand.parseSupportedServices(payload)
+
+        assertTrue(parsed.contains(1)) // ⚠ service 1 官方**无条件**包含
+        assertTrue(parsed.contains(candidates[1]))
+        assertFalse(parsed.contains(candidates[2])) // 没置位的不能出现
     }
 
     // ------------------------------------------------------------------ 0x0137 扩展位图

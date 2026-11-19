@@ -73,11 +73,28 @@ class HuaweiSession(
     private var stepCumulative: Double = 0.0
 
     /**
+     * **本次会话的活动距离累计值**（米）—— 表侧报「这一分钟走了多远」⇒ 这里累加。
+     *
+     * ⚠ 单位 = **米**（真机 8760 样本：`distance / steps` 中位数 **0.72** ⇒ 典型步幅 ⇒ 不是厘米）。
+     */
+    private var distanceCumulative: Double = 0.0
+
+    /**
+     * **本次会话的活动卡路里累计值**（**千卡 kcal**）—— 表侧报「这一分钟烧了多少」。
+     *
+     * ⚠ 表侧原始值是「**小卡**」（cal）⇒ 这里 **÷1000** 才是千卡
+     * （真机实证：`6000` 小卡 ÷ `115` 步 = **0.052 kcal/步**，典型步行值 0.04~0.08）。
+     */
+    private var caloriesCumulative: Double = 0.0
+
+    /**
      * 本次会话**验证过**的能力（= 我们真的从这台设备取到了东西）。
      *
      * - [HealthCapability.DEVICE_INFO] ⇒ `0x0107`（设备信息）回过包；
      * - [HealthCapability.BATTERY] ⇒ `0x0108`（电量）回过包；
-     * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2] ⇒ 分钟块里**真的有**这两项的值。
+     * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2] ⇒ 分钟块里**真的有**这两项的值；
+     * - [HealthCapability.STEPS] / [HealthCapability.DISTANCE] / [HealthCapability.CALORIES]
+     *   ⇒ 分钟块里**真的有**这三项的值（PRD `F-WEAR-46/47`）。
      */
     fun verifiedCapabilities(): Set<HealthCapability> = buildSet {
         if (HuaweiBusinessCommand.COMMAND_DEVICE_INFO in respondedCommands) {
@@ -142,27 +159,30 @@ class HuaweiSession(
      * @return 解析报告（含**位序对齐自检**）；**null** = 表侧没回包 / 解析不出。
      */
     suspend fun queryOfficialCapabilities(
-        services: List<Int> = HuaweiCommandOrder.ALL_SERVICES,
+        services: List<Int> = HuaweiCommandOrder.PRIMARY_SERVICES,
+    ): HuaweiCapabilityMap.CapabilityReport? {
+        val report = probeCapabilityMapOf(services)
+        if (report != null) return report
+        // ⚠ **第二轮：按官方那次实际问的 26 个 service 问**
+        //   （条目区 = 291 字节 ⇒ 与官方抓包逐字节同长 ⇒ 最接近官方口径）
+        Timber.w(
+            "wearable.huawei.cap %s 无响应 ⇒ 改问官方那 %s 个 service",
+            services,
+            HuaweiCommandOrder.OFFICIAL_ASKED_SERVICES.size,
+        )
+        return probeCapabilityMapOf(HuaweiCommandOrder.OFFICIAL_ASKED_SERVICES)
+    }
+
+    /** 问一轮能力位图并解析（**null** = 无响应 / 解析不出）。 */
+    private suspend fun probeCapabilityMapOf(
+        services: List<Int>,
     ): HuaweiCapabilityMap.CapabilityReport? {
         val entries = services.mapNotNull { serviceId ->
             HuaweiCommandOrder.OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
         }
         if (entries.isEmpty()) return null
-        val response = probeCapabilityBitmap(entries)
-        if (response != null) {
-            return HuaweiCapabilityMap.parseCapabilityReport(response, HuaweiCommandOrder.OFFICIAL)
-        }
-        // ⚠ **回退**：全量问法表侧不接受 ⇒ 退到「只问已确证可用的两个 service」
-        if (services == HuaweiCommandOrder.PRIMARY_SERVICES) return null
-        Timber.w(
-            "wearable.huawei.cap 全量能力查询无响应 ⇒ 回退到 %s",
-            HuaweiCommandOrder.PRIMARY_SERVICES,
-        )
-        val fallbackEntries = HuaweiCommandOrder.PRIMARY_SERVICES.mapNotNull { serviceId ->
-            HuaweiCommandOrder.OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
-        }
-        val fallback = probeCapabilityBitmap(fallbackEntries) ?: return null
-        return HuaweiCapabilityMap.parseCapabilityReport(fallback, HuaweiCommandOrder.OFFICIAL)
+        val response = probeCapabilityBitmap(entries) ?: return null
+        return HuaweiCapabilityMap.parseCapabilityReport(response, HuaweiCommandOrder.OFFICIAL)
     }
 
     /**
@@ -445,7 +465,8 @@ class HuaweiSession(
      * | 心率 | ✅ | 单位无歧义（bpm） |
      * | 血氧 | ✅ | 单位无歧义（%） |
      * | **步数** | ✅ | **每分钟增量**（真机 8760 个分钟样本实证）⇒ **本层累加成累计值**再出 |
-     * | 卡路里 / 距离 | ❌ | **不产出** —— PRD `F-WEAR-33` 明令「距离 / 卡路里暂不纳入设备能力」<br>（仲裁层没有对应数据类 ⇒ 引第二个源会破 D-37「一个指标一个口径」）⇒ **宁可不出** |
+     * | **活动距离** | ✅ | **每分钟增量**、单位**米** ⇒ 累加成累计值（PRD `F-WEAR-46`） |
+     * | **活动卡路里** | ✅ | **每分钟增量**、原始值是**小卡** ⇒ **÷1000** 成千卡后累加（PRD `F-WEAR-47`） |
      *
      * ## ⚠⚠ 步数 / 卡路里 / 距离是「**每分钟增量**」，**不是累计值**（口径纠正，2026-11-19）
      *
@@ -533,15 +554,36 @@ class HuaweiSession(
             }
         }
         if (calories != null || distance != null) {
-            // ⚠ 只记日志（**不产出样本**）：PRD F-WEAR-33 —— 距离 / 卡路里**暂不**纳入设备能力
-            //   （仲裁层无对应数据类 ⇒ 引第二个源会破 D-37「一个指标一个口径」）
-            //   ⚠ 单位已确证（距离 = 米/分钟；卡路里 = 千卡/1000）⇒ 真要接时不用再猜
-            Timber.i(
-                "wearable.huawei.fetch 未纳入设备能力的量 calories=%s(=%.3f 千卡) distance=%s(=米)",
-                calories?.toString() ?: "null",
-                (calories ?: 0) / 1000.0,
-                distance?.toString() ?: "null",
-            )
+            // ⚠ **活动距离 / 活动卡路里**（2026-11-19 所有者裁定纳入设备能力，PRD F-WEAR-46/47）
+            //   ⇒ 表侧报**每分钟增量** ⇒ 这里**累加成累计值**再出（与手机侧同口径）
+            distance?.let { meters ->
+                if (meters >= 0) {
+                    distanceCumulative += meters
+                    pulledCapabilities += HealthCapability.DISTANCE
+                    out += sample(
+                        capability = HealthCapability.DISTANCE,
+                        value = distanceCumulative,
+                        receivedAtMs = nowMs,
+                        measuredAtMs = timeMs,
+                        origin = SampleOrigin.DEVICE_SNAPSHOT,
+                    )
+                }
+            }
+            calories?.let { rawCal ->
+                if (rawCal >= 0) {
+                    // ⚠ **小卡 → 千卡**（÷1000）
+                    val kcal = rawCal / 1000.0
+                    caloriesCumulative += kcal
+                    pulledCapabilities += HealthCapability.CALORIES
+                    out += sample(
+                        capability = HealthCapability.CALORIES,
+                        value = caloriesCumulative,
+                        receivedAtMs = nowMs,
+                        measuredAtMs = timeMs,
+                        origin = SampleOrigin.DEVICE_SNAPSHOT,
+                    )
+                }
+            }
         }
         return out
     }

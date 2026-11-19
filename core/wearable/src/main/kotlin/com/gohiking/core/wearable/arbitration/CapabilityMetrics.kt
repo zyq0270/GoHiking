@@ -31,6 +31,8 @@ fun HealthCapability.toMetricClass(): MetricClass? = when (this) {
     HealthCapability.STRESS -> MetricClass.STRESS
     HealthCapability.SLEEP -> MetricClass.SLEEP
     HealthCapability.STEPS -> MetricClass.STEPS
+    HealthCapability.DISTANCE -> MetricClass.DISTANCE
+    HealthCapability.CALORIES -> MetricClass.CALORIES
     HealthCapability.BATTERY -> MetricClass.BATTERY
     HealthCapability.DEVICE_INFO -> MetricClass.DEVICE_INFO
     // 未知能力没有可解释口径 ⇒ 不参与仲裁（不猜、不硬塞给某个数据类）
@@ -63,6 +65,8 @@ fun MetricClass.toHealthCapability(): HealthCapability? = when (this) {
     MetricClass.STRESS -> HealthCapability.STRESS
     MetricClass.SLEEP -> HealthCapability.SLEEP
     MetricClass.STEPS -> HealthCapability.STEPS
+    MetricClass.DISTANCE -> HealthCapability.DISTANCE
+    MetricClass.CALORIES -> HealthCapability.CALORIES
     MetricClass.BATTERY -> HealthCapability.BATTERY
     MetricClass.DEVICE_INFO -> HealthCapability.DEVICE_INFO
     MetricClass.PRESSURE,
@@ -88,6 +92,8 @@ val MetricClass.deviceChannel: String? get() = when (this) {
     MetricClass.STRESS -> "stress"
     MetricClass.SLEEP -> "sleep"
     MetricClass.STEPS -> "steps"
+    MetricClass.DISTANCE -> "distance"
+    MetricClass.CALORIES -> "calories"
     MetricClass.BATTERY -> "battery"
     MetricClass.DEVICE_INFO -> "device-info"
     // 手机侧派生量没有设备通道
