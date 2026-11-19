@@ -2,11 +2,13 @@ package com.gohiking.core.datastore
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -90,6 +92,26 @@ interface SettingsRepository {
     /** 清空绑定登记（解绑）。已写入行程的健康样本不受影响（F-WEAR-19）。 */
     suspend fun clearWearDevice()
     suspend fun resetToDefault() // F-SET-03
+
+    // —— 数据仲裁设置（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）——
+
+    /**
+     * 写入一项**仲裁覆盖**（指标 × 场景）。
+     *
+     * ⚠ **整项替换**：[entry] 里为 null 的字段 ⇒ 该字段的键被**删掉** ⇒ 沿用缺省。
+     * ⚠ 「恢复缺省」用 [resetArbitrationEntry]（删掉整格），不是写一份「等于缺省」的值。
+     */
+    suspend fun setArbitrationEntry(
+        metricKey: String,
+        scenarioKey: String,
+        entry: ArbitrationOverrideEntry,
+    )
+
+    /** **恢复缺省** = 删掉这一项（指标 × 场景）的覆盖；⚠ 其它格**不动**。 */
+    suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String)
+
+    /** **全部恢复缺省**（两套场景 × 15 项）。 */
+    suspend fun resetArbitrationSettings()
 }
 
 /**
@@ -163,6 +185,48 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
             wearDeviceIdentity = this[stringPreferencesKey(k.WEAR_DEVICE_IDENTITY)] ?: "",
             // ⚠⚠ **长期密钥**：只存本机、不导出（备份导出是显式白名单 ⇒ 这个键不在其中）
             wearDeviceAuthCode = this[stringPreferencesKey(k.WEAR_DEVICE_AUTH_CODE)] ?: "",
+            // 数据仲裁设置（PRD F-WEAR-39/41/43）
+            arbitration = this.toArbitrationSettings(),
+        )
+    }
+
+    /**
+     * 从偏好里**还原仲裁设置**（⚠ 认不出来的键 / 值一律忽略，**不崩**）。
+     *
+     * ⚠ 键形状见 [ArbitrationSettingsKeys]；值是原始串 / 数字 / 布尔
+     *   ⇒ 翻译成仲裁层的枚举是 `:core:data` 映射层的活（这里**不猜**）。
+     */
+    private fun Preferences.toArbitrationSettings(): ArbitrationSettings {
+        val raw = LinkedHashMap<String, LinkedHashMap<String, LinkedHashMap<String, Any>>>()
+        for ((key, value) in asMap()) {
+            val parsed = ArbitrationSettingsKeys.parse(key.name) ?: continue
+            raw.getOrPut(parsed.metricKey) { LinkedHashMap() }
+                .getOrPut(parsed.scenarioKey) { LinkedHashMap() }[parsed.field] = value
+        }
+        if (raw.isEmpty()) return ArbitrationSettings()
+        return ArbitrationSettings(
+            overrides = raw.mapValues { (_, perScenario) ->
+                perScenario.mapValues { (_, fields) -> fields.toArbitrationEntry() }
+            },
+        )
+    }
+
+    /** 一格原始字段 ⇒ 覆盖项（⚠ 类型对不上就当没这一项 ⇒ 落回缺省）。 */
+    private fun Map<String, Any>.toArbitrationEntry(): ArbitrationOverrideEntry {
+        val k = ArbitrationSettingsKeys
+        return ArbitrationOverrideEntry(
+            strategy = this[k.FIELD_STRATEGY] as? String,
+            sourcePreference = this[k.FIELD_SOURCE_PREFERENCE] as? String,
+            priority = (this[k.FIELD_PRIORITY] as? String)
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() },
+            switchDebounceMs = (this[k.FIELD_SWITCH_DEBOUNCE_MS] as? Number)?.toLong(),
+            minHoldMs = (this[k.FIELD_MIN_HOLD_MS] as? Number)?.toLong(),
+            freezeOnFirstValid = this[k.FIELD_FREEZE_ON_FIRST_VALID] as? Boolean,
+            fusionAllowed = this[k.FIELD_FUSION_ALLOWED] as? Boolean,
+            granularity = this[k.FIELD_GRANULARITY] as? String,
         )
     }
 
@@ -325,6 +389,106 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_IDENTITY))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE))
+    }
+
+    /**
+     * 写入一项**仲裁覆盖**（指标 × 场景）—— 逐字段写。
+     *
+     * ⚠ **null 的字段 ⇒ 把那个键删掉** ⇒ 该字段沿用缺省（不是存一份「空值」）。
+     */
+    override suspend fun setArbitrationEntry(
+        metricKey: String,
+        scenarioKey: String,
+        entry: ArbitrationOverrideEntry,
+    ) = edit { prefs ->
+        val k = ArbitrationSettingsKeys
+        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_STRATEGY, entry.strategy)
+        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_SOURCE_PREFERENCE, entry.sourcePreference)
+        prefs.writeArbitrationString(
+            metricKey,
+            scenarioKey,
+            k.FIELD_PRIORITY,
+            entry.priority?.takeIf { it.isNotEmpty() }?.joinToString(","),
+        )
+        prefs.writeArbitrationLong(metricKey, scenarioKey, k.FIELD_SWITCH_DEBOUNCE_MS, entry.switchDebounceMs)
+        prefs.writeArbitrationLong(metricKey, scenarioKey, k.FIELD_MIN_HOLD_MS, entry.minHoldMs)
+        prefs.writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FREEZE_ON_FIRST_VALID, entry.freezeOnFirstValid)
+        prefs.writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FUSION_ALLOWED, entry.fusionAllowed)
+        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_GRANULARITY, entry.granularity)
+    }
+
+    /**
+     * **恢复缺省** = 删掉这一格（指标 × 场景）的全部字段键。
+     *
+     * ⚠ 同一指标的另一套场景、同一场景的其它指标**都不动**。
+     */
+    override suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String) = edit { prefs ->
+        for (field in ArbitrationSettingsKeys.ALL_FIELDS) {
+            prefs.removeArbitrationField(metricKey, scenarioKey, field)
+        }
+    }
+
+    /** **全部恢复缺省**（删掉所有 `arbitration_` 前缀的键）。 */
+    override suspend fun resetArbitrationSettings() = edit { prefs ->
+        val names = prefs.asMap().keys.map { it.name }
+            .filter { it.startsWith(ArbitrationSettingsKeys.PREFIX) }
+        for (name in names) {
+            // ⚠ 偏好的键**相等性只看名字** ⇒ 用 string 类型删也能删掉 Long / Boolean 键
+            prefs.remove(stringPreferencesKey(name))
+        }
+    }
+
+    /** 写一个**字符串**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
+    private fun MutablePreferences.writeArbitrationString(
+        metricKey: String,
+        scenarioKey: String,
+        field: String,
+        value: String?,
+    ) {
+        val key = stringPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+        if (value == null) remove(key) else this[key] = value
+    }
+
+    /** 写一个**数字**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
+    private fun MutablePreferences.writeArbitrationLong(
+        metricKey: String,
+        scenarioKey: String,
+        field: String,
+        value: Long?,
+    ) {
+        val key = longPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+        if (value == null) remove(key) else this[key] = value
+    }
+
+    /** 写一个**布尔**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
+    private fun MutablePreferences.writeArbitrationBoolean(
+        metricKey: String,
+        scenarioKey: String,
+        field: String,
+        value: Boolean?,
+    ) {
+        val key = booleanPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+        if (value == null) remove(key) else this[key] = value
+    }
+
+    /** 删掉一个字段键（按**字段类型**删 ⇒ 不依赖「键只看名字」这个内部细节）。 */
+    private fun MutablePreferences.removeArbitrationField(
+        metricKey: String,
+        scenarioKey: String,
+        field: String,
+    ) {
+        val name = ArbitrationSettingsKeys.key(metricKey, scenarioKey, field)
+        when (field) {
+            ArbitrationSettingsKeys.FIELD_SWITCH_DEBOUNCE_MS,
+            ArbitrationSettingsKeys.FIELD_MIN_HOLD_MS,
+            -> remove(longPreferencesKey(name))
+
+            ArbitrationSettingsKeys.FIELD_FREEZE_ON_FIRST_VALID,
+            ArbitrationSettingsKeys.FIELD_FUSION_ALLOWED,
+            -> remove(booleanPreferencesKey(name))
+
+            else -> remove(stringPreferencesKey(name))
+        }
     }
 
     /**

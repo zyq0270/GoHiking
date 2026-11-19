@@ -75,6 +75,12 @@ data class AppSettings(
     // ⚠ 空串 = 没有 ⇒ 驱动走 op=0x01 首配（拿到新的再写回这里）。
     // ⚠ [AppSettings.toString] 已脱敏 ⇒ 整体打印设置也不会带出密钥。
     val wearDeviceAuthCode: String = "",
+    // 可穿戴健康设备 · **数据仲裁设置**（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）
+    // ⚠ 两套场景（SPORT 记录进行中 / AMBIENT 常态采集）× 每项指标的可覆盖项
+    //   （策略 / 优先级 / 滞回 / 记录期冻结 / 是否融合 / **输出颗粒度**）。
+    // ⚠ **缺省 = 仲裁缺省规则表** ⇒ 「恢复缺省」= 删掉该项覆盖（不是存一份副本）。
+    // ⚠ **不进备份导出**（core:data 的 SettingsBackupMapper 是显式列举的白名单 ⇒ 不含这些键）。
+    val arbitration: ArbitrationSettings = ArbitrationSettings(),
 ) {
     companion object {
         const val LANGUAGE_SYSTEM = "system"
