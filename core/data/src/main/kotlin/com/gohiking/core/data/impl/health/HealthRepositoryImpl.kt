@@ -90,6 +90,30 @@ class HealthRepositoryImpl @Inject constructor(
     private val _samples = MutableSharedFlow<HealthSample>(extraBufferCapacity = 64)
     override val samples: Flow<HealthSample> = _samples.asSharedFlow()
 
+    /**
+     * **历史序列缓冲**（每个能力一条；健康页画曲线用）。
+     *
+     * ⚠ **为什么要缓冲**：[samples] 是 `SharedFlow(replay = 0)` 的**热流** ⇒
+     * 「页面打开之前」收到的样本收不到。而华为这类**按需查询**设备是在**连接建立时**
+     * 一次性把历史分钟块拉回来的（真机实测：一次 15 块 × 48 分钟）
+     * ⇒ 那批数据正好落在「页面还没打开」的时候 ⇒ 不缓冲就**永远画不出曲线**。
+     *
+     * ⚠ **有上限**：只留最近 [HISTORY_MAX_PER_CAPABILITY] 条 / 能力
+     * ⇒ 一天的分钟级心率也就 1440 条（内存无压力）；上限防的是「实时推流设备」
+     * 长时间跑之后把内存吃光。
+     */
+    private val _history = MutableStateFlow<Map<HealthCapability, List<HealthSample>>>(emptyMap())
+    override val history: StateFlow<Map<HealthCapability, List<HealthSample>>> = _history.asStateFlow()
+
+    /** 把一条样本追加进历史缓冲（**按能力分组**；超上限丢最旧的）。 */
+    private fun appendHistory(sample: HealthSample) {
+        if (sample.value == null) return
+        val current = _history.value
+        val forCapability = current[sample.capability].orEmpty()
+        val next = (forCapability + sample).takeLast(HISTORY_MAX_PER_CAPABILITY)
+        _history.value = current + (sample.capability to next)
+    }
+
     /** 当前会话；null = 未连接。 */
     private var session: DeviceSession? = null
     private var collectJob: Job? = null
@@ -348,6 +372,8 @@ class HealthRepositoryImpl @Inject constructor(
             opened.samples().collect { sample ->
                 // 原始样本先外发（落库侧按 10 秒降采样），再更新界面快照
                 _samples.emit(sample)
+                // ⚠ **历史缓冲**：页面打开前收到的样本也要能画曲线（热流 replay=0 收不到）
+                appendHistory(sample)
                 onSample(sample)
             }
         }
@@ -491,18 +517,33 @@ class HealthRepositoryImpl @Inject constructor(
         if (value == null) return
         // ⭐ 来源（PRD F-WEAR-34「界面要能显示数据来源」）⇒ 与落库口径**同源**
         val source = sourceOf(sample)
+        // ⚠ **测量时刻**（设备时钟；无设备时钟时退回手机接收时间）
+        //   ⇒ 华为这类「按需查询」设备必须标出「这是什么时候测的」（否则界面等于骗人）
+        val measuredAt = sample.measuredAtMs ?: sample.receivedAtMs
         when (sample.capability) {
             HealthCapability.HEART_RATE -> {
                 lastHeartRate = sample
-                _snapshot.value = _snapshot.value.copy(heartRateBpm = value, heartRateSource = source)
+                _snapshot.value = _snapshot.value.copy(
+                    heartRateBpm = value,
+                    heartRateSource = source,
+                    heartRateAtMs = measuredAt,
+                )
             }
             HealthCapability.SPO2 -> {
                 lastSpo2 = sample
-                _snapshot.value = _snapshot.value.copy(spo2Percent = value, spo2Source = source)
+                _snapshot.value = _snapshot.value.copy(
+                    spo2Percent = value,
+                    spo2Source = source,
+                    spo2AtMs = measuredAt,
+                )
             }
             HealthCapability.BATTERY -> {
                 lastBattery = sample
-                _snapshot.value = _snapshot.value.copy(batteryPercent = value.toInt(), batterySource = source)
+                _snapshot.value = _snapshot.value.copy(
+                    batteryPercent = value.toInt(),
+                    batterySource = source,
+                    batteryAtMs = measuredAt,
+                )
             }
             else -> Unit // DEVICE_INFO / UNKNOWN 不是数值指标
         }
@@ -533,6 +574,14 @@ class HealthRepositoryImpl @Inject constructor(
      * ⚠ 设备停发时不能让最后一个值**冻结**在界面上（PRD F-WEAR-11 明令禁止冻结值）。
      * ⚠ 电量是**慢变量**：同样走新鲜度，但窗口放宽到 [BATTERY_MAX_AGE_MS]（5 分钟），
      * 配合 [startMaintenance] 的周期刷新，不会每 30 秒闪一次「—」。
+     *
+     * ## ⚠ 窗口按**样本来源类型**区分（2026-11-19 真机实测）
+     *
+     * - **实时推流**设备（戒指 / 心率带）⇒ [FRESHNESS_MAX_AGE_MS]（30 s）
+     *   ⇒ 断链后旧值立刻消失（不冻结）；
+     * - **按需查询**设备（华为手表：没有实时流，只能拉分钟块）⇒ [SNAPSHOT_MAX_AGE_MS]（10 分钟）
+     *   ⇒ 否则刚拉到的样本 **30 秒后就被清空**，界面永远「无数据」（实测踩过）。
+     *   ⚠ 这一类设备「不冻结」靠**界面标注测量时刻**实现（`HealthSnapshot.heartRateAtMs`）。
      */
     private fun startFreshnessWatch() {
         freshnessJob?.cancel()
@@ -542,12 +591,15 @@ class HealthRepositoryImpl @Inject constructor(
                 val now = System.currentTimeMillis()
                 val current = _snapshot.value
                 val next = current.copy(
-                    heartRateBpm = current.heartRateBpm
-                        .takeIf { FreshnessPolicy.isFresh(lastHeartRate, now, FRESHNESS_MAX_AGE_MS) },
-                    spo2Percent = current.spo2Percent
-                        .takeIf { FreshnessPolicy.isFresh(lastSpo2, now, FRESHNESS_MAX_AGE_MS) },
-                    batteryPercent = current.batteryPercent
-                        .takeIf { FreshnessPolicy.isFresh(lastBattery, now, BATTERY_MAX_AGE_MS) },
+                    heartRateBpm = current.heartRateBpm.takeIf {
+                        FreshnessPolicy.isFresh(lastHeartRate, now, FRESHNESS_MAX_AGE_MS, SNAPSHOT_MAX_AGE_MS)
+                    },
+                    spo2Percent = current.spo2Percent.takeIf {
+                        FreshnessPolicy.isFresh(lastSpo2, now, FRESHNESS_MAX_AGE_MS, SNAPSHOT_MAX_AGE_MS)
+                    },
+                    batteryPercent = current.batteryPercent.takeIf {
+                        FreshnessPolicy.isFresh(lastBattery, now, BATTERY_MAX_AGE_MS, SNAPSHOT_MAX_AGE_MS)
+                    },
                 )
                 if (next != current) _snapshot.value = next
             }
@@ -558,10 +610,13 @@ class HealthRepositoryImpl @Inject constructor(
      * 停采集 / 巡检 / 维护并关闭会话，清空快照。
      *
      * ⚠ **保留 [connectedDevice]**：断链重连还要靠它重建连接。
+     * ⚠ **历史缓冲也清空**：它是**本次会话**收到的样本 ⇒ 换设备 / 重连后
+     * 新旧样本混在一条曲线上会**分不清是哪台设备测的** ⇒ 逐场重建（与仲裁状态同一纪律）。
      */
     private fun stopSession() {
         collectJob?.cancel()
         collectJob = null
+        _history.value = emptyMap()
         freshnessJob?.cancel()
         freshnessJob = null
         maintenanceJob?.cancel()
@@ -650,6 +705,28 @@ class HealthRepositoryImpl @Inject constructor(
         /** 新鲜度上限：超过这个时间没收到新样本 ⇒ 值置空。 */
         const val FRESHNESS_MAX_AGE_MS = 30_000L
         const val FRESHNESS_CHECK_INTERVAL_MS = 5_000L
+
+        /**
+         * **按需查询型**设备（华为手表：健康数据不走实时流，只能拉分钟块）的新鲜度上限。
+         *
+         * ⚠ **为什么需要它**（2026-11-19 真机实测）：分钟块是**一次性拉取**的历史读数 ——
+         * 若沿用 [FRESHNESS_MAX_AGE_MS]（30 s），样本**收到 30 秒后就被判过期置空**
+         * ⇒ 界面**永远显示「无数据」**，而日志里明明刚拉到 16 条样本。
+         * ⇒ 10 分钟窗口：拉一次能看一阵子（也够让用户看清「这个数是什么时候测的」）。
+         *
+         * ⚠ 这一类设备的「**不显示冻结值**」靠**界面标注测量时刻**实现
+         * （`HealthSnapshot.heartRateAtMs` ⇒ 界面显示「测于 11:02」），
+         * **不是**靠置空（置空等于什么都看不到）。
+         */
+        const val SNAPSHOT_MAX_AGE_MS = 10 * 60_000L
+
+        /**
+         * 历史缓冲**每能力**保留的最大条数。
+         *
+         * ⚠ 一天的分钟级心率也就 1440 条 ⇒ 1440 足够画一天的曲线；
+         * ⚠ 上限防的是**实时推流设备**长时间跑之后把内存吃光（1 Hz × 1 小时 = 3600 条）。
+         */
+        const val HISTORY_MAX_PER_CAPABILITY = 2_000
 
         /**
          * 电量单独一只钟：电量是慢变量，30 秒就闪「—」纯属噪音；

@@ -9,7 +9,16 @@ import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * **空历史**（[HealthRepository.history] 的默认实现用）。
+ *
+ * ⚠ 顶层 `val` 而不是每次新建 ⇒ 同一份实例 ⇒ 调用方不会因为「换个实例」而白白重组。
+ */
+private val EMPTY_HISTORY: StateFlow<Map<HealthCapability, List<HealthSample>>> =
+    MutableStateFlow(emptyMap())
 
 /**
  * 健康设备接入的**公开契约**（DEV §2.1「只有 `:core:data` 的 Impl 做跨模块编排」）。
@@ -61,6 +70,23 @@ interface HealthRepository {
      * ⚠ 未连接时没有数据（不是空流报错，而是干脆不发）。
      */
     val samples: Flow<HealthSample>
+
+    /**
+     * **历史序列**（每个能力一条时间序列）—— 健康页**画曲线**用。
+     *
+     * ⚠ **为什么不能只靠 [samples]**：它是 `SharedFlow(replay = 0)` 的**热流** ——
+     * 「页面打开之前」收到的样本**收不到**。
+     * 而华为这类**按需查询**设备是在**连接建立时**一次性把历史分钟块拉回来的
+     * （真机实测：一次 15 块 × 48 分钟）⇒ 那批数据正好落在「页面还没打开」的时候
+     * ⇒ 不缓冲就**永远画不出曲线**。
+     *
+     * ⚠ **是缓冲，不是数据库**：这里存的是**本次会话内**收到的样本（按能力分组、有上限），
+     * 用于**立刻**把曲线画出来；**长期历史**走落库（按颗粒度聚合后的行，见 `F-WEAR-40`）。
+     *
+     * @return 能力 → 该能力的样本序列（**按时间升序**；无数据 ⇒ 该能力不在表里）。
+     */
+    val history: StateFlow<Map<HealthCapability, List<HealthSample>>>
+        get() = EMPTY_HISTORY
 
     /** 扫描附近设备；扫不到时**不抛异常**，在结果的 `failure` 里给原因。 */
     suspend fun discover(): DeviceDiscoveryResult
@@ -242,6 +268,19 @@ data class HealthSnapshot(
     val spo2Source: SampleSource? = null,
     /** 电量的来源。 */
     val batterySource: SampleSource? = null,
+    /**
+     * 心率的**测量时刻**（epoch 毫秒；设备时钟已同步）。
+     *
+     * ⚠ **为什么需要它**：华为手表的健康数据**没有实时流**（只能「查计数 → 按块拉分钟数据」）
+     * ⇒ 界面上的「心率 73」**可能是几分钟前测的** ⇒ 不标注时刻就是在骗用户。
+     * ⇒ 界面要显示「测于 11:02」（PRD §9.0.4「不冻结」在快照类设备上的正确实现）。
+     * ⚠ 实时推流设备（戒指 / 心率带）的这个值也照样有意义（= 那一刻测的）。
+     */
+    val heartRateAtMs: Long? = null,
+    /** 血氧的测量时刻（同 [heartRateAtMs]）。 */
+    val spo2AtMs: Long? = null,
+    /** 电量的测量时刻（同 [heartRateAtMs]）。 */
+    val batteryAtMs: Long? = null,
 )
 
 /**
