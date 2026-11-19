@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gohiking.core.designsystem.component.wear.wearSourceLabel
@@ -35,6 +37,8 @@ import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLa
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
+import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
+import com.patrykandpatrick.vico.compose.common.component.rememberTextComponent
 import com.patrykandpatrick.vico.core.cartesian.Zoom
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
@@ -45,6 +49,8 @@ import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
 import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.core.common.Fill
 import com.patrykandpatrick.vico.core.common.Position
+import com.patrykandpatrick.vico.core.common.component.LineComponent
+import com.patrykandpatrick.vico.core.common.component.TextComponent
 import com.patrykandpatrick.vico.core.common.data.ExtraStore
 import java.time.Instant
 import java.time.LocalDate
@@ -1014,7 +1020,237 @@ fun chartViewportWidthDpOf(screenWidthDp: Int): Float =
     (screenWidthDp - CHART_HORIZONTAL_PADDING_DP).toFloat()
 
 // ————————————————————————————————————————————————————————————————————————————
-// ⑤ 渲染组件
+// ⑤ 轴的配色（Vico 的轴 ⇒ **显式**给项目主题色，不再吃它的默认主题）
+// ————————————————————————————————————————————————————————————————————————————
+
+/**
+ * **轴的四种颜色角色**（纯枚举 ⇒ 可 JVM 单测）。
+ *
+ * ## ⚠⚠ 为什么要有这一层「角色」（2026-11-19 23:25 真机截图：轴标签是**白字** ⇒ 看不见）
+ *
+ * ⚠⚠ **全仓从来没有给 Vico 喂过主题**（`git log -S "ProvideVicoTheme"` ⇒ **空**；
+ * `git grep -n "ProvideVicoTheme" -- "*.kt"` ⇒ **零命中**）
+ * ⇒ ⇒ 轴的颜色**完全由 Vico 自己的默认主题决定**
+ *
+ * ### ⚠⚠ `javap` 实测：Vico 的默认主题跟的是「**系统**夜间模式」，不是我们的 Material 主题
+ *
+ * `compose-2.1.4.aar` → `com.patrykandpatrick.vico.compose.common.VicoThemeKt`：
+ *
+ * ```
+ * private static final ProvidableCompositionLocal<VicoTheme> LocalVicoTheme;
+ *   → staticCompositionLocalOf { null }        // LocalVicoTheme$lambda$0 ⇒ aconst_null / areturn
+ *
+ * getVicoTheme():
+ *   74: invokestatic androidx/compose/foundation/DarkThemeKt.isSystemInDarkTheme
+ *   82: getstatic  VicoTheme.Companion ; getDark   // 系统夜间模式 = 深 ⇒ VicoTheme.Dark
+ *   94: getstatic  VicoTheme.Companion ; getLight  // 否则           ⇒ VicoTheme.Light
+ * ```
+ *
+ * ⇒ ⇒ **Vico 问的是系统，App 问的是用户设置** ⇒ 两者可以**各说各话**：
+ * 系统 = 深色 + App 主题 = 浅色（`MainActivity.kt`：主题模式「浅色」时 `darkTheme = false`）
+ * ⇒ ⇒ **浅色页面上却是 Vico 的深色主题** ⇒ **白字 + 深色网格** ⇒ 标签与背景融了。
+ *
+ * ### ⚠⚠ 轴的默认色就是那套主题的色（`javap` 实测 `AxisComponentsKt`）
+ *
+ * ```
+ * rememberAxisLabelComponent     → getVicoTheme().getTextColor()   // 标签文字
+ * rememberAxisLineComponent      → getVicoTheme().getLineColor()   // 轴线
+ * rememberAxisTickComponent      → getVicoTheme().getLineColor()   // 刻度小线
+ * rememberAxisGuidelineComponent → getVicoTheme().getLineColor()   // 网格线（且默认是**虚线**）
+ * ```
+ *
+ * ⇒ ⇒ **正解**：**不再依赖 Vico 的默认主题** ⇒ **显式**把四个角色喂给它
+ * ⇒ ⇒ 颜色**确定**、与页面**同源**、以后 Vico 的默认主题再变也不影响我们。
+ *
+ * ### ⚠⚠ 「0.9.7 是黑字、0.9.8 变白字」——**已确证到「机制」这一层**
+ *
+ * ⚠ **库这一侧没变**：
+ *
+ * - Vico 版本 **0.9.7 与 0.9.8 都是 2.1.4**（`gradle/libs.versions.toml` 自 2025-09-17 起锁定 2.1.4）
+ *   ⇒ **不是**「升级 Vico 换掉了默认主题」；
+ *
+ * ⚠ **我们这一侧也没变**：
+ *
+ * - `git show 08ffe6b:feature/health/…/HealthChartCanvas.kt`（0.9.7）⇒ 轴构造**也是**
+ *   `VerticalAxis.rememberStart()` / `HorizontalAxis.rememberBottom(…)` ⇒ **没传任何颜色**
+ *   ⇒ 两次都**吃 Vico 的默认主题**；
+ *
+ * ⇒ ⇒ **翻转只可能来自「环境」**（两者**任意一个**都会造成「浅色页面 + Vico 深色轴」）：
+ *
+ * 1. **系统夜间模式**被切到深色（⇒ Vico 走 `VicoTheme.Dark` ⇒ 白字 + 深色网格）；
+ * 2. App 的**主题设置**被切成「浅色」（`MainActivity.kt`：`THEME_LIGHT` ⇒ `darkTheme = false`
+ *    ⇒ 页面是浅色，但 Vico 仍按**系统**夜间模式选深色主题 ⇒ **白字 + 深色网格**）。
+ *
+ * ⚠⚠ **「到底是 1 还是 2」——未确证**：这两项**都不在版本控制里**
+ * （系统夜间模式是设备设置、App 主题设置是运行时数据）⇒ **无法从代码判定**
+ * ⇒ ⇒ 但**两者都指向同一个修法**：**别再让轴吃 Vico 的默认主题** ⇒ 显式给项目主题色（本文档的做法）。
+ */
+enum class ChartAxisColorRole {
+    /** 刻度**文字**（x 轴 / y 轴的标签）⇒ `onSurface`（深色可读）。 */
+    LABEL,
+
+    /** **网格线**（guideline）⇒ `outlineVariant`（浅灰、不抢眼）。 */
+    GUIDELINE,
+
+    /** **轴线**（axis line）⇒ `outline`（比网格线重一档）。 */
+    AXIS_LINE,
+
+    /** **刻度小线**（tick）⇒ `outlineVariant`（与网格线同档）。 */
+    TICK,
+}
+
+/**
+ * **轴的四个角色色**（纯数据 ⇒ 可 JVM 单测）。
+ *
+ * @property label 刻度文字色（`onSurface`）。
+ * @property guideline 网格线色（`outlineVariant`）。
+ * @property axisLine 轴线色（`outline`）。
+ * @property tick 刻度小线色（`outlineVariant`）。
+ */
+data class ChartAxisColors(
+    val label: Color,
+    val guideline: Color,
+    val axisLine: Color,
+    val tick: Color,
+)
+
+/**
+ * **纯函数：Material 配色 + 角色 → 该角色的颜色**（**唯一出处** ⇒ 可 JVM 单测）。
+ *
+ * ## ⚠⚠ 四个角色分别取哪个 Material 3 角色（理由）
+ *
+ * | 角色 | Material 角色 | 为什么 |
+ * |---|---|---|
+ * | **标签文字** | `onSurface` | 文字要**读得清** ⇒ 用正文前景色（浅色主题 ≈ 近黑）|
+ * | **网格线** | `outlineVariant` | 网格只是**背景结构** ⇒ 用最浅的一档（别跟曲线抢眼）|
+ * | **轴线** | `outline` | 轴是**框架** ⇒ 比网格线重一档（但仍是「轮廓」不是「正文」）|
+ * | **刻度小线** | `outlineVariant` | 刻度小线**依附于刻度文字** ⇒ 与网格线同档最协调（见下）|
+ *
+ * ## ⚠⚠ 为什么「刻度小线」选 `outlineVariant`（而不是 `outline`）
+ *
+ * - 刻度小线**只在刻度文字旁边**起作用 ⇒ 它属于「刻度」这个整体；
+ * - 若它比网格线**深**（`outline`）⇒ 一个刻度处就会出现「深色小线 + 浅色网格线」两种深浅
+ *   ⇒ 视觉上像「画错了」；
+ * - 若它与网格线**同档**（`outlineVariant`）⇒ 网格 + 刻度小线 = 一套「浅色结构」，
+ *   文字（`onSurface`）与轴线（`outline`）各自一层 ⇒ **三层递进**（浅结构 → 框架 → 文字）
+ *   ⇒ 手表小屏上最干净。
+ *
+ * @param scheme 当前 Material 配色。
+ * @param role 角色（见 [ChartAxisColorRole]）。
+ */
+fun chartAxisColorOf(scheme: ColorScheme, role: ChartAxisColorRole): Color = when (role) {
+    ChartAxisColorRole.LABEL -> scheme.onSurface
+    ChartAxisColorRole.GUIDELINE -> scheme.outlineVariant
+    ChartAxisColorRole.AXIS_LINE -> scheme.outline
+    ChartAxisColorRole.TICK -> scheme.outlineVariant
+}
+
+/**
+ * **纯函数：Material 配色 → 轴的四个角色色**（**唯一出处** ⇒ 可 JVM 单测）。
+ *
+ * @param scheme 当前 Material 配色。
+ */
+fun chartAxisColorsOf(scheme: ColorScheme): ChartAxisColors = ChartAxisColors(
+    label = chartAxisColorOf(scheme, ChartAxisColorRole.LABEL),
+    guideline = chartAxisColorOf(scheme, ChartAxisColorRole.GUIDELINE),
+    axisLine = chartAxisColorOf(scheme, ChartAxisColorRole.AXIS_LINE),
+    tick = chartAxisColorOf(scheme, ChartAxisColorRole.TICK),
+)
+
+/**
+ * **取当前主题的轴角色色**（`@Composable` ⇒ 随深浅色主题自动变）。
+ */
+@Composable
+fun rememberChartAxisColors(): ChartAxisColors = chartAxisColorsOf(MaterialTheme.colorScheme)
+
+/**
+ * **内部**：轴的四个组件（Vico 的 `TextComponent` / `LineComponent`；⚠ **颜色全部显式**）。
+ */
+private data class ChartAxisComponents(
+    val label: TextComponent,
+    val axisLine: LineComponent,
+    val guideline: LineComponent,
+    val tick: LineComponent,
+)
+
+/**
+ * **@Composable：造出轴的四个组件**（颜色**全部**来自**项目 Material 3 主题**）。
+ *
+ * ## ⚠⚠ 为什么**不**再直接用 `VerticalAxis.rememberStart()` 的默认组件
+ *
+ * 默认组件的颜色来自 **Vico 的默认主题**（见 [ChartAxisColorRole] 的 KDoc）
+ * ⇒ 与我们的 Material 主题**脱节** ⇒ 浅色页面上出现**白字 + 黑网格**。
+ *
+ * ## ⚠⚠ 参数名（**`javap` 只给类型，名字来自 Vico 的 Kotlin 元数据** ⇒ 别猜）
+ *
+ * `compose-2.1.4.aar` → `com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxisKt`
+ * 的 `kotlin.Metadata` 字符串表（d2）里，参数名依次是：
+ *
+ * ```
+ * line / label / labelRotationDegrees / horizontalLabelPosition / verticalLabelPosition /
+ * valueFormatter / tick / tickLength / guideline / itemPlacer / size / titleComponent / title
+ * ```
+ *
+ * ⚠⚠ **不是** `axisLineComponent` / `labelComponent` / `guidelineComponent` / `itemComponent`
+ * （那是 **Vico 1.x** 的名字 ⇒ 用错会直接编译不过）。
+ *
+ * `compose-2.1.4.aar` → `com.patrykandpatrick.vico.compose.common.component.ComponentsKt`：
+ *
+ * ```
+ * rememberTextComponent(color, typeface, textSize, textAlignment, lineHeight, lineCount,
+ *                      truncateAt, padding, background, minWidth)
+ * rememberLineComponent(fill, thickness, shape, margins, strokeFill, strokeThickness, shadow)
+ * ```
+ *
+ * ⚠ `rememberLineComponent` 的**第一个参数是 `fill`（Vico 的 `Fill`）不是 `color`**
+ * ⇒ 用 `Fill(color.toArgb())`（`javap` 实测 `com.patrykandpatrick.vico.compose.common.FillKt.fill`
+ * 就是 `Fill(color.toArgb())`）。
+ */
+@Composable
+private fun rememberChartAxisComponents(): ChartAxisComponents {
+    val colors = rememberChartAxisColors()
+    // ⚠⚠ 刻度文字：`onSurface`（深色 ⇒ 浅色背景上**看得见**）
+    //   ⚠ 字号**显式**给 12sp（= Vico 轴标签的默认值，`javap` 实测 `Defaults.AXIS_LABEL_SIZE = 12`
+    //   ⇒ 字号**不变**，只有颜色变）
+    val label = rememberTextComponent(color = colors.label, textSize = AXIS_LABEL_TEXT_SIZE)
+    // ⚠⚠ 轴线：`outline`（框架层，比网格线重一档）
+    val axisLine = rememberLineComponent(
+        fill = Fill(colors.axisLine.toArgb()),
+        thickness = AXIS_LINE_THICKNESS,
+    )
+    // ⚠⚠ 网格线：`outlineVariant`（浅灰 ⇒ 不抢眼）
+    //   ⚠⚠ **不指定 shape** ⇒ 用 Vico 的默认（**实线**）⇒ 不再是「黑色虚线」
+    val guideline = rememberLineComponent(
+        fill = Fill(colors.guideline.toArgb()),
+        thickness = AXIS_GUIDELINE_THICKNESS,
+    )
+    // ⚠ 刻度小线：`outlineVariant`（与网格线同档 ⇒ 一套「浅色结构」；理由见 [chartAxisColorOf]）
+    val tick = rememberLineComponent(
+        fill = Fill(colors.tick.toArgb()),
+        thickness = AXIS_TICK_THICKNESS,
+    )
+    return ChartAxisComponents(
+        label = label,
+        axisLine = axisLine,
+        guideline = guideline,
+        tick = tick,
+    )
+}
+
+/** 轴标签的字号（sp）= **Vico 2.1.4 的轴标签默认值**（`javap` 实测 `Defaults.AXIS_LABEL_SIZE = 12`）。 */
+private val AXIS_LABEL_TEXT_SIZE: TextUnit = 12.sp
+
+/** 轴线的粗细（dp）= Vico 的默认（`javap` 实测 `Defaults.AXIS_LINE_WIDTH = 1.0f`）。 */
+private val AXIS_LINE_THICKNESS: Dp = 1.dp
+
+/** 网格线的粗细（dp）= Vico 的默认（`javap` 实测 `Defaults.AXIS_GUIDELINE_WIDTH = 1.0f`）。 */
+private val AXIS_GUIDELINE_THICKNESS: Dp = 1.dp
+
+/** 刻度小线的粗细（dp）= Vico 的默认（`javap` 实测 `Defaults.LINE_COMPONENT_THICKNESS_DP = 1.0f`）。 */
+private val AXIS_TICK_THICKNESS: Dp = 1.dp
+
+// ————————————————————————————————————————————————————————————————————————————
+// ⑥ 渲染组件
 // ————————————————————————————————————————————————————————————————————————————
 
 /**
@@ -1169,6 +1405,11 @@ fun WearMetricChartCanvas(
     //   ① 内容已经一屏放得下 ⇒ 可滑距离 = 0（`getMaxScrollDistance` = 内容宽 - 屏宽 ⇒ 负数 ⇒ 夹成 0）；
     //   ② 更重要：图表的 `ScrollableState` 会**吃掉横向拖动** ⇒ 抢走健康页「左右切天」的滑动。
     val scrollState = rememberVicoScrollState(scrollEnabled = false)
+    // ⚠⚠⚠ **轴的四个组件**（标签 / 轴线 / 网格线 / 刻度小线）
+    //   ⇒ ⚠⚠ **颜色全部显式**取自**项目 Material 3 主题**（`onSurface` / `outlineVariant` / `outline`）
+    //   ⇒ ⚠⚠ **不再吃 Vico 的默认主题**（那个跟的是「**系统**夜间模式」⇒ 浅色页面上白字 + 黑网格）
+    //   ⇒ x 轴与 y 轴**共用同一份** ⇒ 两个轴的颜色必然一致
+    val axisComponents = rememberChartAxisComponents()
     // ⚠⚠⚠ **轴刻度「探出画布」的补偿**（缩放 < 1 时才有 ⇒ 域越长越明显）
     //
     // ⚠⚠ Vico 2.1.4 的副作用（`javap` 实测）：缩放 < 1 时
@@ -1212,8 +1453,24 @@ fun WearMetricChartCanvas(
                     // ⚠⚠ **横轴 = 数据自身的范围**（不钉死整天 ⇒ 数据铺满整张图）
                     rangeProvider = rangeProvider,
                 ),
-                startAxis = VerticalAxis.rememberStart(),
+                startAxis = VerticalAxis.rememberStart(
+                    // ⚠⚠⚠ **轴的配色 ⇒ 显式给项目 Material 3 主题色**
+                    //   （⚠⚠ 不给 ⇒ 吃 Vico 的默认主题 ⇒ 跟的是「**系统**夜间模式」⇒ 浅色页面上白字）
+                    // ⚠ 标签文字 = `onSurface`（深色 ⇒ 浅色背景上看得见）
+                    label = axisComponents.label,
+                    // ⚠ 轴线 = `outline`
+                    line = axisComponents.axisLine,
+                    // ⚠ 网格线 = `outlineVariant`（浅灰 ⇒ 不抢眼；⚠ 默认 shape 是实线 ⇒ 不是黑虚线）
+                    guideline = axisComponents.guideline,
+                    // ⚠ 刻度小线 = `outlineVariant`
+                    tick = axisComponents.tick,
+                ),
                 bottomAxis = HorizontalAxis.rememberBottom(
+                    // ⚠⚠⚠ **同上**（x 轴的四个组件**与 y 轴共用同一份** ⇒ 颜色一致）
+                    label = axisComponents.label,
+                    line = axisComponents.axisLine,
+                    guideline = axisComponents.guideline,
+                    tick = axisComponents.tick,
                     valueFormatter = CartesianValueFormatter { _, value, _ ->
                         Instant.ofEpochMilli(value.toLong())
                             .atZone(ZoneId.systemDefault())
