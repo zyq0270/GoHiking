@@ -174,6 +174,7 @@ class WearArbitrationFormatTest {
                 snapshot = HealthSnapshot(),
                 history = emptyMap(),
                 capabilities = listOf(HealthCapability.HEART_RATE),
+                claimed = emptySet(),
             ),
         )
     }
@@ -186,6 +187,7 @@ class WearArbitrationFormatTest {
                 snapshot = HealthSnapshot(heartRateBpm = 72.0),
                 history = emptyMap(),
                 capabilities = listOf(HealthCapability.HEART_RATE),
+                claimed = emptySet(),
             ),
         )
     }
@@ -200,6 +202,7 @@ class WearArbitrationFormatTest {
                     HealthCapability.STEPS to listOf(sample(HealthCapability.STEPS, "WEARABLE|v|w1|steps")),
                 ),
                 capabilities = listOf(HealthCapability.STEPS),
+                claimed = emptySet(),
             ),
         )
     }
@@ -212,6 +215,7 @@ class WearArbitrationFormatTest {
                 snapshot = HealthSnapshot(),
                 history = emptyMap(),
                 capabilities = listOf(HealthCapability.HEART_RATE),
+                claimed = emptySet(),
             ),
         )
     }
@@ -225,6 +229,22 @@ class WearArbitrationFormatTest {
                 snapshot = HealthSnapshot(),
                 history = emptyMap(),
                 capabilities = emptyList(),
+                claimed = emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun wakeUp_claimedOnly_stillShowsHint() {
+        // ⚠ **表息屏** ⇒ 业务命令一条都不回包 ⇒ 「已验证的」必然是空的
+        //   ⇒ 只靠「设备声称支持的」（官方位图 / 厂商档案）也要把提示顶出来。
+        assertTrue(
+            wakeUpHintNeeded(
+                connection = connection(DeviceConnectionState.READY),
+                snapshot = HealthSnapshot(),
+                history = emptyMap(),
+                capabilities = emptyList(),
+                claimed = setOf(HealthCapability.HEART_RATE),
             ),
         )
     }

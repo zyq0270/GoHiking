@@ -45,11 +45,8 @@ import com.gohiking.core.designsystem.component.wear.unitText
 import com.gohiking.core.designsystem.component.wear.wearReasonFixText
 import com.gohiking.core.designsystem.component.wear.wearStatusText
 import com.gohiking.core.resources.R as CoreR
-import com.gohiking.core.data.repository.HealthConnection
-import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
-import com.gohiking.core.wearable.domain.HealthSample
 
 /**
  * P-23 设备详情（WEARABLE §9.4）：设备信息 + 能力明细 + 解绑。
@@ -71,6 +68,12 @@ fun WearDeviceDetailScreen(
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val known by viewModel.knownDevices.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    // ⚠ `0x0107`（设备信息）解析出来的型号 / 固件版本 / 序列号（**null = 没读到**）
+    val deviceInfo by viewModel.deviceInfo.collectAsStateWithLifecycle()
+    // ⚠ 「可用指标」：契约层发布的 ∪ 驱动验证过的 ∪ 这次真收到过样本的
+    val capabilities by viewModel.availableCapabilities.collectAsStateWithLifecycle()
+    // ⚠ 设备**声称支持**的指标（官方位图 / 厂商档案）⇒ 只用来判断要不要提示点亮屏幕
+    val claimed by viewModel.claimedCapabilities.collectAsStateWithLifecycle()
     var showUnbindConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -86,18 +89,16 @@ fun WearDeviceDetailScreen(
     val device = deviceId?.let { known[it] }
     val name = bound?.displayName ?: connection.deviceName.orEmpty()
     val trusted = connection.state == DeviceConnectionState.READY
-    val capabilities = (
-        // ⚠ **优先用「会话验证过的能力」**（连接后驱动复核的结果）
-        //   ⇒ 界面不再显示「不知道这台设备支持哪些指标」
-        //   ⇒ 没有验证过（没连上 / 驱动没报）⇒ 退回发现阶段的那份（可能也是空的）
-        bound?.capabilities?.takeIf { it.isNotEmpty() } ?: device?.capabilities
-        )
-        ?.filter { it != HealthCapability.UNKNOWN }
-        .orEmpty()
     // 单位在 UI 层由枚举映射（core 不写死 "bpm" / "%"）
     val hrUnit = HealthCapability.HEART_RATE.unitText()
     val spo2Unit = HealthCapability.SPO2.unitText()
     val battUnit = HealthCapability.BATTERY.unitText()
+    // ⚠ **型号 / 固件版本 / 设备标识**：优先用 `0x0107` 解析出来的**真实值**；
+    //   没有 ⇒ **如实显示「未读取到」**（**绝不**显示一个猜出来的型号）。
+    val unread = stringResource(CoreR.string.wear_device_value_unread)
+    val modelName = deviceInfo?.modelName ?: device?.modelName
+    val firmwareVersion = deviceInfo?.softwareVersion
+    val identifier = deviceInfo?.identifier
 
     Column(
         modifier = modifier
@@ -164,7 +165,7 @@ fun WearDeviceDetailScreen(
         // ---- 「连上了却一条数据都没有」⇒ 让他去点亮屏幕（PRD F-WEAR-48 真机实证） ----
         // ⚠ 表息屏 ⇒ 业务命令一律不回包（但握手仍然通）⇒ 连接状态是「已连接」，
         //   界面上却全是「—」⇒ 用户会以为 App 坏了 ⇒ **明确告诉用户下一步做什么**。
-        if (wakeUpHintNeeded(connection, snapshot, history, capabilities)) {
+        if (wakeUpHintNeeded(connection, snapshot, history, capabilities, claimed)) {
             WearWakeUpNotice()
         }
         // ---- 设备信息 ----
@@ -179,13 +180,12 @@ fun WearDeviceDetailScreen(
             Column {
                 WearInfoRow(
                     label = stringResource(CoreR.string.wear_device_model),
-                    value = device?.modelName ?: stringResource(CoreR.string.wear_metric_placeholder),
+                    value = modelName ?: unread,
                 )
                 WearDivider()
                 WearInfoRow(
                     label = stringResource(CoreR.string.wear_device_firmware),
-                    value = device?.firmwareVersion?.toString()
-                        ?: stringResource(CoreR.string.wear_metric_placeholder),
+                    value = firmwareVersion ?: unread,
                 )
                 WearDivider()
                 WearInfoRow(
@@ -195,6 +195,7 @@ fun WearDeviceDetailScreen(
                 WearDivider()
                 WearInfoRow(
                     label = stringResource(CoreR.string.wear_device_identifier),
+                    value = identifier ?: unread,
                     desc = stringResource(CoreR.string.wear_device_identifier_desc),
                 )
             }
@@ -210,19 +211,20 @@ fun WearDeviceDetailScreen(
         ) {
             Column {
                 WearCapabilityHeader(
-                    count = device?.let { capabilities.size },
+                    count = capabilities.size.takeIf { capabilities.isNotEmpty() },
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp),
                 )
-                if (device == null) {
-                    // 还没连过这台设备 ⇒ 型号 / 能力都拿不到（绑定登记里没有这些字段）
+                if (capabilities.isEmpty()) {
+                    // ⚠ **「没读到」不等于「这台设备没有指标」**（PRD 红线：不编造）
+                    //   ⇒ 没读到一律显示「**还不知道**」+ 下一步该做什么
+                    //   ⇒ **绝不**显示「这台设备没有可用的健康指标」（那是**谎报**）。
                     WearCapabilityEmpty(
                         titleRes = CoreR.string.wear_capability_unknown_title,
-                        descRes = CoreR.string.wear_capability_unknown_desc,
-                    )
-                } else if (capabilities.isEmpty()) {
-                    WearCapabilityEmpty(
-                        titleRes = CoreR.string.wear_capability_none_title,
-                        descRes = CoreR.string.wear_capability_none_desc,
+                        descRes = if (trusted) {
+                            CoreR.string.wear_capability_unread_desc
+                        } else {
+                            CoreR.string.wear_capability_unknown_desc
+                        },
                     )
                 } else {
                     capabilities.forEachIndexed { index, cap ->
@@ -387,30 +389,4 @@ private fun WearWakeUpNotice(modifier: Modifier = Modifier) {
             }
         }
     }
-}
-
-/**
- * 要不要提示「请点亮手表屏幕」？
- *
- * 四个条件**同时**成立才提示（少一个都不提示 ⇒ 不制造噪音）：
- * 1. 连接状态 = **已连接** —— 没连上就没有「息屏」这回事；
- * 2. 实时值**一个都没有**（心率 / 血氧 / 电量都是空）；
- * 3. 会话内**一条样本都没有**；
- * 4. 这台设备**声称支持**至少一项健康指标 —— 一项都不支持的设备，
- *    下面「可用指标」那块已经说清楚了，不该再被提示「点亮屏幕」。
- *
- * ⚠ 纯函数（不碰 Compose / Context）⇒ 可 JVM 单测。
- */
-internal fun wakeUpHintNeeded(
-    connection: HealthConnection,
-    snapshot: HealthSnapshot,
-    history: Map<HealthCapability, List<HealthSample>>,
-    capabilities: List<HealthCapability>,
-): Boolean {
-    if (connection.state != DeviceConnectionState.READY) return false
-    if (snapshot.heartRateBpm != null) return false
-    if (snapshot.spo2Percent != null) return false
-    if (snapshot.batteryPercent != null) return false
-    if (history.isNotEmpty()) return false
-    return capabilities.isNotEmpty()
 }

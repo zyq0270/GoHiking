@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
+import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoHub
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -30,6 +31,17 @@ interface WearFeatureEntryPoint {
      * 但放在同一入口里取，界面侧就只有一个取契约的地方。
      */
     fun bluetoothLinkTracker(): BluetoothLinkTracker
+
+    /**
+     * **华为设备信息台**（型号 / 固件版本 / 序列号 / 已验证的能力）。
+     *
+     * ⚠ **为什么需要它**（2026-11-19 真机验收第 4 条）：
+     *   驱动侧已经算出了这些（`0x0107` 的响应也解析了），但**跨模块契约里没有位置放它们**
+     *   ⇒ 界面拿不到 ⇒ 设备详情页的「型号 / 固件 / 标识 / 可用指标」全是空的。
+     *
+     * ⚠ 它是**桥**：只镜像驱动已经算出来的东西，**不新增任何判断**。
+     */
+    fun huaweiDeviceInfoHub(): HuaweiDeviceInfoHub
 }
 
 /** 设置页要用的契约。 */
@@ -37,6 +49,8 @@ internal data class WearFeature(
     val health: HealthRepository,
     val settings: SettingsRepository,
     val linkTracker: BluetoothLinkTracker,
+    /** 华为设备信息台（**可空** = 拿不到 ⇒ 界面按「未读取到」显示）。 */
+    val deviceInfoHub: HuaweiDeviceInfoHub?,
 )
 
 /** 取健康设备契约；Hilt 不可用时返回 null。 */
@@ -53,6 +67,7 @@ internal fun rememberWearFeature(): WearFeature? {
                 health = ep.healthRepository(),
                 settings = ep.settingsRepository(),
                 linkTracker = ep.bluetoothLinkTracker(),
+                deviceInfoHub = runCatching { ep.huaweiDeviceInfoHub() }.getOrNull(),
             )
         }.getOrNull()
     }

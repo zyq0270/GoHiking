@@ -1595,7 +1595,9 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 | `wear_capability_count` | 已支持 %1$d 项 | %1$d supported |
 | `wear_capability_none_title` | 这台设备没有可用的健康指标 | This device has no health metrics |
 | `wear_capability_none_desc` | 它能连上，但没有能读懂的健康数据。 | It connects, but there is no health data we can read. |
-| `wear_capability_unlisted_hint` | 没有列出的指标，这台设备不支持。 | Metrics that are not listed are not supported by this device. |
+| `wear_capability_unlisted_hint` | 这里只列我们已经从这台设备读到的指标。 | Only the metrics we have read from this device are listed. |
+| `wear_capability_unread_desc` | 还没读到这台设备支持哪些指标。点亮手表屏幕后再连一次。 | We have not read which metrics this device supports yet. Turn the watch screen on and connect again. |
+| `wear_device_value_unread` | 未读取到 | Not read yet |
 | `wear_capability_delivery_stream` | 实时 | Live |
 | `wear_capability_delivery_snapshot` | 按需读取 | Read on demand |
 | `wear_device_unbind` | 解绑设备 | Unbind device |

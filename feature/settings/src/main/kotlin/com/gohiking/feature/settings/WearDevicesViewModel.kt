@@ -13,6 +13,9 @@ import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfo
+import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoHub
+import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,6 +36,12 @@ import kotlinx.coroutines.launch
 class WearDevicesViewModel(
     private val health: HealthRepository,
     val settings: SettingsRepository,
+    /**
+     * **华为设备信息台**（型号 / 固件版本 / 序列号 / 已验证的能力）。
+     *
+     * ⚠ **可空** = 拿不到（老版本 App / Hilt 没装好）⇒ 界面按「未读取到」显示，**不崩**。
+     */
+    private val deviceInfoHub: HuaweiDeviceInfoHub? = null,
 ) : ViewModel() {
 
     val connection: StateFlow<HealthConnection> = health.connection
@@ -65,6 +75,51 @@ class WearDevicesViewModel(
      */
     private val _knownDevices = MutableStateFlow<Map<String, HealthDevice>>(emptyMap())
     val knownDevices: StateFlow<Map<String, HealthDevice>> = _knownDevices.asStateFlow()
+
+    /**
+     * **设备信息台上的内容**（华为：`0x0107` 解析出来的型号 / 固件 / 序列号 + 已验证的能力）。
+     *
+     * ⚠ **可空实现** ⇒ 拿不到时是一份**空状态**（界面按「未读取到」显示）。
+     */
+    val deviceInfoState: StateFlow<HuaweiDeviceInfoState> =
+        deviceInfoHub?.state ?: MutableStateFlow(HuaweiDeviceInfoState())
+
+    /**
+     * **这台（已登记的）设备的 `0x0107` 信息**。
+     *
+     * ⚠ **设备 id 对得上才用** ⇒ 换设备 / 解绑后不会显示上一台设备的信息。
+     * ⚠ **null = 没读到**（表息屏 / 没连上）⇒ 界面显示「未读取到」，**绝不编一个型号出来**。
+     */
+    val deviceInfo: StateFlow<HuaweiDeviceInfo?> = combine(boundDevice, deviceInfoState) { bound, info ->
+        if (bound != null && info.deviceId == bound.deviceId) info.info else null
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * **这台设备「可用指标」**（见 [resolveAvailableCapabilities]）。
+     *
+     * ⚠ 三个来源取并集：契约层发布的 + 驱动会话验证过的 + 这次真收到过样本的。
+     */
+    val availableCapabilities: StateFlow<List<HealthCapability>> =
+        combine(boundDevice, knownDevices, history, deviceInfoState) { bound, known, samples, info ->
+            val mine = if (bound != null && info.deviceId == bound.deviceId) info else null
+            resolveAvailableCapabilities(
+                declared = bound?.capabilities.orEmpty() +
+                    bound?.let { known[it.deviceId]?.capabilities }.orEmpty(),
+                verified = mine?.verifiedCapabilities.orEmpty(),
+                observed = samples.keys,
+            )
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * 这台设备**声称支持**的指标（官方能力位图 / 厂商档案）。
+     *
+     * ⚠ **只用于判断「要不要提示点亮屏幕」** ⇒ **不进**「可用指标」列表
+     *   （那里面只放**验证过**的 ⇒ 绝不谎报能力，PRD 红线）。
+     */
+    val claimedCapabilities: StateFlow<Set<HealthCapability>> =
+        combine(boundDevice, deviceInfoState) { bound, info ->
+            if (bound != null && info.deviceId == bound.deviceId) info.claimedCapabilities else emptySet()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     /** 解绑完成（一次性事件，不重放）。 */
     private val _unbindDone = MutableSharedFlow<Unit>(extraBufferCapacity = 1)

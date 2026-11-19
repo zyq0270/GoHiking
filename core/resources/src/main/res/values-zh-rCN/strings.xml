@@ -719,6 +719,8 @@
     <string name="wear_device_add">添加设备</string>
     <string name="wear_device_model">型号</string>
     <string name="wear_device_firmware">固件版本</string>
+    <!-- ⚠ 设备信息「没读到」时的显示（**如实说没读到**，不显示空白、也不显示猜出来的值） -->
+    <string name="wear_device_value_unread">未读取到</string>
     <string name="wear_device_battery">电量</string>
     <string name="wear_device_connection">连接状态</string>
     <string name="wear_battery_read_at">读取于 %1$s</string>
@@ -791,7 +793,9 @@
     <string name="wear_capability_none_desc">它能连上，但没有能读懂的健康数据。</string>
     <string name="wear_capability_unknown_title">还不知道这台设备支持哪些指标</string>
     <string name="wear_capability_unknown_desc">连上这台设备一次，就能读到它支持哪些健康指标。</string>
-    <string name="wear_capability_unlisted_hint">没有列出的指标，这台设备不支持。</string>
+    <!-- ⚠ 已连上、但一条都没读到（表息屏）⇒ 告诉用户下一步做什么，而不是说「没有指标」 -->
+    <string name="wear_capability_unread_desc">还没读到这台设备支持哪些指标。点亮手表屏幕后再连一次。</string>
+    <string name="wear_capability_unlisted_hint">这里只列我们已经从这台设备读到的指标。</string>
     <string name="wear_capability_delivery_stream">实时</string>
     <string name="wear_capability_delivery_snapshot">按需读取</string>
     <string name="wear_device_unbind">解绑设备</string>

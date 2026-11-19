@@ -539,6 +539,14 @@ class HealthRepositoryImpl @Inject constructor(
                 deviceId = opened.device.deviceId,
                 vendorId = opened.vendorId,
                 displayName = opened.device.modelName,
+                // ⚠⚠ **保留会话复核过的能力**（2026-11-19 真机修）
+                //   —— 这一行**整个替换**了 `_boundDevice` ⇒ 能力集被清成**空集**
+                //   ⇒ 界面「可用指标」恒为空 ⇒ 「请点亮手表屏幕」的第 4 个条件恒不成立
+                //   ⇒ 提示条**永远不出现**（真机实测：驱动明明验证出 7 项能力）。
+                //   ⚠ `bindSession()` 里那次 `bound.copy(capabilities = …)` 在**首次连接**时
+                //   是**空操作**（`_boundDevice` 此刻还是 null）⇒ 能力只能在这里补上。
+                //   ⚠ 只带**真的验证过的**能力（驱动「要到了就算支持」）⇒ 不谎报。
+                capabilities = opened.device.capabilities,
             )
             HealthResult.Success
         } catch (e: DeviceConnectionException) {

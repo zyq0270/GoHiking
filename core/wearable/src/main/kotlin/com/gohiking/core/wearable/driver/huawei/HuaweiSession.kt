@@ -60,6 +60,21 @@ class HuaweiSession(
     private val pulledCapabilities = mutableSetOf<HealthCapability>()
 
     /**
+     * **`0x0107`（设备信息）解析出来的内容**（型号 / 固件版本 / 序列号 / MAC）。
+     *
+     * ⚠ **null = 没读到**（表息屏 ⇒ 不回包；或解析不出来）⇒ 界面显示「未读取到」，
+     *   **绝不**显示猜出来的型号（PRD 红线）。
+     */
+    private var parsedDeviceInfo: HuaweiDeviceInfo? = null
+
+    /**
+     * 本次会话读到的**设备信息**（`0x0107` 的解析结果）。
+     *
+     * @return 设备信息；**没读到 ⇒ null**。
+     */
+    fun deviceInfo(): HuaweiDeviceInfo? = parsedDeviceInfo
+
+    /**
      * **本次会话的步数累计值**（表侧报的是「**每分钟**走了多少步」⇒ 这里累加成累计值）。
      *
      * ⚠ **为什么要累加** —— 仲裁层把步数当**累计量**（`MetricClass.STEPS.isCumulative`），
@@ -790,6 +805,25 @@ class HuaweiSession(
                 }
 
                 val resultCode = HuaweiBusinessCommand.parseResultCode(response)
+                if (step.command == HuaweiBusinessCommand.COMMAND_DEVICE_INFO) {
+                    // ⚠ **`0x0107` 的响应就是设备信息**（型号 / 固件版本 / 序列号 / MAC）
+                    //   ⇒ 这里**第一次**把它解析出来（此前只当「回过包」用 ⇒ 三项全是空的）。
+                    //   ⚠ 解析不出来就**如实记 null** ⇒ 界面显示「未读取到」（**绝不编造**）。
+                    val info = HuaweiDeviceInfoParser.parse(response)
+                    if (info == null) {
+                        Timber.w(
+                            "wearable.huawei.dev cmd=0107 响应解析不出来 ⇒ 型号 / 固件 / 标识显示「未读取到」",
+                        )
+                    } else {
+                        parsedDeviceInfo = info
+                        Timber.i(
+                            "wearable.huawei.dev 型号=%s 固件=%s 标识=%s",
+                            info.modelName,
+                            info.softwareVersion,
+                            info.identifier,
+                        )
+                    }
+                }
                 if (step.command == HuaweiBusinessCommand.COMMAND_EXTENDED_BITMAP) {
                     // ⚠ 解析只用于**诊断与校验**：真正给 0x0131 的是原始位图字节
                     val bits = HuaweiBusinessCommand.parseExtendedBitmap(response)

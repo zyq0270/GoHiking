@@ -720,6 +720,8 @@
     <string name="wear_device_add">Add device</string>
     <string name="wear_device_model">Model</string>
     <string name="wear_device_firmware">Firmware</string>
+    <!-- ⚠ 设备信息「没读到」时的显示（**如实说没读到**，不显示空白、也不显示猜出来的值） -->
+    <string name="wear_device_value_unread">Not read yet</string>
     <string name="wear_device_battery">Battery</string>
     <string name="wear_device_connection">Connection</string>
     <string name="wear_battery_read_at">Read at %1$s</string>
@@ -793,7 +795,9 @@
     <string name="wear_capability_none_desc">It connects, but there is no health data we can read.</string>
     <string name="wear_capability_unknown_title">Capabilities unknown</string>
     <string name="wear_capability_unknown_desc">Connect to this device once to read which health metrics it supports.</string>
-    <string name="wear_capability_unlisted_hint">Metrics that are not listed are not supported by this device.</string>
+    <!-- ⚠ 已连上、但一条都没读到（表息屏）⇒ 告诉用户下一步做什么，而不是说「没有指标」 -->
+    <string name="wear_capability_unread_desc">We have not read which metrics this device supports yet. Turn the watch screen on and connect again.</string>
+    <string name="wear_capability_unlisted_hint">Only the metrics we have read from this device are listed.</string>
     <string name="wear_capability_delivery_stream">Live</string>
     <string name="wear_capability_delivery_snapshot">Read on demand</string>
     <string name="wear_device_unbind">Unbind device</string>

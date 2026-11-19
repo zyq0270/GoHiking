@@ -51,6 +51,12 @@ class HuaweiHealthDriver(
      * `0x1A01` 整条不发。数据层接进来之前**保持无账号**，**不编造账号**。
      */
     private val accountIdProvider: () -> String? = { null },
+    /**
+     * **设备信息台**（把「型号 / 固件 / 序列号 / 已验证的能力」送到界面层）。
+     *
+     * ⚠ 默认值 = 一个**独立的**实例（测试用）⇒ 生产路径走 Hilt 注入的**单例**。
+     */
+    private val deviceInfoHub: HuaweiDeviceInfoHub = HuaweiDeviceInfoHub(),
 ) : HealthDriver {
 
     /**
@@ -60,12 +66,14 @@ class HuaweiHealthDriver(
     constructor(
         @ApplicationContext context: Context,
         credentialSource: DeviceCredentialSource,
+        deviceInfoHub: HuaweiDeviceInfoHub,
     ) : this(
         channelFactory = HuaweiChannelFactory.rfcomm(context),
         localIdentityProvider = { HuaweiLocalIdentity.of(context) },
         credentialSource = credentialSource,
         // ⚠ 数据层接线之前**保持无账号**（不编造账号）
         accountIdProvider = { null },
+        deviceInfoHub = deviceInfoHub,
     )
 
     override val vendorId: String = VENDOR_ID
@@ -182,6 +190,21 @@ class HuaweiHealthDriver(
             // ⚠ **发布验证过的能力** ⇒ 界面「可用指标」不再显示「不知道这台设备支持哪些指标」
             //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「**要到了就算支持**」）
             session.publishVerifiedCapabilities()
+            // ⚠ **发布设备信息**（型号 / 固件版本 / 序列号 / MAC）
+            //   —— `0x0107` 的响应**此前只被当成「回过包」**（能力判定用）⇒ 三项全是空的；
+            //   现在解析出来并送到界面层。
+            // ⚠ **声称支持的能力** = 官方位图映射 ∪ 静态档案
+            //   ⇒ **只**用来判断「要不要提示用户点亮屏幕」（表息屏时一条数据都读不到）。
+            val claimed = buildSet {
+                addAll(HUAWEI_WATCH_MINIMUM_CAPABILITIES)
+                official?.let { addAll(HuaweiCapabilityMap.mapToHealthCapabilities(it.caps)) }
+            }
+            deviceInfoHub.publish(
+                deviceId = session.device.deviceId,
+                info = session.deviceInfo(),
+                verifiedCapabilities = session.verifiedCapabilities(),
+                claimedCapabilities = claimed,
+            )
             session
         } catch (e: Throwable) {
             // ⚠ **认领失败前必须释放传输层**（否则下一次试别的驱动会连不上）
