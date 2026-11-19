@@ -39,8 +39,26 @@ object WearArbitrationFormat {
     fun strategyLabelRes(strategy: ArbitrationStrategy): Int = when (strategy) {
         ArbitrationStrategy.FALLBACK -> CoreR.string.wear_arb_strategy_fallback
         ArbitrationStrategy.MEDIAN_FUSE -> CoreR.string.wear_arb_strategy_median_fuse
+        ArbitrationStrategy.MAX_FUSE -> CoreR.string.wear_arb_strategy_max_fuse
+        ArbitrationStrategy.MIN_FUSE -> CoreR.string.wear_arb_strategy_min_fuse
         ArbitrationStrategy.EXCLUSIVE -> CoreR.string.wear_arb_strategy_exclusive
         ArbitrationStrategy.PER_DEVICE -> CoreR.string.wear_arb_strategy_per_device
+    }
+
+    /**
+     * 融合策略的**说明文案**（非融合策略 ⇒ **null** ⇒ 界面**不显示**那一行）。
+     *
+     * ⚠ 选了「取中位数 / 取最大值 / 取最小值」都要**说清楚它到底怎么合并**
+     *   （尤其「取最大」是为了对付「某个源不报数 / 报 0」—— 用户得知道为什么会出现这个档）。
+     */
+    fun strategyNoteRes(strategy: ArbitrationStrategy): Int? = when (strategy) {
+        ArbitrationStrategy.MEDIAN_FUSE -> CoreR.string.wear_arb_strategy_median_note
+        ArbitrationStrategy.MAX_FUSE -> CoreR.string.wear_arb_strategy_max_note
+        ArbitrationStrategy.MIN_FUSE -> CoreR.string.wear_arb_strategy_min_note
+        ArbitrationStrategy.FALLBACK,
+        ArbitrationStrategy.EXCLUSIVE,
+        ArbitrationStrategy.PER_DEVICE,
+        -> null
     }
 
     /** 来源优先级（类别偏好）→ 文案。 */

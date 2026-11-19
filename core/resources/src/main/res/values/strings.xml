@@ -835,6 +835,12 @@
     <string name="wear_unit_kcal">kcal</string>
     <string name="wear_source_phone_barometer">Phone barometer</string>
     <string name="wear_source_phone_step_counter">Phone step counter</string>
+    <!-- ⚠ 融合源（多源取中位数）的显示名（PRD F-WEAR-44 ⑫）：融合值的 sourceName 快照是 null
+         ⇒ 必须由 UI 按来源类别本地化 ⇒ 见 wearSourceLabel 的 FUSED 分支 -->
+    <string name="wear_source_fused">Aggregate</string>
+    <string name="wear_source_fused_median">Aggregate (median)</string>
+    <string name="wear_source_fused_max">Aggregate (max)</string>
+    <string name="wear_source_fused_min">Aggregate (min)</string>
     <string name="wear_source_phone_gps">Phone GPS</string>
     <string name="wear_source_phone_heart_rate">Phone heart-rate sensor</string>
     <string name="wear_source_manual">Manual entry</string>
@@ -870,9 +876,13 @@
     <string name="wear_arb_strategy_label">Strategy</string>
     <string name="wear_arb_strategy_fallback">First source with data</string>
     <string name="wear_arb_strategy_median_fuse">Median of all sources</string>
+    <string name="wear_arb_strategy_max_fuse">Max of all sources</string>
+    <string name="wear_arb_strategy_min_fuse">Min of all sources</string>
     <string name="wear_arb_strategy_exclusive">Only the first source</string>
     <string name="wear_arb_strategy_per_device">One value per device</string>
     <string name="wear_arb_strategy_median_note">Fusion takes the median of the sources, never an average. With a single source it works like “first source with data”.</string>
+    <string name="wear_arb_strategy_max_note">Fusion takes the largest value across sources; useful when one source reports nothing (e.g. the phone is not on your wrist).</string>
+    <string name="wear_arb_strategy_min_note">Fusion takes the smallest value across sources — the most conservative one.</string>
     <string name="wear_arb_preference_label">Priority</string>
     <string name="wear_arb_preference_wearable_only">Device only</string>
     <string name="wear_arb_preference_wearable_first">Device first</string>

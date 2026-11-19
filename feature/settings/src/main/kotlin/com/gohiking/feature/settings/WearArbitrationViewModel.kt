@@ -16,6 +16,7 @@ import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.arbitration.SourcePreference
 import com.gohiking.core.wearable.arbitration.isEditable
+import com.gohiking.core.wearable.arbitration.isFusion
 import com.gohiking.core.wearable.arbitration.resolveArbitrationConfig
 import com.gohiking.core.wearable.arbitration.storageKey
 import com.gohiking.core.wearable.arbitration.toMetricClass
@@ -94,9 +95,9 @@ class WearArbitrationViewModel(
     /** 改仲裁策略。 */
     fun setStrategy(metric: MetricClass, strategy: ArbitrationStrategy) {
         updateEntry(metric) { entry ->
-            // ⚠ 选了「取中位数」就得同时**打开融合开关** ⇒ 否则引擎仍按「取第一个有数据的」跑，
-            //   用户选了却没生效（= 界面在骗人）。
-            if (strategy == ArbitrationStrategy.MEDIAN_FUSE) {
+            // ⚠ 选了融合策略（取中位数 / 取最大值 / 取最小值）就得同时**打开融合开关**
+            //   ⇒ 否则引擎仍按「取第一个有数据的」跑，用户选了却没生效（= 界面在骗人）。
+            if (strategy.isFusion) {
                 entry.copy(strategy = strategy.name, fusionAllowed = true)
             } else {
                 entry.copy(strategy = strategy.name)

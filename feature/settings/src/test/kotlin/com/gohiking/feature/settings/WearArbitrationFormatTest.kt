@@ -2,7 +2,9 @@ package com.gohiking.feature.settings
 
 import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.ArbitrationRule
+import com.gohiking.core.wearable.arbitration.ArbitrationStrategy
 import com.gohiking.core.wearable.arbitration.DefaultArbitrationRules
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SampleSource
@@ -65,6 +67,69 @@ class WearArbitrationFormatTest {
         assertNull(WearArbitrationFormat.debounceCustomSeconds(ArbitrationRule.NEVER_EXPIRES_MS))
         assertNull(WearArbitrationFormat.debounceCustomSeconds(0L))
         assertNull(WearArbitrationFormat.debounceCustomSeconds(-1L))
+    }
+
+    // ---------------------------------------------------------------- 策略文案
+
+    @Test
+    fun strategy_eachStrategyHasItsOwnLabel() {
+        // ⚠ 下拉里每个策略都要有**自己的**标签（重名 ⇒ 用户分不清选了哪个）
+        val labels = ArbitrationStrategy.entries.map { WearArbitrationFormat.strategyLabelRes(it) }
+        assertEquals("策略个数", ArbitrationStrategy.entries.size, labels.size)
+        assertEquals("标签不能重名", labels.size, labels.toSet().size)
+        labels.forEach { res ->
+            assertTrue("标签资源 id 不能是 0", res != 0)
+        }
+    }
+
+    @Test
+    fun strategy_fusionStrategiesHaveTheirOwnLabels() {
+        assertEquals(
+            CoreR.string.wear_arb_strategy_median_fuse,
+            WearArbitrationFormat.strategyLabelRes(ArbitrationStrategy.MEDIAN_FUSE),
+        )
+        assertEquals(
+            CoreR.string.wear_arb_strategy_max_fuse,
+            WearArbitrationFormat.strategyLabelRes(ArbitrationStrategy.MAX_FUSE),
+        )
+        assertEquals(
+            CoreR.string.wear_arb_strategy_min_fuse,
+            WearArbitrationFormat.strategyLabelRes(ArbitrationStrategy.MIN_FUSE),
+        )
+    }
+
+    @Test
+    fun strategy_fusionStrategiesHaveTheirOwnNote() {
+        // ⚠ 三种融合策略都要**说清楚怎么合并**（尤其「取最大」是为「某个源不报数」准备的）
+        assertEquals(
+            CoreR.string.wear_arb_strategy_median_note,
+            WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MEDIAN_FUSE),
+        )
+        assertEquals(
+            CoreR.string.wear_arb_strategy_max_note,
+            WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MAX_FUSE),
+        )
+        assertEquals(
+            CoreR.string.wear_arb_strategy_min_note,
+            WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MIN_FUSE),
+        )
+        assertEquals(
+            "三种说明文案不能重名",
+            3,
+            listOf(
+                WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MEDIAN_FUSE),
+                WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MAX_FUSE),
+                WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.MIN_FUSE),
+            ).toSet().size,
+        )
+    }
+
+    @Test
+    fun strategy_nonFusionStrategiesHaveNoNote() {
+        // ⚠ 非融合策略**不显示**说明行（显示一句空解释比不显示更糟）
+        assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.FALLBACK))
+        assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.EXCLUSIVE))
+        assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.PER_DEVICE))
     }
 
     // ---------------------------------------------------------------- 当前生效源

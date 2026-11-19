@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.DataSourceId
+import com.gohiking.core.wearable.arbitration.FusedSource
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SourceKind
 
@@ -234,8 +235,10 @@ private fun phoneChannelRes(channel: String?): Int? = when (channel) {
  *
  * 规则（PRD §6.11.6 ③「单项」粒度）：
  * 1. `sourceId` 是**手机传感器链**且通道已知 ⇒ 用**当前语言**的本地化名（"本机气压计"）；
- * 2. 否则用**来源名快照**（设备名 "HUAWEI WATCH GT 3 Pro" —— 设备自述名，**不翻译**，原样显示）；
- * 3. 都拿不到 ⇒ **null** ⇒ 界面**不显示来源那一行**。
+ * 2. `sourceId` 是**融合（汇总）源** ⇒ 用**按融合方法分档**的本地化名
+ *    （"汇总（中位数）" / "汇总（最大值）" / "汇总（最小值）"，见 [fusedSourceLabelRes]）；
+ * 3. 否则用**来源名快照**（设备名 "HUAWEI WATCH GT 3 Pro" —— 设备自述名，**不翻译**，原样显示）；
+ * 4. 都拿不到 ⇒ **null** ⇒ 界面**不显示来源那一行**。
  *
  * ⚠ **绝不返回「未知来源」这种断言**：拿不到来源就是拿不到，不是一句「来源未知」。
  * ⚠ 快照优先于「回头去查设备登记」—— 解绑 / 改名不影响已写入的数据（`F-WEAR-19`）。
@@ -247,5 +250,36 @@ fun wearSourceLabel(sourceId: String?, sourceName: String?): String? {
         val res = phoneChannelRes(parsed.channel)
         if (res != null) return stringResource(res)
     }
+    // ⚠⚠ **融合源**（多源融合 ⇒ PRD `F-WEAR-44` ⑫④）分支**必须在 `sourceName` 兜底之前**：
+    //   融合行的 `sourceName` 快照是 **null**（融合源的 `displayName` 留空
+    //   ⇒ `toSampleSource()` 把它归一成 null）⇒ 放错位置就**显示不出「汇总（…）」**。
+    //   ⚠ 判据只有两条：`kind == FUSED` + wire 的**第 4 段**（= 融合方法名）
+    //   ⇒ 方法名**用仲裁层的常量**（`FusedSource.*_CHANNEL`），UI 侧**不抄字符串**
+    //   ⇒ 抄不错、也不会两边对不上。
+    if (parsed != null && parsed.kind == SourceKind.FUSED) {
+        return stringResource(fusedSourceLabelRes(parsed.channel))
+    }
     return sourceName?.takeIf { it.isNotBlank() }
+}
+
+/**
+ * **融合（汇总）源 → 本地化显示名**（按**融合方法**分档）。
+ *
+ * | 融合方法（wire 第 4 段） | 显示名 |
+ * |---|---|
+ * | `median` | 汇总（中位数） |
+ * | `max` | 汇总（最大值） |
+ * | `min` | 汇总（最小值） |
+ * | **不认识的方法** | 汇总（**兜底**，不许崩、不许显示空） |
+ *
+ * ⚠ **未知方法退到「汇总」这一档**：融合源的身份只由 `kind` + 方法名决定
+ *   ⇒ 老版本 / 未来版本写了新方法名时，这里**必须**给出**一个说得过去的名字**
+ *   （而不是抛异常、也不是空串 ⇒ 空串会让界面那一行**什么都不显示**）。
+ */
+@StringRes
+fun fusedSourceLabelRes(channel: String?): Int = when (channel) {
+    FusedSource.MEDIAN_CHANNEL -> CoreR.string.wear_source_fused_median
+    FusedSource.MAX_CHANNEL -> CoreR.string.wear_source_fused_max
+    FusedSource.MIN_CHANNEL -> CoreR.string.wear_source_fused_min
+    else -> CoreR.string.wear_source_fused
 }

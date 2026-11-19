@@ -350,10 +350,12 @@ private fun WearArbitrationMetricBlock(
             onClick = { onPick(WearArbitrationField.GRANULARITY) },
         )
 
-        // ⚠ 选了「取中位数」就说清楚它**不是平均**（PRD G2）
-        if (editable && rule.strategy == ArbitrationStrategy.MEDIAN_FUSE) {
+        // ⚠ 选了融合策略就说清楚它**到底怎么合并**
+        //   （「取中位数」不是平均；「取最大值」是为「某个源不报数 / 报 0」准备的；PRD G2）
+        val strategyNoteRes = WearArbitrationFormat.strategyNoteRes(rule.strategy)
+        if (editable && strategyNoteRes != null) {
             Text(
-                text = stringResource(CoreR.string.wear_arb_strategy_median_note),
+                text = stringResource(strategyNoteRes),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.padding(top = 2.dp),

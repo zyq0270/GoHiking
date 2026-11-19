@@ -833,6 +833,12 @@
     <string name="wear_unit_kcal">千卡</string>
     <string name="wear_source_phone_barometer">本机气压计</string>
     <string name="wear_source_phone_step_counter">本机计步器</string>
+    <!-- ⚠ 融合源（多源取中位数）的显示名（PRD F-WEAR-44 ⑫）：融合值的 sourceName 快照是 null
+         ⇒ 必须由 UI 按来源类别本地化 ⇒ 见 wearSourceLabel 的 FUSED 分支 -->
+    <string name="wear_source_fused">汇总</string>
+    <string name="wear_source_fused_median">汇总（中位数）</string>
+    <string name="wear_source_fused_max">汇总（最大值）</string>
+    <string name="wear_source_fused_min">汇总（最小值）</string>
     <string name="wear_source_phone_gps">本机 GPS</string>
     <string name="wear_source_phone_heart_rate">本机心率传感器</string>
     <string name="wear_source_manual">手动输入</string>
@@ -868,9 +874,13 @@
     <string name="wear_arb_strategy_label">策略</string>
     <string name="wear_arb_strategy_fallback">按优先级取第一个有数据的</string>
     <string name="wear_arb_strategy_median_fuse">取所有来源的中位数</string>
+    <string name="wear_arb_strategy_max_fuse">取所有来源的最大值</string>
+    <string name="wear_arb_strategy_min_fuse">取所有来源的最小值</string>
     <string name="wear_arb_strategy_exclusive">只用第一个来源</string>
     <string name="wear_arb_strategy_per_device">每台设备各出各的</string>
     <string name="wear_arb_strategy_median_note">融合取中位数，不做平均；只有一个来源时等同于按优先级取。</string>
+    <string name="wear_arb_strategy_max_note">融合取所有来源里的最大值；适合某个来源不报数（例如手机没戴在手腕上）的情况。</string>
+    <string name="wear_arb_strategy_min_note">融合取所有来源里的最小值，取最保守的那个。</string>
     <string name="wear_arb_preference_label">优先级</string>
     <string name="wear_arb_preference_wearable_only">只用设备</string>
     <string name="wear_arb_preference_wearable_first">设备优先</string>
