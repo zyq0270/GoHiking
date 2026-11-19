@@ -437,14 +437,100 @@ fun chartSourceColorKeyOf(sourceId: String): String {
 /**
  * **纯函数：来源标识 → 调色板下标**（= **先折成设备级颜色 key**，再取下标）。
  *
- * ⚠⚠ 这是**颜色下标的唯一入口**（图表与页面级图例都走它 ⇒ 颜色必然对得上）
- * ⇒ ⇒ **颜色按「设备」而不是按「channel」** ⇒ 同一台手表的 4 个指标 ⇒ **同一个颜色**。
+ * ⚠⚠ 这是**「单个来源」的哈希下标**（⚠ **不避撞** ⇒ 两个来源仍可能撞到同一格）
+ * ⇒ ⇒ **页面上必须走 [chartColorAssignmentsOf]**（在「该页出现的来源集合」上统一分配）
+ * ⇒ ⇒ 本函数只作为**回退**（页级分配表里没有这个 key 时）。
  *
  * @param sourceId 来源标识（wire 串）。
  * @param paletteSize 调色板长度（≤ 0 ⇒ 0）。
  */
 fun chartSourceColorIndexOf(sourceId: String, paletteSize: Int): Int =
     chartColorIndexOf(chartSourceColorKeyOf(sourceId), paletteSize)
+
+/**
+ * **纯函数：一组设备级颜色 key → 颜色下标分配**（⚠ **互不相同** + **完全确定**）。
+ *
+ * ## ⚠⚠ 为什么需要它（所有者 2026-11-19 真机反馈：「手表」与「汇总」**同色**）
+ *
+ * 颜色下标 = `哈希 % 调色板长度` ⇒ 调色板只有 4 色 ⇒ **两个来源有 1/4 的概率落到同一格**
+ * ⇒ 真机上「HUAWEI WATCH」（手表）与「汇总（中位数）」（融合源 `FUSED|fused||median`）
+ * **正好撞上** ⇒ 图例里两个色块**一模一样** ⇒ 用户根本分不出哪条线是谁的。
+ *
+ * ⇒ ⇒ **在「该页出现的来源集合」上统一分配**（⚠⚠ **不是各指标各算各的**——
+ * 各算各的话还是可能撞 ⇒ 撞的还是那两个）⇒ ⇒ 同一组来源 ⇒ **同一份分配**
+ * ⇒ ⇒ **跨天 / 跨页一致**（用户不用重新记「哪个来源是哪个颜色」）。
+ *
+ * ## ⚠⚠ 避撞规则（**必须确定性**）
+ *
+ * 1. 每个 key 先占自己的「哈希槽」= `哈希 % 调色板长度`；
+ * 2. ⚠ **按哈希升序处理** ⇒ **哈希小的那个先占** ⇒ 撞车时**它保留原槽**；
+ * 3. 另一个**顺延到下一个空槽**（循环找）⇒ **两个来源不再同色**。
+ *
+ * ⚠ **与输入顺序无关**（内部按哈希排序）⇒ 同一组来源 ⇒ **永远同一份分配**。
+ *
+ * ## ⚠⚠ 代价：某个来源的下标**可能随集合变化**（避撞的必然代价）
+ *
+ * 集合里多了一个哈希更小的来源 ⇒ 它的槽被占 ⇒ 本来源顺延到别的槽
+ * ⇒ ⚠ **同一个 key 在不同集合里可能拿到不同下标**
+ * ⇒ 但 ⚠ **同一页内必须自洽**（图例与所有图表**共用同一份表** ⇒ 颜色必然对得上）。
+ *
+ * @param colorKeys 该页出现的**设备级**颜色 key（见 [chartSourceColorKeyOf]；⚠ 重复的会先去重）。
+ * @param paletteSize 调色板长度（≤ 0 ⇒ 空表 ⇒ 调用方回退到「哈希下标」）。
+ * @return key → 颜色下标；⚠ 来源数 ≤ 调色板长度时**互不相同**。
+ */
+fun chartColorAssignmentsOf(colorKeys: List<String>, paletteSize: Int): Map<String, Int> {
+    // ⚠ 调色板为空 ⇒ 没有颜色可分 ⇒ 空表（调用方会回退到「哈希下标」⇒ 不崩）
+    if (paletteSize <= 0) return emptyMap()
+    // ⚠⚠ **去重**（同一台设备的多个 channel ⇒ 同一个设备级 key ⇒ 只占一个槽）
+    //   ⚠ **保留首次出现的顺序** ⇒ 返回的表按输入顺序 ⇒ 读起来稳定
+    val unique = colorKeys.distinct()
+    if (unique.isEmpty()) return emptyMap()
+    // ⚠⚠⚠ **按「哈希升序」处理** ⇒ 哈希小的那个**先占槽**（= 撞车时**保留原槽**）
+    //   ⚠ 同哈希 ⇒ 再按 key 字典序 ⇒ **完全确定**（同一组输入 ⇒ 永远同一份结果）
+    val ordered = unique.sortedWith(
+        compareBy({ chartSourceHashOf(it) and 0x7FFFFFFF }, { it }),
+    )
+    val taken = BooleanArray(paletteSize)
+    val slots = HashMap<String, Int>(unique.size)
+    ordered.forEach { key ->
+        val base = (chartSourceHashOf(key) and 0x7FFFFFFF) % paletteSize
+        var slot = base
+        if (taken[slot]) {
+            // ⚠⚠⚠ **顺延到下一个空槽**（循环找）⇒ 两个来源**不再同色**
+            //   ⚠ 调色板**全满**时 ⇒ 转一圈回到原槽（⚠ 无从避免 ⇒ 保留原槽）
+            var probe = (base + 1) % paletteSize
+            while (taken[probe] && probe != base) {
+                probe = (probe + 1) % paletteSize
+            }
+            slot = probe
+        }
+        taken[slot] = true
+        slots[key] = slot
+    }
+    // ⚠ 按**输入顺序**返回（内容与顺序无关 ⇒ 见 KDoc 的「确定性」）
+    return unique.associateWith { slots.getValue(it) }
+}
+
+/**
+ * **纯函数：来源标识 → 颜色下标**（⚠ **优先用页级分配表**，缺项才回退到哈希下标）。
+ *
+ * ⚠⚠ 为什么要有这层「先查表」：**图例与所有图表必须拿到同一个下标**
+ * ⇒ ⇒ 页面上算**一份** [chartColorAssignmentsOf] ⇒ 往下传 ⇒ 两边都用它。
+ *
+ * @param sourceId 来源标识（wire 串；⚠ 内部折成**设备级 key**再查表）。
+ * @param assignments 页级颜色分配表（key = 设备级颜色 key）。
+ * @param paletteSize 调色板长度（⚠ 回退到哈希下标时用）。
+ */
+fun chartColorIndexFor(
+    sourceId: String,
+    assignments: Map<String, Int>,
+    paletteSize: Int,
+): Int {
+    val colorKey = chartSourceColorKeyOf(sourceId)
+    assignments[colorKey]?.let { return it }
+    // ⚠ 表里没有（调用方没给 / 集合变了）⇒ 回退到「哈希下标」⇒ 不崩、也不错得很离谱
+    return chartColorIndexOf(colorKey, paletteSize)
+}
 
 // ————————————————————————————————————————————————————————————————————————————
 // ③ 横轴域（当天 00:00 → 当前时刻）—— ⚠ 现在只用来**裁剪**，不再把横轴钉在上面
@@ -611,10 +697,13 @@ private data class FlatSeries(
  *
  * ## ⚠⚠ 颜色为什么「跨指标一致」
  *
- * 颜色下标 = `chartSourceColorIndexOf(sourceId, 调色板长度)`（⚠ 内部先折成**设备级 key**）
+ * 颜色下标来自**页级分配表**（[chartColorAssignmentsOf]，⚠ 页面层算一次、往下传）
  * ⇒ **同一台设备 ⇒ 同一个颜色**
- * ⇒ 心率图里的「HUAWEI WATCH」是蓝色 ⇒ 步数图里的「HUAWEI WATCH」**也是蓝色**
+ * ⇒ 心率图里的「HUAWEI WATCH」是什么颜色 ⇒ 步数图里的「HUAWEI WATCH」**就是那个颜色**
  * ⇒ 用户不用读图例就知道「同一个来源」。
+ *
+ * ⚠⚠ **为什么不是各指标各算各的**：各算各的 ⇒ 两个来源仍可能撞到同一格
+ * ⇒ 真机上「手表」与「汇总」**同色** ⇒ 分不出来 ⇒ ⇒ **必须在「该页的来源集合」上统一算**。
  *
  * ## ⚠⚠ 缺测处**断线**（所有者 2026-11-19 指示：「没有数据就不画线」）
  *
@@ -629,6 +718,8 @@ private data class FlatSeries(
  * @param modifier 修饰符。
  * @param heightDp 图表高度。
  * @param palette 调色板（⚠ **必须与页面级图例用同一份** ⇒ 颜色才对得上；默认取**项目主题色**）。
+ * @param colorAssignments **页级颜色分配表**（⚠ 见 [chartColorAssignmentsOf]）
+ *   —— ⚠⚠ **页面层算一次、往下传** ⇒ 图例与所有图表**共用同一份** ⇒ 两个来源**不会**撞色。
  */
 @Composable
 fun WearMetricChartCanvas(
@@ -638,19 +729,22 @@ fun WearMetricChartCanvas(
     modifier: Modifier = Modifier,
     heightDp: Dp = 160.dp,
     palette: List<Color> = wearChartPalette(),
+    colorAssignments: Map<String, Int> = emptyMap(),
 ) {
     // ⚠⚠ **扁平的段列表**（喂给 Vico 的顺序）⇒ 每段记着它属于哪个来源
     val flat = remember(lines) {
         lines.flatMapIndexed { index, line -> line.series.map { FlatSeries(index, it) } }
     }
     // ⚠⚠ **每个来源一条绘制实例**（折线色 + 面积色）⇒ 同源的所有段**必然同色**
-    //   ⚠⚠ 颜色按**设备级 key** 取（见 [chartSourceColorIndexOf]）⇒ 同一台设备在所有图里同色
-    val chartLines = remember(lines, palette) {
+    //   ⚠⚠ 颜色按**页级分配表**取（见 [chartColorIndexFor]）⇒ 与页面级图例**逐位一致**
+    val chartLines = remember(lines, palette, colorAssignments) {
         if (palette.isEmpty()) {
             emptyList<ChartLine>()
         } else {
             lines.map { line ->
-                val color = palette[chartSourceColorIndexOf(line.sourceId, palette.size)]
+                // ⚠ 表里没有这个来源 ⇒ 回退到「哈希下标」（⚠ 不崩）
+                val index = chartColorIndexFor(line.sourceId, colorAssignments, palette.size)
+                val color = palette.getOrNull(index) ?: palette.first()
                 buildChartLine(color)
             }
         }
@@ -728,6 +822,57 @@ fun WearMetricChartCanvas(
 }
 
 /**
+ * **图表调色板的槽位角色**（⚠ **顺序 = 颜色槽位顺序** ⇒ 槽位 0 / 1 / 2 … 对应这里的第 0 / 1 / 2 项）。
+ *
+ * ## ⚠⚠ 为什么要有这一层「角色」（而不是直接写死 6 个颜色）
+ *
+ * ① **可 JVM 单测**：调色板长度是**纯数字**（[WEAR_CHART_PALETTE_SIZE]）⇒ 单测能钉死「6 色」
+ *    （⚠ `@Composable` 的色板本身在 JVM 单测里调不动 ⇒ 只能把「长度 / 顺序」抽成纯逻辑）；
+ * ② ⚠ **顺序 = 槽位顺序**：颜色分配表算出来的下标**直接就是这里的下标**
+ *    ⇒ ⇒ **相邻槽位必须明显不同**（见下）。
+ *
+ * ## ⚠⚠ 为什么**相邻槽位**必须明显不同
+ *
+ * 避撞时冲突的一方会**顺延到下一个空槽**（见 [chartColorAssignmentsOf]）
+ * ⇒ ⇒ 撞车的两个来源**大概率落到相邻槽位**
+ * ⇒ ⇒ 所以槽位顺序按「色相交替」排：**蓝 → 绿 → 灰 → 红 → 近墨 → 深绿**
+ * ⇒ ⇒ 顺延出来的颜色**一眼能分开**（真机反馈：「手表」与「汇总」必须明显不同）。
+ */
+enum class ChartColorSlot {
+    /** 品牌主色（蓝）。 */
+    PRIMARY,
+
+    /** 成功色（绿）。 */
+    TERTIARY,
+
+    /** 次要文本色（灰）。 */
+    SECONDARY,
+
+    /** 危险色（红）。 */
+    ERROR,
+
+    /** 正文色（浅色主题近墨 / 深色主题近白）⇒ 与灰**拉开明度**。 */
+    ON_SURFACE,
+
+    /** 标签前景色（浅色主题深绿 / 深色主题淡绿）⇒ 与绿**拉开明度**。 */
+    ON_TERTIARY_CONTAINER,
+}
+
+/**
+ * **图表调色板的长度**（= **6 色**）。
+ *
+ * ## ⚠⚠ 为什么从 4 色加到 6 色（所有者 2026-11-19 真机反馈）
+ *
+ * 颜色下标 = `哈希 % 调色板长度` ⇒ 4 色 ⇒ **两个来源有 1/4 的概率撞到同一格**
+ * ⇒ ⇒ 调色板越大 ⇒ 撞的概率越低（6 色 ⇒ 1/6）
+ * ⇒ ⇒ 再配合 [chartColorAssignmentsOf] 的**确定性避撞** ⇒ 同一页里**不会**再有两个来源同色。
+ *
+ * ⚠ 单测钉死这个数（`ChartColorSlot.entries.size == WEAR_CHART_PALETTE_SIZE`）
+ * ⇒ ⇒ 以后有人加第 7 个角色 ⇒ **测试必须失败** ⇒ 不会悄悄把长度改掉。
+ */
+const val WEAR_CHART_PALETTE_SIZE: Int = 6
+
+/**
  * **图表色板**（**项目主题色** ⇒ 不新增视觉语言、随深浅色自动适配）。
  *
  * ## ⚠⚠ 为什么不用 Vico 自带的色板
@@ -737,18 +882,27 @@ fun WearMetricChartCanvas(
  * - `VicoTheme.Light` / `VicoTheme.Dark` 走的 `Companion` **是 internal**（`javap` 实测：
  *   `Cannot access 'companion object Companion : Any': it is internal in VicoTheme`）⇒ **外部也拿不到**。
  *
- * ⇒ ⇒ 用**本项目自己的 Material 3 主题色**：`primary` / `tertiary` / `secondary` / `error`
- * （四个色相由色调板保证互不相同 ⇒ 两个来源就能分清）⇒ 图表跟着 App 主题走。
+ * ⇒ ⇒ 用**本项目自己的 Material 3 主题色**（⚠ 角色与顺序见 [ChartColorSlot]）
+ * ⇒ ⇒ **6 个色相/明度都不同**的角色 ⇒ 两个来源就能分清 ⇒ 图表跟着 App 主题走。
  *
  * ⚠ **图表与页面级图例必须用同一份**（[wearChartPalette]）⇒ 颜色才对得上。
  */
 @Composable
-fun wearChartPalette(): List<Color> = listOf(
-    MaterialTheme.colorScheme.primary,
-    MaterialTheme.colorScheme.tertiary,
-    MaterialTheme.colorScheme.secondary,
-    MaterialTheme.colorScheme.error,
-)
+fun wearChartPalette(): List<Color> {
+    val scheme = MaterialTheme.colorScheme
+    // ⚠⚠ **顺序 = [ChartColorSlot] 的顺序** ⇒ 槽位下标与颜色一一对应
+    //   ⚠ 相邻槽位色相/明度**明显不同** ⇒ 避撞顺延出来的颜色也分得清
+    return ChartColorSlot.entries.map { slot ->
+        when (slot) {
+            ChartColorSlot.PRIMARY -> scheme.primary
+            ChartColorSlot.TERTIARY -> scheme.tertiary
+            ChartColorSlot.SECONDARY -> scheme.secondary
+            ChartColorSlot.ERROR -> scheme.error
+            ChartColorSlot.ON_SURFACE -> scheme.onSurface
+            ChartColorSlot.ON_TERTIARY_CONTAINER -> scheme.onTertiaryContainer
+        }
+    }
+}
 
 /**
  * **纯函数：该页的图例条目**（= 按**设备级**去重；纯逻辑 ⇒ 可 JVM 单测）。
@@ -795,17 +949,19 @@ fun chartLegendLinesOf(lines: List<HealthChartSourceLine>): List<HealthChartSour
  * （圆角 2dp ⇒ 贴合 Material 3 形状、别太尖）⇒ 面积 ≈ 旧圆点（8dp）的 **2.75 倍**
  * ⇒ 更显眼、也更像「**色块 = 这条线的颜色**」。
  *
- * ⚠⚠ **色块颜色 = 该来源折线的颜色**（同一套 [chartSourceColorIndexOf] + 同一份 [wearChartPalette]
+ * ⚠⚠ **色块颜色 = 该来源折线的颜色**（**同一份页级分配表** + 同一份 [wearChartPalette]
  * ⇒ 逐位一致 ⇒ 用户看色块就知道线上是什么颜色）。
  *
  * ## ⚠ 颜色必须与图表**同一份**
  *
- * 颜色下标 = `chartSourceColorIndexOf(sourceId, 调色板长度)`（⚠ 内部折成**设备级 key**
- * ⇒ 同一台设备 everywhere 同色）⇒ 图例与图表都用 [wearChartPalette] ⇒ 颜色必然对得上。
+ * ⚠⚠ **页面层算一次**（在「该页出现的来源集合」上 ⇒ 见 [chartColorAssignmentsOf]）
+ * ⇒ **图例与所有图表共用** ⇒ ⇒ 两个来源**不会**撞到同一格
+ * （真机反馈：「手表」与「汇总」同色 ⇒ 分不出来）。
  *
  * @param lines 该页出现过的来源（⚠ 建议先过 [chartLegendLinesOf] ⇒ **按设备去重**）。
  * @param modifier 修饰符。
  * @param palette 调色板（⚠ **必须与图表用的是同一份**）。
+ * @param colorAssignments **页级颜色分配表**（⚠ 见 [chartColorAssignmentsOf]；⚠ **必须与图表同一份**）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -813,6 +969,7 @@ fun HealthChartLegend(
     lines: List<HealthChartSourceLine>,
     modifier: Modifier = Modifier,
     palette: List<Color> = wearChartPalette(),
+    colorAssignments: Map<String, Int> = emptyMap(),
 ) {
     if (lines.isEmpty()) return
     // ⚠ **名字复用 [wearSourceLabel]**（与别处的来源名**同一份口径**）
@@ -827,9 +984,10 @@ fun HealthChartLegend(
         verticalArrangement = Arrangement.spacedBy(LEGEND_ROW_SPACING_DP.dp),
     ) {
         lines.forEachIndexed { index, line ->
-            // ⚠ 颜色下标与图表**完全同一套**（[chartSourceColorIndexOf]）⇒ 图例里的色块 = 线上的颜色
-            val color = palette.getOrNull(chartSourceColorIndexOf(line.sourceId, palette.size))
-                ?: MaterialTheme.colorScheme.primary
+            // ⚠⚠ 颜色下标与图表**完全同一套**（页级分配表 ⇒ 见 [chartColorIndexFor]）
+            //   ⇒ 图例里的色块 = 线上的颜色 ⇒ ⚠ 两个来源**不会**同色
+            val colorIndex = chartColorIndexFor(line.sourceId, colorAssignments, palette.size)
+            val color = palette.getOrNull(colorIndex) ?: MaterialTheme.colorScheme.primary
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier

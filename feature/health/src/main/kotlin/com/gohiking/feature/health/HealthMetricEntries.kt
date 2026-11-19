@@ -31,8 +31,25 @@ import kotlin.math.roundToInt
  * ⚠ 「不假装是此刻的」由**测量时刻标注**兜住（`HealthScreen` 的 `measuredAtText`）——
  *   用户看到的是「心率 73（测于 13:34）」，而不是假装这就是此刻的值。
  *
+ * ## ⚠⚠⚠ 指标行**不再逐项写来源**（所有者 2026-11-19 裁定）
+ *
+ * 健康页有**页级图例**（颜色 → 来源名）标识数据来源 ⇒ 指标行后面**不再**出现「来源：xxx」
+ * ⇒ ⇒ **本函数产出的条目 `source` 恒为 `null`**（⇒ 行上不显示来源行）。
+ *
+ * ⚠⚠ **为什么逐项来源本来就不准确**：一个指标当天可能有**多个来源**的行
+ * （例：步数当天既有手表行、又有融合源 `FUSED|fused||median` 行）
+ * ⇒ **一行一个来源名描述不了那张图** ⇒ **图例才是准确的**。
+ *
+ * ⚠⚠⚠ **「测于 HH:mm」必须保留** —— 那是**测量时刻**（不是来源）
+ * ⇒ 用户才知道「心率 73」是**什么时候**测的（按需查询型设备取到的可能是历史读数）
+ * ⇒ ⇒ **只清来源、不清 `detail`**。
+ *
+ * ⚠ **只改健康页这条路径**：[WearMetricRow] 是**共享组件**（记录详情页的健康区块也在用）
+ * ⇒ ⇒ **记录详情页保留逐项来源**（那里**没有图例** ⇒ 去掉就丢信息）
+ * ⇒ ⇒ **共享组件本身一个字都没改**。
+ *
  * @param group 该天的数据（[HealthDayGroup]）。
- * @param display 单位与已本地化来源名（**来源跟着「界面上那个值所依据的那批行」走**；见 [sourceOfDayValue]）。
+ * @param display 单位与**测量时刻**文案（⚠ **来源名不再使用** ⇒ 见上面的说明）。
  * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
  */
 fun buildDayEntries(
@@ -62,28 +79,32 @@ fun buildDayEntries(
                 metric = metric,
                 value = heartRate?.let { it.roundToInt().toString() },
                 unit = display.heartRateUnit,
-                source = display.heartRateSource.takeIf { heartRate != null },
+                // ⚠⚠⚠ **不写来源**（健康页有**页级图例** ⇒ 逐项来源既冗余、又不准确）
+                source = null,
                 detail = display.heartRateDetail.takeIf { heartRate != null },
             )
             MetricClass.SPO2 -> WearMetricEntry(
                 metric = metric,
                 value = spo2?.let { it.roundToInt().toString() },
                 unit = display.spo2Unit,
-                source = display.spo2Source.takeIf { spo2 != null },
+                // ⚠⚠⚠ 同上（不写来源）
+                source = null,
                 detail = display.spo2Detail.takeIf { spo2 != null },
             )
             MetricClass.STEPS -> WearMetricEntry(
                 metric = metric,
                 value = steps?.let { it.roundToInt().toString() },
                 unit = display.stepsUnit,
-                source = display.stepsSource.takeIf { steps != null },
+                // ⚠⚠⚠ 同上（不写来源）
+                source = null,
                 detail = display.stepsDetail.takeIf { steps != null },
             )
             MetricClass.DISTANCE -> WearMetricEntry(
                 metric = metric,
                 value = distance?.let { it.roundToInt().toString() },
                 unit = display.distanceUnit,
-                source = display.distanceSource.takeIf { distance != null },
+                // ⚠⚠⚠ 同上（不写来源）
+                source = null,
                 detail = display.distanceDetail.takeIf { distance != null },
             )
             MetricClass.CALORIES -> WearMetricEntry(
@@ -92,7 +113,8 @@ fun buildDayEntries(
                 // ⚠ **必须指定 Locale.ROOT** —— 默认 locale 在中文系统下把小数点打成逗号（`1,4`）
                 value = calories?.let { String.format(java.util.Locale.ROOT, "%.1f", it) },
                 unit = display.caloriesUnit,
-                source = display.caloriesSource.takeIf { calories != null },
+                // ⚠⚠⚠ 同上（不写来源）
+                source = null,
                 detail = display.caloriesDetail.takeIf { calories != null },
             )
             // —— 其余项：当前**没有数据来源** ——
@@ -156,6 +178,11 @@ fun dayTotalOf(samples: List<HealthSample>): Double? {
  *
  * ⚠ 全部可空：`null` = 没有可显示的文案（**绝不**在纯函数里补一个硬编码中文 / 「未知来源」）。
  *
+ * ⚠⚠⚠ **来源名（`heartRateSource` … `caloriesSource`）在健康页路径上**已经不用了**
+ * （所有者 2026-11-19 裁定：健康页有**页级图例** ⇒ 指标行不再逐项写来源；
+ * 见 [buildDayEntries] 的 KDoc）⇒ ⇒ 这几个字段现在只服务 [buildWearMetricEntries]
+ * （**实时快照**口径，⚠ 记录详情页那条路径**不经过本类** ⇒ 它自己组装条目）。
+ *
  * @property heartRateUnit 心率单位（`bpm`）。
  * @property spo2Unit 血氧单位（`%`）。
  * @property batteryUnit 电量单位（`%`）。
@@ -163,11 +190,12 @@ fun dayTotalOf(samples: List<HealthSample>): Double? {
  * @property distanceUnit 活动距离单位（`米` / `m`）。
  * @property caloriesUnit 活动卡路里单位（`千卡` / `kcal`）。
  * @property heartRateSource 心率来源显示名（设备名快照 / 「本机…」），null ⇒ 不显示来源。
- * @property spo2Source 血氧来源显示名。
- * @property batterySource 电量来源显示名。
- * @property stepsSource 步数来源显示名（来自样本流的 `sourceName` 快照）。
- * @property distanceSource 活动距离来源显示名。
- * @property caloriesSource 活动卡路里来源显示名。
+ *   ⚠⚠ **健康页路径已不再使用**（见上面的说明）。
+ * @property spo2Source 血氧来源显示名（⚠ 同上：健康页路径已不再使用）。
+ * @property batterySource 电量来源显示名（⚠ 同上：健康页路径已不再使用）。
+ * @property stepsSource 步数来源显示名（来自样本流的 `sourceName` 快照；⚠ 同上）。
+ * @property distanceSource 活动距离来源显示名（⚠ 同上）。
+ * @property caloriesSource 活动卡路里来源显示名（⚠ 同上）。
  * @property heartRateDetail 心率的**副信息**（已本地化；通常是「测于 11:02」），null ⇒ 不显示。
  * @property spo2Detail 血氧的副信息（同上）。
  * @property batteryDetail 电量的副信息（同上）。

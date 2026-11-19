@@ -41,6 +41,15 @@ import java.time.ZoneId
  * **来源必须与「界面上那个值所依据的那批行」同源** ⇒
  * **有窗口行 ⇒ 取窗口行的来源**；没有窗口行 ⇒ 才回退到「其它样本」。
  *
+ * ## ⚠⚠ 2026-11-19 补充裁定（**健康页不再逐项写来源**）
+ *
+ * 健康页有**页级图例**（颜色 → 来源名）⇒ 指标行后面**不再**出现「来源：xxx」
+ * ⇒ ⇒ [buildDayEntries] 产出的条目 `source` **恒为 `null`**（见下面的用例）。
+ *
+ * ⚠⚠ **但 [sourceOfDayValue] 本身仍然有效**（它回答的是「这个值依据的是哪批行」⇒ **数据口径**问题）
+ * ⇒ ⇒ 本文件里关于它的断言**照旧成立**
+ * ⇒ ⇒ ⚠ 记录详情页那条路径**自己组装条目**（不经过 [buildDayEntries]）⇒ **逐项来源照旧**。
+ *
  * ## ⚠ 这份夹具是**真机形态**
  *
  * - **8 个窗口行**（带来源；2026-11-19 11:00~18:00 的 30 分钟窗口）；
@@ -331,7 +340,7 @@ class HealthDaySourceTest {
     }
 
     @Test
-    fun `界面上派生量那三行都有来源行`() {
+    fun `界面上派生量那三行不再逐项写来源 但值一个字都没改`() {
         val group = dayGroup()
 
         // ⚠⚠ 复刻 `HealthScreen.DayPage` 的接线：来源先过 `wearSourceLabel`
@@ -361,10 +370,12 @@ class HealthDaySourceTest {
         assertEquals("828", steps.value)
         assertEquals("644", distance.value)
         assertEquals("55.1", calories.value)
-        // ⚠⚠ 来源行必须出现（真机截图上这三行是空的）
-        assertEquals("HUAWEI WATCH GT 3 Pro-02D", steps.source)
-        assertEquals("HUAWEI WATCH GT 3 Pro-02D", distance.source)
-        assertEquals("HUAWEI WATCH GT 3 Pro-02D", calories.source)
+        // ⚠⚠⚠ **不再逐项写来源**（所有者 2026-11-19 裁定：健康页有**页级图例**
+        //   ⇒ 指标行后面不再出现「来源：xxx」⇒ 而且逐项来源**本来就不准确**
+        //   ⇒ 一个指标当天可能有多个来源的行 ⇒ 一行一个来源名描述不了那张图）
+        assertNull("步数不再有来源行", steps.source)
+        assertNull("活动距离不再有来源行", distance.source)
+        assertNull("活动卡路里不再有来源行", calories.source)
     }
 
     @Test

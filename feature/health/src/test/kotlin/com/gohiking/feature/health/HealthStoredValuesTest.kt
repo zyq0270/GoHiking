@@ -22,7 +22,8 @@ import java.time.ZoneId
  * ## 这条红线钉住三件事
  *
  * 1. **今天这一页照样给值**（已落库的读数与「设备连没连」无关）；
- * 2. **有值 ⇒ 显示来源**（来源跟着「界面上那个值所依据的那批行」走 ⇒ 不能因为没连就丢了来源）；
+ * 2. ⚠⚠ **2026-11-19 补充裁定：健康页不再逐项写来源**（页级**图例**已经标识数据来源
+ *    ⇒ 指标行后面不再出现「来源：xxx」）⇒ **值与单位一个字都没改**；
  * 3. **无值 ⇒ 不显示来源**（来源描述的是「这个数哪来的」⇒ 没有数就不该有来源）。
  */
 class HealthStoredValuesTest {
@@ -88,13 +89,15 @@ class HealthStoredValuesTest {
     }
 
     @Test
-    fun `有值才有来源 没有值就不显示来源`() {
+    fun `有值就有值有单位 但健康页不再逐项写来源`() {
         val group = todayGroup(sample(todayStart, 70.0))
 
         val entries = buildDayEntries(
             group = group,
             display = MetricDisplay(
                 heartRateUnit = "bpm",
+                // ⚠⚠ 故意把来源名塞进来 ⇒ 健康页路径**不许**用它
+                //   （所有者 2026-11-19 裁定：页级图例已经标识来源 ⇒ 指标行不再写「来源：xxx」）
                 heartRateSource = "HUAWEI WATCH GT 3 Pro",
                 spo2Unit = "%",
                 spo2Source = "HUAWEI WATCH GT 3 Pro",
@@ -105,8 +108,10 @@ class HealthStoredValuesTest {
         val spo2 = entries.single { it.metric.name == "SPO2" }
 
         assertEquals("70", heartRate.value)
-        assertEquals("HUAWEI WATCH GT 3 Pro", heartRate.source)
-        // ⚠ 血氧这天的样本没有 ⇒ 无值 ⇒ **也不该有来源**
+        assertEquals("bpm", heartRate.unit)
+        // ⚠⚠⚠ **不再逐项写来源**（⇒ 行上不显示来源行）
+        assertNull("健康页不再逐项写来源", heartRate.source)
+        // ⚠ 血氧这天的样本没有 ⇒ 无值 ⇒ 来源更不该有
         assertNull(spo2.value)
         assertNull("没有值就不该显示来源", spo2.source)
     }

@@ -64,7 +64,6 @@ import com.gohiking.core.designsystem.component.wear.WearMetricRow
 import com.gohiking.core.designsystem.component.wear.WearStatusLine
 import com.gohiking.core.designsystem.component.wear.groupedByMetricGroup
 import com.gohiking.core.designsystem.component.wear.unitRes
-import com.gohiking.core.designsystem.component.wear.wearSourceLabel
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.domain.HealthCapability
@@ -92,7 +91,8 @@ import java.util.Locale
  *
  * ## 折叠口径（所有者 2026-11-18 定，见 [WearMetricFoldRow]）
  *
- * - 有数据的项 ⇒ 直接显示（数值 + 来源 + 测量时刻）；
+ * - 有数据的项 ⇒ 直接显示（数值 + **测量时刻**；⚠⚠ **不再逐项写来源** ——
+ *   来源由**页级图例**（颜色 → 来源名）标识，见 [DayPage]）；
  * - 没有数据的项 ⇒ 默认收起（一条「N 项无数据」），**可手动展开**逐项看**「无数据」**
  *   （不是「—」：一行「—」读起来像「数值是 —」，而这里要说的是「这项压根没有数」）。
  *
@@ -145,17 +145,14 @@ private fun HealthContent(
         }
     }
 
-    // ⚠ 单位与来源名**只能在这里取**（`stringResource` 需要 Compose 环境），
+    // ⚠ 单位**只能在这里取**（`stringResource` 需要 Compose 环境），
     // 组装逻辑本身是纯函数 ⇒ 见 buildDayEntries 的 KDoc。
-    // ⚠⚠ 这里的来源是「**实时**来源」（快照 / 样本流）⇒ 只当**兜底**用：
-    //   页面真正显示的来源跟着「**该天那一条样本**」走（见 [DayPage]）
-    //   —— 设备没连上时快照是空的 ⇒ 从快照取来源 ⇒ 会出现「有值却没来源」。
-    val heartRateSource = state.snapshot.heartRateSource
-    val spo2Source = state.snapshot.spo2Source
-    val batterySource = state.snapshot.batterySource
-    val stepsSample = state.latestSamples[HealthCapability.STEPS]
-    val distanceSample = state.latestSamples[HealthCapability.DISTANCE]
-    val caloriesSample = state.latestSamples[HealthCapability.CALORIES]
+    // ⚠⚠⚠ **这里不再取来源名**（所有者 2026-11-19 裁定）：
+    //   健康页有**页级图例**（颜色 → 来源名）标识数据来源
+    //   ⇒ 指标行后面**不再逐项写**「来源：xxx」⇒ 也就**不必**再取来源文案。
+    //   ⚠⚠ 逐项来源**本来就不准确**：一个指标当天可能有**多个来源**的行
+    //   （例：步数当天既有手表行、又有融合源 `FUSED|fused||median` 行）
+    //   ⇒ **一行一个来源名描述不了那张图** ⇒ **图例才是准确的**。
     val display = MetricDisplay(
         heartRateUnit = MetricClass.HEART_RATE.unitRes()?.let { stringResource(it) },
         spo2Unit = MetricClass.SPO2.unitRes()?.let { stringResource(it) },
@@ -163,12 +160,6 @@ private fun HealthContent(
         stepsUnit = MetricClass.STEPS.unitRes()?.let { stringResource(it) },
         distanceUnit = MetricClass.DISTANCE.unitRes()?.let { stringResource(it) },
         caloriesUnit = MetricClass.CALORIES.unitRes()?.let { stringResource(it) },
-        heartRateSource = wearSourceLabel(heartRateSource?.sourceId, heartRateSource?.sourceName),
-        spo2Source = wearSourceLabel(spo2Source?.sourceId, spo2Source?.sourceName),
-        batterySource = wearSourceLabel(batterySource?.sourceId, batterySource?.sourceName),
-        stepsSource = stepsSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
-        distanceSource = distanceSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
-        caloriesSource = caloriesSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
     )
 
     val days = state.days
@@ -405,26 +396,14 @@ private fun DayPage(
     // ⚠ 活动距离 / 活动卡路里**同样要标测量时刻**（PRD `F-WEAR-44` ⑤）⇒ 与心率 / 血氧 / 步数同款
     val distanceAtMs = group.lastSampleOf(HealthCapability.DISTANCE)?.measuredAtMs
     val caloriesAtMs = group.lastSampleOf(HealthCapability.CALORIES)?.measuredAtMs
-    // ⚠ **来源跟着「界面上那个值所依据的那批行」走**（PRD `F-WEAR-44` ⑥「有值 ⇒ 显示来源」）：
-    //   ⚠⚠ **不能取「该天最后一条样本」**（那是**实时缓冲的会话累计行** ⇒ 天生没有来源
-    //     ⇒ 派生量的来源行会**整行消失**；真机截图 2026-11-19）。
-    //   ⇒ 改用 [sourceOfDayValue]：**有窗口行 ⇒ 取窗口行的来源**（当天合计就是它们算出来的 ⇒ 同一批行）；
-    //     没有窗口行 ⇒ 才回退到「其它样本」。
-    //   ⚠ 取不到（该天的行全都没有来源）⇒ 退回「实时来源」⇒ 再取不到 ⇒ 不显示来源（没有值就没有来源）。
-    val heartRateSrc = sourceOfDayValue(group, HealthCapability.HEART_RATE)
-    val spo2Src = sourceOfDayValue(group, HealthCapability.SPO2)
-    val stepsSrc = sourceOfDayValue(group, HealthCapability.STEPS)
-    val distanceSrc = sourceOfDayValue(group, HealthCapability.DISTANCE)
-    val caloriesSrc = sourceOfDayValue(group, HealthCapability.CALORIES)
+    // ⚠⚠ **逐项来源**已经**从指标行上去掉**（所有者 2026-11-19 裁定）：
+    //   健康页有**页级图例**（颜色 → 来源名）标识数据来源 ⇒ 指标行不再写「来源：xxx」。
+    //   ⚠⚠ 逐项来源**本来就不准确**（一个指标当天可能有**多个来源**的行
+    //   ⇒ **一行一个来源名描述不了那张图** ⇒ 图例才是准确的）。
+    //   ⇒ 这里**不再**按指标去解析来源（[sourceOfDayValue] 在健康页 UI 上已无调用点）。
+    //   ⚠⚠⚠ **「测于 HH:mm」必须保留** —— 那是**测量时刻**（不是来源）
+    //   ⇒ 用户才知道「心率 73」是**什么时候**测的（按需查询型设备取到的可能是历史读数）。
     val dayDisplay = display.copy(
-        heartRateSource = wearSourceLabel(heartRateSrc?.sourceId, heartRateSrc?.sourceName)
-            ?: display.heartRateSource,
-        spo2Source = wearSourceLabel(spo2Src?.sourceId, spo2Src?.sourceName) ?: display.spo2Source,
-        stepsSource = wearSourceLabel(stepsSrc?.sourceId, stepsSrc?.sourceName) ?: display.stepsSource,
-        distanceSource = wearSourceLabel(distanceSrc?.sourceId, distanceSrc?.sourceName)
-            ?: display.distanceSource,
-        caloriesSource = wearSourceLabel(caloriesSrc?.sourceId, caloriesSrc?.sourceName)
-            ?: display.caloriesSource,
         heartRateDetail = if (heartRateAtMs != null) measuredAtText(heartRateAtMs) else null,
         spo2Detail = if (spo2AtMs != null) measuredAtText(spo2AtMs) else null,
         stepsDetail = if (stepsAtMs != null) measuredAtText(stepsAtMs) else null,
@@ -473,7 +452,8 @@ private fun DayPage(
     val nowMs = remember(group) { System.currentTimeMillis() }
     val domain = remember(group) { chartDomainOf(group.day, nowMs) }
     // ⚠⚠ **按来源分线**（PRD `F-WEAR-44` ⑫①）：**同一来源的所有段 = 一条线 = 一个颜色**
-    //   ⇒ 颜色由 sourceId 的**稳定哈希**决定 ⇒ **跨指标同色**（见 [chartColorIndexOf]）。
+    //   ⇒ 颜色由**页级分配表**决定（设备级 key 的稳定哈希 + 确定性避撞 ⇒ 见 [chartColorAssignmentsOf]）
+    //   ⇒ **跨指标同色**、**同一页内不撞色**。
     val chartLinesByMetric = remember(group, domain) {
         group.samples.mapNotNull { (capability, samples) ->
             capability.toMetricClass()?.let { metric ->
@@ -496,6 +476,19 @@ private fun DayPage(
     val legendLines = remember(chartLinesByMetric) {
         chartLegendLinesOf(chartLinesByMetric.values.flatten())
     }
+    // ⚠⚠⚠ **页级颜色分配**（所有者 2026-11-19 真机反馈：「手表」与「汇总」**同色** ⇒ 分不出来）
+    //   ⚠⚠ **必须在「该页出现的来源集合」上统一算**（⚠ **不是各指标各算各的**
+    //     ⇒ 各算各的话还是可能撞 ⇒ 撞的还是那两个）
+    //   ⇒ ⇒ **算一次、往下传** ⇒ **图例与所有图表共用同一份** ⇒ 两个来源**不再同色**。
+    //   ⚠ 颜色下标 = 设备级 key 的稳定哈希（见 [chartSourceHashOf]）
+    //   ⇒ **同一台设备跨指标同色**（用户不用读图例就知道「同一个来源」）。
+    val palette = wearChartPalette()
+    val colorAssignments = remember(legendLines, palette.size) {
+        chartColorAssignmentsOf(
+            colorKeys = legendLines.map { chartSourceColorKeyOf(it.sourceId) },
+            paletteSize = palette.size,
+        )
+    }
     val (withData, withoutData) = entries.partition { it.hasData }
     // ⚠ 折叠状态**按天各存一份**（切天不会串）
     var showNoData by rememberSaveable(group.day) { mutableStateOf(false) }
@@ -517,6 +510,9 @@ private fun DayPage(
                 item(key = "legend") {
                     HealthChartLegend(
                         lines = legendLines,
+                        // ⚠⚠ **与图表共用同一份颜色分配表** ⇒ 色块颜色 = 线上颜色
+                        colorAssignments = colorAssignments,
+                        palette = palette,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
                     )
                 }
@@ -554,6 +550,10 @@ private fun DayPage(
                                 lines = lines,
                                 domainStartMs = domain.startMs,
                                 domainEndMs = domain.endMs,
+                                // ⚠⚠ **与页级图例共用同一份颜色分配表** ⇒ 线上的颜色 = 图例里的色块
+                                //   ⇒ ⚠ 两个来源**不会**撞色（真机反馈：「手表」与「汇总」同色）
+                                colorAssignments = colorAssignments,
+                                palette = palette,
                                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
                             )
                         }
