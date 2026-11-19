@@ -10,6 +10,69 @@ import com.gohiking.core.wearable.domain.HealthSample
 import kotlin.math.roundToInt
 
 /**
+ * **某一天的指标条目**（健康页「按天切换」的一页；PRD v1.44）。
+ *
+ * ## 为什么按天而不是只给「最新值」
+ *
+ * 手表的分钟块一次能拉回 **6 天**（实测 183 块）⇒ 全画在一张图上，
+ * **今天的数据会被压成最右边一条细线**（用户反馈「没有今天的数据」）
+ * ⇒ ⇒ 页面**按天分页**：每页 = 某天的指标 + 那天的曲线（可左右滑动切换）。
+ *
+ * @param group 该天的数据（[HealthDayGroup]）。
+ * @param display 单位与已本地化来源名（**取最新值的口径**；同一台设备下历史各天来源相同）。
+ * @param allowValues **今天**这一页在设备未连接时 ⇒ **不给值**（不显示冻结值，PRD §9.0.4）；
+ *   **历史天**不受影响 —— 那些值**已经测好了**，断链不会让它们失效。
+ * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
+ */
+fun buildDayEntries(
+    group: HealthDayGroup,
+    display: MetricDisplay,
+    allowValues: Boolean,
+): List<WearMetricEntry> {
+    fun lastValue(capability: HealthCapability): Double? =
+        if (!allowValues) {
+            null
+        } else {
+            group.lastSampleOf(capability)?.value?.takeIf { it.isFinite() }
+        }
+
+    val heartRate = lastValue(HealthCapability.HEART_RATE)
+    val spo2 = lastValue(HealthCapability.SPO2)
+    val steps = lastValue(HealthCapability.STEPS)
+
+    return MetricClass.entries.map { metric ->
+        when (metric) {
+            MetricClass.HEART_RATE -> WearMetricEntry(
+                metric = metric,
+                value = heartRate?.let { it.roundToInt().toString() },
+                unit = display.heartRateUnit,
+                source = display.heartRateSource.takeIf { heartRate != null },
+                detail = display.heartRateDetail.takeIf { heartRate != null },
+            )
+            MetricClass.SPO2 -> WearMetricEntry(
+                metric = metric,
+                value = spo2?.let { it.roundToInt().toString() },
+                unit = display.spo2Unit,
+                source = display.spo2Source.takeIf { spo2 != null },
+                detail = display.spo2Detail.takeIf { spo2 != null },
+            )
+            MetricClass.STEPS -> WearMetricEntry(
+                metric = metric,
+                value = steps?.let { it.roundToInt().toString() },
+                unit = display.stepsUnit,
+                source = display.stepsSource.takeIf { steps != null },
+                detail = display.stepsDetail.takeIf { steps != null },
+            )
+            // —— 其余项：当前**没有数据来源** ——
+            // 设备侧（体温 / 压力 / 睡眠 / 设备信息 / 电量）驱动尚未上报；
+            // 手机侧（气压 / 海拔 / 爬升 / 配速 / 速度）的权威口径属于**行程**
+            // （`TripEntity` / PRD `F-WEAR-33`）⇒ 健康页不是行程页 ⇒ 这里**不给值**。
+            else -> WearMetricEntry(metric = metric, value = null, source = null)
+        }
+    }
+}
+
+/**
  * 指标行的**单位与已本地化来源名**（纯函数需要的、唯一来自资源的那部分输入）。
  *
  * 为什么把它单独抽出来而不是让纯函数自己去取资源：

@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
  * @property history 每个能力的**历史序列**（画曲线用；所有者 2026-11-19 指示
  *   「各个指标中都应该画图展示历史数据」）。
  * @property storedHistory 从**数据库**读到的历史（**跨重启还在** ⇒ 曲线能画出「上次的数据」）。
+ * @property days **按天分组**的数据（今天在前；页面按天分页，可左右滑动切换）。
  * @property lastSampleAtMs 最近一条样本的接收时刻（epoch 毫秒）；null = 本次进入页面后还没收到样本。
  */
 data class HealthUiState(
@@ -40,6 +41,7 @@ data class HealthUiState(
     val latestSamples: Map<HealthCapability, HealthSample> = emptyMap(),
     val history: Map<HealthCapability, List<HealthSample>> = emptyMap(),
     val storedHistory: Map<HealthCapability, List<HealthSample>> = emptyMap(),
+    val days: List<HealthDayGroup> = emptyList(),
     val lastSampleAtMs: Long? = null,
 )
 
@@ -139,6 +141,8 @@ class HealthViewModel(
                 latestSamples = samples,
                 history = history,
                 storedHistory = stored,
+                // ⚠ **按天分组**（今天在前）：一次能拉回 6 天的数据 ⇒ 全画一张图会把今天压成细线
+                days = buildDayGroups(stored = stored, live = history),
                 lastSampleAtMs = samples.values.maxOfOrNull { it.receivedAtMs },
             )
         }.stateIn(

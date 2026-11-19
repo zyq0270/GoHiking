@@ -211,10 +211,8 @@ fun mergeHistory(stored: List<HealthSample>, live: List<HealthSample>): List<Hea
 }
 
 /**
- * 取某个时刻的**本地日期**（判跨天用）。
+ * 取某个时刻的**本地日期**（判跨天用；见 [toLocalDate]）。
  */
-private fun Long.toLocalDate(): java.time.LocalDate =
-    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /**
  * 曲线最少点数（少于它不画曲线 —— 两三个点连成线没有意义，反而误导）。

@@ -21,6 +21,11 @@
     <!-- 测量时刻：按需查询型设备（华为手表）取到的是历史读数 ⇒ 必须标出「这是什么时候测的」 -->
     <string name="health_measured_at">测于 %1$s</string>
 
+    <!-- 日期选择器（顶部；可点切换，曲线区也可左右滑动） -->
+    <string name="health_day_today">今天</string>
+    <string name="health_day_yesterday">昨天</string>
+    <string name="health_day_date">%1$d月%2$d日</string>
+
     <string name="health_ambient_title">常态采集</string>
     <string name="health_ambient_disabled_hint">常态采集尚未启用（后台采集需前台服务）。记录过程中的健康数据不受影响。</string>
     <string name="health_ambient_next_step">设备支持相应指标后，会自动出现在上方列表中。</string>

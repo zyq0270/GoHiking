@@ -1,0 +1,127 @@
+package com.gohiking.feature.health
+
+import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.domain.SampleOrigin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * **按天分组**（[buildDayGroups]）与**按天条目**（[buildDayEntries]）的行为断言。
+ *
+ * ⚠ 核心口径：手表的分钟块一次能拉回 **6 天** ⇒ 全画一张图会把今天压成最右边一条细线
+ * ⇒ 必须**按天分组**，且每页只显示那天。
+ */
+class HealthDayGroupsTest {
+
+    /** 今天的 00:00（本地时区）的毫秒。 */
+    private val todayStart: Long = LocalDate.now()
+        .atStartOfDay(ZoneId.systemDefault())
+        .toInstant()
+        .toEpochMilli()
+
+    private fun sample(atMs: Long, value: Double, capability: HealthCapability = HealthCapability.HEART_RATE) =
+        HealthSample(
+            capability = capability,
+            value = value,
+            measuredAtMs = atMs,
+            receivedAtMs = atMs,
+            origin = SampleOrigin.DEVICE_SNAPSHOT,
+            sourceId = "WEARABLE|huawei-watch|w1|heart-rate",
+            sourceName = "HUAWEI WATCH GT 3 Pro",
+        )
+
+    // ------------------------------------------------------------------ buildDayGroups
+
+    @Test
+    fun `按本地日期分组 今天在前`() {
+        val twoDaysAgo = todayStart - 2 * 24 * 3600_000L
+        val groups = buildDayGroups(
+            stored = mapOf(
+                HealthCapability.HEART_RATE to listOf(
+                    sample(todayStart, 70.0),
+                    sample(twoDaysAgo, 60.0),
+                ),
+            ),
+            live = emptyMap(),
+        )
+
+        assertEquals(2, groups.size)
+        assertEquals(LocalDate.now(), groups[0].day)
+        assertTrue("今天应排在最前", groups[0].day.isAfter(groups[1].day))
+    }
+
+    @Test
+    fun `同一天的多条样本归到同一组并按时刻排序`() {
+        val groups = buildDayGroups(
+            stored = mapOf(
+                HealthCapability.HEART_RATE to listOf(
+                    sample(todayStart + 120_000, 72.0),
+                    sample(todayStart, 70.0),
+                ),
+            ),
+            live = emptyMap(),
+        )
+
+        assertEquals(1, groups.size)
+        val samples = groups[0].samples.getValue(HealthCapability.HEART_RATE)
+        assertEquals(2, samples.size)
+        assertEquals(70.0, samples[0].value!!, 1e-9)
+        assertEquals(72.0, samples[1].value!!, 1e-9)
+    }
+
+    @Test
+    fun `实时缓冲与库里的历史合并 同一时刻以实时为准`() {
+        val groups = buildDayGroups(
+            stored = mapOf(HealthCapability.HEART_RATE to listOf(sample(todayStart, 70.0))),
+            live = mapOf(HealthCapability.HEART_RATE to listOf(sample(todayStart, 99.0))),
+        )
+
+        val samples = groups[0].samples.getValue(HealthCapability.HEART_RATE)
+        assertEquals(1, samples.size)
+        assertEquals(99.0, samples[0].value!!, 1e-9)
+    }
+
+    @Test
+    fun `没有样本时分组为空`() {
+        assertTrue(buildDayGroups(emptyMap(), emptyMap()).isEmpty())
+    }
+
+    // ------------------------------------------------------------------ buildDayEntries
+
+    @Test
+    fun `按天条目取该天最后一条的值`() {
+        val groups = buildDayGroups(
+            stored = mapOf(
+                HealthCapability.HEART_RATE to listOf(
+                    sample(todayStart, 70.0),
+                    sample(todayStart + 60_000, 80.0),
+                ),
+            ),
+            live = emptyMap(),
+        )
+
+        val entries = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = true)
+        val heartRate = entries.first { it.metric.name == "HEART_RATE" }
+
+        assertEquals("80", heartRate.value)
+    }
+
+    @Test
+    fun `今天未连接时不给值 历史天照给`() {
+        val groups = buildDayGroups(
+            stored = mapOf(HealthCapability.HEART_RATE to listOf(sample(todayStart, 70.0))),
+            live = emptyMap(),
+        )
+
+        val blocked = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = false)
+        assertNull("未连接时不该给值（不显示冻结值）", blocked.first { it.metric.name == "HEART_RATE" }.value)
+
+        val allowed = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = true)
+        assertEquals("70", allowed.first { it.metric.name == "HEART_RATE" }.value)
+    }
+}
