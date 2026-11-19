@@ -7,6 +7,7 @@ import com.gohiking.core.wearable.arbitration.ArbitrationState
 import com.gohiking.core.wearable.arbitration.DataSourceId
 import com.gohiking.core.wearable.arbitration.DataSourceRef
 import com.gohiking.core.wearable.arbitration.DefaultArbitrationRules
+import com.gohiking.core.wearable.arbitration.EffectiveArbitrationConfig
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SourceCandidate
 import com.gohiking.core.wearable.arbitration.isDeviceProperty
@@ -23,7 +24,7 @@ import com.gohiking.core.wearable.domain.HealthSample
  * ## 它做什么 / 不做什么
  *
  * - ✅ **只选源**：候选值由各自的既有链算好（步数 = `StepSourcePlan` 链、海拔 = `AltitudeFuser`、
- *   速度 / 配速 = GPS 链、���率 / 血氧 = 设备上报）⇒ 本类**不重算任何公式**（D-37）；
+ *   速度 / 配速 = GPS 链、心率 / 血氧 = 设备上报）⇒ 本类**不重算任何公式**（D-37）；
  * - ❌ **不混算、不平均**：多源并存时按缺省规则**选一个**（引擎内部只允许中位数融合，默认关）；
  * - ❌ **不写 0**：候选集为空 ⇒ 该数据类**没有输出**（`value = null`），绝不写 0 冒充。
  *
@@ -124,6 +125,20 @@ class HealthArbitrationSession(
     fun reset() = synchronized(lock) {
         states.clear()
         candidates.clear()
+    }
+
+    companion object {
+        /**
+         * 按**生效配置**造一个会话（记录期用 `SPORT` 套）。
+         *
+         * ⚙ **调用点在 `:core:data` 的记录链**（`RecordingSession`）—— 本轮**未接**
+         *   （不在本轮写入范围内）⇒ 下一轮把
+         *   `resolveArbitrationConfig(SPORT, 设置里的覆盖).rules` 传进来即可。
+         *
+         * ⚠ 仲裁**只选源**、不聚合 ⇒ 这里只带**规则**（颗粒度由窗口聚合器消费）。
+         */
+        fun withConfig(config: EffectiveArbitrationConfig): HealthArbitrationSession =
+            HealthArbitrationSession(rules = config.rules)
     }
 }
 

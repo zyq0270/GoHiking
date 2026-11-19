@@ -11,6 +11,7 @@ import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * **空历史**（[HealthRepository.history] 的默认实现用）。
@@ -70,6 +71,24 @@ interface HealthRepository {
      * ⚠ 未连接时没有数据（不是空流报错，而是干脆不发）。
      */
     val samples: Flow<HealthSample>
+
+    /**
+     * **窗口合成值流**（仲裁出口；PRD `F-WEAR-48` ①）。
+     *
+     * ## 为什么要有它（与 [samples] 的分工）
+     *
+     * - [samples] = **原始样本流**（1 Hz 原值）⇒ 记录期的降采样缓冲在用（要原值）；
+     * - 本流 = **按「输出颗粒度」合成后的窗口值** ⇒ 界面（健康页曲线 / 当前值）看它
+     *   ⇒ **推流源也按颗粒度合成**（不是 1 Hz 原始点）⇒ 与落库**同一份口径**。
+     *
+     * ⚠ 每条都带**窗口五列**（`windowStartMs` / `windowEndMs` / `minValue` / `maxValue` /
+     *   `sampleCount`）⇒ 界面能**按窗口切段**（缺测处断线）。
+     * ⚠ `inProgress = true` ⇒ 那是**进行中**窗口的部分聚合 ⇒ **界面必须标注「进行中」**
+     *   （DEV §9.3 D-115 ⑥）。
+     * ⚠ **不编造**：窗口内没有值 ⇒ 不发这条（界面按「无数据」显示）。
+     */
+    val windowedSamples: Flow<HealthSample>
+        get() = emptyFlow()
 
     /**
      * **历史序列**（每个能力一条时间序列）—— 健康页**画曲线**用。

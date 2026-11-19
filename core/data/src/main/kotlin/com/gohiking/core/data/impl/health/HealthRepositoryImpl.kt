@@ -1,5 +1,8 @@
 package com.gohiking.core.data.impl.health
 
+import com.gohiking.core.data.arbitration.AmbientFetchLoop
+import com.gohiking.core.data.arbitration.AmbientRowPlanner
+import com.gohiking.core.data.arbitration.arbitrationConfig
 import com.gohiking.core.data.arbitration.deviceHealthSource
 import com.gohiking.core.data.repository.BoundHealthDevice
 import com.gohiking.core.data.repository.HealthAmbientSample
@@ -11,12 +14,9 @@ import com.gohiking.core.data.repository.HealthSourceStat
 import com.gohiking.core.data.repository.HealthSummaryBySource
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
-import com.gohiking.core.database.entity.HealthSampleEntity
-import com.gohiking.core.wearable.arbitration.AggregatedWindow
 import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.GranularitySettings
 import com.gohiking.core.wearable.arbitration.SampleSource
-import com.gohiking.core.wearable.arbitration.WindowAggregator
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
 import com.gohiking.core.wearable.arbitration.deviceChannel
 import com.gohiking.core.wearable.arbitration.toHealthCapability
@@ -99,6 +99,16 @@ class HealthRepositoryImpl @Inject constructor(
     override val samples: Flow<HealthSample> = _samples.asSharedFlow()
 
     /**
+     * **窗口合成值流**（仲裁出口；PRD `F-WEAR-48` ①）。
+     *
+     * ⚠ **推流源也按颗粒度合成**：界面在这里看到的**不是** 1 Hz 原始点，
+     *   而是「**一个窗口一个值**」（定稿值 + 进行中的部分聚合）⇒ 与落库**同一份口径**。
+     * ⚠ [samples] 仍是**原始样本流**（记录期的降采样缓冲在用）⇒ 两条流**各司其职**。
+     */
+    private val _windowed = MutableSharedFlow<HealthSample>(extraBufferCapacity = 64)
+    override val windowedSamples: Flow<HealthSample> = _windowed.asSharedFlow()
+
+    /**
      * **历史序列缓冲**（每个能力一条；健康页画曲线用）。
      *
      * ⚠ **为什么要缓冲**：[samples] 是 `SharedFlow(replay = 0)` 的**热流** ⇒
@@ -146,7 +156,7 @@ class HealthRepositoryImpl @Inject constructor(
     private val ambientLock = Any()
 
     /**
-     * **常态采集的窗口聚合器**（PRD `F-WEAR-42`「落库只存聚合行」）。
+     * **常态采集的落库计算器**（PRD `F-WEAR-42`「落库只存聚合行」）。
      *
      * ## 它替代了什么
      *
@@ -154,27 +164,43 @@ class HealthRepositoryImpl @Inject constructor(
      * ⇒ 现在是「**按窗口聚合**」：一个时间窗口留**一行聚合结果**
      * （指标 + 聚合值 + 来源 + **窗口起止** + 最高/最低 + 样本条数）。
      *
-     * ## 为什么窗口取 1 分钟（⚠ 与 PRD 缺省值不同，**故意**）
+     * ## ⚠ 常态落库**只有这一条路**（PRD `F-WEAR-42`）
      *
-     * PRD `F-WEAR-41` 定的日常缺省是 **30 分钟**；但**颗粒度可配的界面还没做**
-     * （`F-WEAR-39`）⇒ 若现在就按 30 分钟落库 ⇒ **健康页的曲线会粗 30 倍**
-     * （心率曲线一天只剩 48 个点）⇒ 比现在更差。
+     * ⚠ 落库的**形状**（窗口五列必填、行数 = 窗口数而非样本数）由
+     *   [AmbientRowPlanner] **唯一保证**（生产与单测共用同一处 ⇒ 改不坏）。
+     * ⚠ **不存在绕过窗口聚合的常态落库路径** ⇒ 库里常态行**一定是聚合行**。
      *
-     * ⇒ **先用 1 分钟**（曲线密度与现在相当，且**行数反而更少**）
-     * ⇒ **颗粒度可配的界面做出来时**，这里改成读 [GranularitySettings] 即可
-     * （[WindowAggregator] 已经支持两套场景各自可配 ⇒ 只差持久化与界面）。
+     * ## 窗口长度 = **生效颗粒度**（不是写死的）
+     *
+     * ⚠ 走「**日常套**」（[GranularityScenario.AMBIENT]，PRD `F-WEAR-41`）
+     *   ⇒ **缺省 30 分钟**（共享量；慢变量 1 分钟）⇒ 与 PRD 口径一致。
+     * ⚠ **用户改了颗粒度 ⇒ 立即对新数据生效**（见下面的 `init`：读设置 ⇒ 解析 ⇒ 换给计算器）
+     *   ⇒ 落库用的颗粒度与界面显示的**永远是同一份**（D-37「一份口径」）。
+     * ⚠ **切换颗粒度不重算历史**（`F-WEAR-41` ④）：已落库的行**一律不动**。
      */
-    private val ambientAggregator = WindowAggregator(
+    private val ambientPlanner = AmbientRowPlanner(
         settings = GranularitySettings(),
         scenario = GranularityScenario.AMBIENT,
     )
+
+    init {
+        // ⚠ 设置里的「日常套」覆盖 ⇒ 解析出**生效颗粒度** ⇒ 换给计算器
+        //   （⚠ 只对新数据生效；已落库的行不动 ⇒ 见 [AmbientRowPlanner.applySettings]）
+        scope.launch {
+            settings.arbitrationConfig(GranularityScenario.AMBIENT).collect { config ->
+                synchronized(ambientLock) {
+                    ambientPlanner.applySettings(config.toGranularitySettings())
+                }
+            }
+        }
+    }
 
     /**
      * **常态落库**（PRD `F-WEAR-35`「采到就存，不只运动时才记录」）。
      *
      * ⚠ **记录期间不写**（见 [setRecordingActive]）—— 防重复计数。
      * ⚠ **只存聚合行**（PRD `F-WEAR-42`）：原始样本只作聚合输入、**不落库**
-     *   ⇒ 由 [ambientAggregator] 按窗口聚合 ⇒ 每个窗口一行。
+     *   ⇒ 由 [ambientPlanner] 按窗口聚合 ⇒ 每个窗口一行。
      * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
      * ⚠ **聚合不跨源**（`F-WEAR-27`）⇒ 聚合器按 (指标 × 来源) 分桶 ⇒ 手机与设备互不混算。
      */
@@ -191,36 +217,53 @@ class HealthRepositoryImpl @Inject constructor(
         val measuredAtMs = sample.measuredAtMs ?: sample.receivedAtMs
 
         val finalized = synchronized(ambientLock) {
-            ambientAggregator.accept(
+            ambientPlanner.accept(
                 metric = metric,
+                capability = capability,
                 sourceId = source.sourceId,
+                sourceName = source.sourceName,
                 value = value,
-                timestampMs = measuredAtMs,
+                measuredAtMs = measuredAtMs,
             )
         }
-        if (finalized.isEmpty()) {
+        // ⚠ **出口值**（PRD F-WEAR-48 ①）：推流源也按颗粒度**合成窗口**再交出去
+        //   ⇒ 界面看到的与落库的是**同一份**（D-115 ⑥「同一出口」）。
+        //   ⚠ 定稿值 + **进行中**的部分聚合（⚠ 界面须标注「进行中」）。
+        //   ⚠ 用 `tryEmit`（**不阻塞**采集链路 ⇒ F-WEAR-48 ③「不阻塞」）；
+        //     缓冲满 ⇒ 丢这一条（界面下一条就跟上；库里那份是准的）。
+        for (value in finalized) {
+            if (!_windowed.tryEmit(value)) Timber.w("窗口合成值下发失败（缓冲满）")
+        }
+        synchronized(ambientLock) {
+            ambientPlanner.currentValue(
+                metric = metric,
+                capability = capability,
+                sourceId = source.sourceId,
+                sourceName = source.sourceName,
+            )?.let { if (!_windowed.tryEmit(it)) Timber.w("进行中窗口值下发失败（缓冲满）") }
+        }
+
+        val rows = ambientPlanner.toRows(finalized)
+        if (rows.isEmpty()) {
             // ⚠ **窗口还没结束** ⇒ 不落库（**进行中**的窗口不进库；下一个窗口的样本到来时它才定稿）
-            //   ⇒ 代价：库里最多缺**最后一个窗口**（1 分钟）⇒ 可接受。
+            //   ⇒ 代价：库里最多缺**最后一个窗口**（= 当前颗粒度）⇒ 可接受。
             return
         }
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val dao = db.healthSampleDao()
-                for (window in finalized) {
-                    val windowValue = window.value ?: continue
-                    val entity = HealthSampleEntity(
-                        tripId = null, // 常态行：不挂行程
-                        capability = capability.wire(),
-                        // ⚠ **时间戳 = 窗口起点**（窗口内的值代表整段 ⇒ 用起点对齐「按天分组」）
-                        timestamp = window.windowStartMs,
-                        value = windowValue,
-                        sourceId = window.sourceId,
-                        sourceName = source.sourceName,
-                        windowStartMs = window.windowStartMs,
-                        windowEndMs = window.windowEndMs,
-                        minValue = window.min,
-                        maxValue = window.max,
-                        sampleCount = window.sampleCount,
+                for (entity in rows) {
+                    // ⚠ **诊断日志**（2026-11-19 真机落库排查补的）：
+                    //   「**迟到样本**」= 时刻早于当前窗口的样本 ⇒ 聚合器**丢弃**它（不混进当前窗口）。
+                    //   ⚠ 驱动每次重连都会把**同一批历史**再拉一遍 ⇒ 那一批里较旧的部分
+                    //   就会被判成迟到 ⇒ **静默丢** ⇒ 不打出来就没人知道「这段时间的数据不全」。
+                    Timber.i(
+                        "健康样本窗口落库：指标=%s 窗口=%d~%d 样本数=%d 累计丢弃迟到样本=%d",
+                        entity.capability,
+                        entity.windowStartMs,
+                        entity.windowEndMs,
+                        entity.sampleCount,
+                        ambientPlanner.droppedLateSamples,
                     )
                     // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
                     //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
@@ -259,6 +302,14 @@ class HealthRepositoryImpl @Inject constructor(
                     origin = SampleOrigin.DEVICE_SNAPSHOT,
                     sourceId = entity.sourceId,
                     sourceName = entity.sourceName,
+                    // ⚠⚠ **聚合窗口五列**（PRD F-WEAR-42）：界面要靠它**按窗口切段**
+                    //   （缺测处断线）⇒ 不带上来，曲线就只能按固定步长瞎切 ⇒ 一堆孤点 ⇒ 画不出来。
+                    //   ⚠ **老版本落下的原始行**没有窗口列 ⇒ 这里就是 null（界面据此区分两代行）。
+                    windowStartMs = entity.windowStartMs,
+                    windowEndMs = entity.windowEndMs,
+                    minValue = entity.minValue,
+                    maxValue = entity.maxValue,
+                    sampleCount = entity.sampleCount,
                 )
             }
     }
@@ -269,6 +320,8 @@ class HealthRepositoryImpl @Inject constructor(
     private var freshnessJob: Job? = null
     private var linkLostJob: Job? = null
     private var maintenanceJob: Job? = null
+    /** **常态取数的周期循环**（PRD `F-WEAR-48` ②；周期 = 生效颗粒度）。 */
+    private var fetchLoopJob: Job? = null
     private var reconnectJob: Job? = null
 
     /** 最近一次成功连接用的设备（含握手复核出的身份）—— 断链后据此重建连接。 */
@@ -599,8 +652,44 @@ class HealthRepositoryImpl @Inject constructor(
         startFreshnessWatch()
         watchLinkLost(opened, epoch)
         startMaintenance(opened, epoch)
+        startFetchLoop(opened, epoch)
         // 开测量（suspend + 串行写 BLE）⇒ 不阻塞建立连接；失败只记日志，不影响 READY
         scope.launch { armMeasurements(opened) }
+    }
+
+    /**
+     * **常态取数的周期循环**（PRD `F-WEAR-48` ②；所有者裁定 2026-11-19）。
+     *
+     * ## 周期 = **生效的输出颗粒度**
+     *
+     * ⚠ 周期取自仲裁层解析出来的**生效配置**（[AmbientRowPlanner.fetchIntervalMs]）
+     *   ⇒ 1 分钟 / 30 分钟，**用户改了颗粒度下一轮就生效**（**一份口径**，D-37）。
+     *
+     * ## ⚠ 取不到就等下个周期（不阻塞式重试）
+     *
+     * ⚠ 表息屏时业务命令**一律不回包**（真机实测）⇒ 一次失败的取数会白等 3 块 × 8 s ≈ **24 s**
+     *   ⇒ 若「阻塞式重试到分钟级」⇒ 链路被拖死、且仍然拿不到任何数据。
+     * ⇒ **失败不阻断后续周期**：这一轮失败 ⇒ 直接等下一轮（[AmbientFetchLoop] 里
+     *   成功与失败走**同一条**推进路径）。
+     *
+     * ⚠ **本驱动不支持按需刷新**（[DeviceSession.refreshSnapshot] 默认 `false`）
+     *   ⇒ 循环照跑（每轮一次「不支持」的判定，代价可忽略）⇒ 驱动实现该方法后**自动生效**。
+     */
+    private fun startFetchLoop(opened: DeviceSession, epoch: Int) {
+        // ⚠ **本驱动不支持按需刷新**（戒指 / 心率带自己推流）⇒ 不起循环（省电、无噪声）
+        if (!opened.supportsSnapshotRefresh) return
+        fetchLoopJob?.cancel()
+        fetchLoopJob = scope.launch {
+            AmbientFetchLoop(
+                // ⚠ 每轮读一次 ⇒ 颗粒度改了下一轮就生效
+                intervalMs = { ambientPlanner.fetchIntervalMs() },
+                trigger = { opened.refreshSnapshot() },
+                onFetchMissed = { nextAtMs ->
+                    // ⚠ 缺测是常态（表息屏）⇒ 只记日志，**不重试、不报错**
+                    Timber.w("健康设备本轮取数没取到 ⇒ 等下个周期（下次 %d）", nextAtMs)
+                },
+            ).run()
+        }
     }
 
     /**
@@ -887,6 +976,9 @@ class HealthRepositoryImpl @Inject constructor(
         freshnessJob = null
         maintenanceJob?.cancel()
         maintenanceJob = null
+        // ⚠ 取数循环也停（断链 ⇒ 没有会话可拉了 ⇒ 等重连成功再由 [startCollecting] 重开）
+        fetchLoopJob?.cancel()
+        fetchLoopJob = null
         session?.let { runCatching { it.close() } }
         session = null
         lastHeartRate = null
