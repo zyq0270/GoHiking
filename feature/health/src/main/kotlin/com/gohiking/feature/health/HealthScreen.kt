@@ -435,6 +435,9 @@ private fun DayPage(
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。
     //   ⚠ 缺测处断线（value = null ⇒ Vico 不连线）；有值的点少于 [MIN_CHART_POINTS] ⇒ 不画线。
+    //   ⚠⚠ **画不画曲线由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ ⇒ [chartDrawDecisionOf]）：
+    //     「一条线至少要有 2 个点才画得出来」⇒ 首屏「库里还没读到」（回退到稀疏分钟样本
+    //     ⇒ 每段只有 1 个点）⇒ **不画** ⇒ 也不留空白的大图框。
     val chartBundles = remember(group) {
         group.samples.mapNotNull { (capability, samples) ->
             capability.toMetricClass()?.let { metric ->
@@ -491,11 +494,18 @@ private fun DayPage(
                         )
                     }
                     // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
-                    val points = chartBundles[entry.metric]?.points.orEmpty()
-                    if (points.count { it.value != null } >= MIN_CHART_POINTS) {
+                    //   ⚠⚠ **画不画由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ 规则 A / B ⇒ [chartDrawDecisionOf]）：
+                    //     ① 有值的点少于 [MIN_CHART_POINTS] ⇒ 不画；
+                    //     ② ⚠ **一段都没有达到 2 个点** ⇒ Vico 画不出线 ⇒ **不画**
+                    //        （首屏「库里还没读到」时就是这个形态 ⇒ 回退的分钟样本碎成一片单点段）；
+                    //     ③ 不画 ⇒ **整个图表 item 都不进列表** ⇒ 界面上不留空白的大图框（规则 C）。
+                    val bundle = chartBundles[entry.metric]
+                    if (bundle != null &&
+                        chartDrawDecisionOf(bundle) == ChartDrawDecision.DRAW
+                    ) {
                         item(key = "chart-${entry.metric.name}") {
                             WearMetricChart(
-                                points = points,
+                                points = bundle.points,
                                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
                             )
                         }

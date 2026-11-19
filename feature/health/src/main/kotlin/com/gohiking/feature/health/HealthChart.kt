@@ -186,11 +186,25 @@ data class HealthChartBundle(
     val fedRowCount: Int,
     val points: List<HealthChartPoint>,
 ) {
+    /** 缺测处切出的**段**（每段一条线；⚠ 只切一次 ⇒ 下面几个数共用同一份 ⇒ 口径一致）。 */
+    private val segments: List<List<HealthChartPoint>> by lazy { points.splitAtGaps() }
+
     /** **有值的点数**（null = 缺测）。 */
     val valuePointCount: Int get() = points.count { it.value != null }
 
     /** 缺测处切出的**段数**（每段一条线；⚠ **只有 1 个点的段画不出线**）。 */
-    val segmentCount: Int get() = points.splitAtGaps().size
+    val segmentCount: Int get() = segments.size
+
+    /**
+     * ⚠ **只有 1 个点的段数**（PRD `F-WEAR-44` ⑪）。
+     *
+     * ⚠ **一个点画不出线**（Vico 2.1.4）⇒ 这些段**喂给 Vico 之前要丢掉**；
+     * ⚠ 留着它们还会把 x 轴范围撑开（`CartesianLayerModel.getMinX/getMaxX` 取**所有序列**）。
+     */
+    val singlePointSegmentCount: Int get() = segments.count { it.size == 1 }
+
+    /** **画得出线的段数**（每段 ≥ [MIN_LINE_POINTS] 个点）。 */
+    val drawableSegmentCount: Int get() = segments.count { it.size >= MIN_LINE_POINTS }
 
     /**
      * **诊断行**（真机 logcat）。
@@ -198,10 +212,93 @@ data class HealthChartBundle(
      * ⚠ 为什么要它：界面上「有没有线」取决于好几个数（窗口行够不够 / 点够不够 /
      *   段是不是都只剩一个点）⇒ 真机上光看界面**猜不出**是哪一步卡住了
      *   ⇒ ⇒ 把这几个数一次打出来 ⇒ 一眼看出「为什么没线」。
+     *
+     * ⚠ **末尾追加了 `单点段=N`**（PRD `F-WEAR-44` ⑪）——= **被丢掉的单点段**个数
+     *   ⇒ 真机一眼能看出「322 个点碎成 322 段、每段都只有 1 个点 ⇒ 全被丢掉 ⇒ 不画曲线」。
      */
     fun diagnosticLine(): String =
         "指标=${metric.name} 窗口行=$windowRowCount 喂图行=$fedRowCount " +
-            "点=$valuePointCount 段=$segmentCount 步长=${stepMs}ms"
+            "点=$valuePointCount 段=$segmentCount 步长=${stepMs}ms 单点段=$singlePointSegmentCount"
+}
+
+/**
+ * **这一屏「画不画曲线」的判定**（PRD `F-WEAR-44` ⑪ 规则 A / B）。
+ *
+ * ## ⚠ 为什么要有它（2026-11-19 真机「健康页首屏空图」的根因）
+ *
+ * 真机诊断日志（`tag=wearable.health.chart`）显示**同一页渲染了两次**：
+ *
+ * ```
+ * 19:27:11.202  指标=HEART_RATE 窗口行=0  喂图行=0  点=322 段=322 步长=60000ms   ← 第 1 次
+ * 19:27:11.555  指标=HEART_RATE 窗口行=19 喂图行=19 点=19  段=2   步长=1800000ms ← 第 2 次
+ * ```
+ *
+ * ⇒ **第 1 次渲染时库里还没读到**（`窗口行=0`）⇒ 曲线回退到**原始行 / 实时缓冲的分钟样本**
+ * ⇒ 步长兜底 **1 分钟** ⇒ 样本**稀疏**（几分钟才一个）⇒ 铺到 1 分钟网格上
+ *   **每个桶只有 1 个点、桶与桶之间全是空** ⇒ **322 个点碎成 322 段、每段只有 1 个点**
+ * ⇒ ⚠ **Vico 一个点画不出线** ⇒ 屏幕上是**一块空白**（用户看着就是「没图 / 图是坏的」）。
+ *
+ * ⇒ ⇒ **规则 A**：一条线**至少要有 2 个点**才画得出来 ⇒ 一段都没达到 ⇒ **不画曲线**
+ *   （宁可空白，**也不给一个画不出东西的空图框**）。
+ * ⇒ ⇒ **规则 B**：首屏「库里还没读到」（该指标该天**一个窗口行都没有**、
+ *   且原始行 / 实时缓冲行**凑不出任何 2 点段**）⇒ **不画**，等库读到（第二次渲染）再画。
+ */
+enum class ChartDrawDecision {
+    /** 画曲线。 */
+    DRAW,
+
+    /** ⚠ 当天**一个有效点都没有**（没数据）。 */
+    NO_DATA,
+
+    /** ⚠ 有值的点**太少**（< [MIN_CHART_POINTS]）⇒ 两三个点连成线没有意义，反而误导。 */
+    TOO_FEW_POINTS,
+
+    /**
+     * ⚠⚠ **首屏「库里还没读到」**（PRD `F-WEAR-44` ⑪ 规则 B）。
+     *
+     * 该指标该天**一个窗口行都没有** ⇒ 只能回退到**原始行 / 实时缓冲的分钟样本**
+     * ⇒ 而那些行**凑不出任何 2 点段** ⇒ **画不出线** ⇒ 等库读到（第二次渲染）再画。
+     */
+    LIBRARY_NOT_READ_YET,
+
+    /**
+     * ⚠ **每一段都只有 1 个点**（PRD `F-WEAR-44` ⑪ 规则 A）。
+     *
+     * ⚠ **Vico 一个点画不出线** ⇒ 不画曲线。
+     */
+    ALL_SINGLE_POINT_SEGMENTS,
+}
+
+/**
+ * **这一屏画不画曲线**（PRD `F-WEAR-44` ⑪ 规则 A / B）。
+ *
+ * ## ⚠ 判据放在**纯逻辑层**（可 JVM 单测），**不许**塞进 Composable 里临时算
+ *
+ * - **规则 A**：**至少有一段达到 [MIN_LINE_POINTS]（2）个点**才画得出来
+ *   ⇒ 一段都没有 ⇒ **不画**（宁可空白，也不给一个画不出东西的空图框）；
+ * - **规则 B**：首屏「库里还没读到」（`窗口行=0`）且原始行 / 实时缓冲行
+ *   **凑不出任何 2 点段** ⇒ **不画**（等库读到、第二次渲染再画）。
+ *
+ * ⚠ **不因此改动**既有两条口径：「有窗口行 ⇒ 只用窗口行」（`F-WEAR-44` ⑨）
+ *   与「可累加类画当天累计」（`F-WEAR-44` ⑩）—— 本函数**只判「画不画」**。
+ *
+ * @param bundle 该指标那天的曲线包（[buildChartBundle] 的产物）。
+ * @return 判定结果（[ChartDrawDecision.DRAW] ⇒ 画）。
+ */
+fun chartDrawDecisionOf(bundle: HealthChartBundle): ChartDrawDecision {
+    if (bundle.valuePointCount == 0) return ChartDrawDecision.NO_DATA
+    if (bundle.valuePointCount < MIN_CHART_POINTS) return ChartDrawDecision.TOO_FEW_POINTS
+    // ⚠⚠ 规则 A：**一段都没有达到 2 个点** ⇒ Vico 画不出任何线 ⇒ 不画曲线
+    if (bundle.drawableSegmentCount == 0) {
+        // ⚠ 规则 B：区分「库里还没读到」（窗口行=0）与「有窗口行但全是单点段」
+        //   ⇒ 两种都不画，但**诊断上要能分清**（前者等第二次渲染就会好，后者是数据本身稀疏）
+        return if (bundle.windowRowCount == 0) {
+            ChartDrawDecision.LIBRARY_NOT_READ_YET
+        } else {
+            ChartDrawDecision.ALL_SINGLE_POINT_SEGMENTS
+        }
+    }
+    return ChartDrawDecision.DRAW
 }
 
 /**
@@ -395,6 +492,9 @@ data class HealthChartSeries(
  *
  * @param points 该指标那天的点（缺测处 `value == null`）。
  * @return 每段一条线（时间升序；没有有效点 ⇒ 空列表）。
+ *
+ * ⚠⚠ **这里含「只有 1 个点的段」**（它**画不出线**）⇒ **喂给 Vico 要用
+ *   [drawableChartSeriesOf]**（把它们滤掉）。
  */
 fun chartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
     points.splitAtGaps().map { segment ->
@@ -404,6 +504,24 @@ fun chartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
             ys = segment.map { it.value ?: 0.0 },
         )
     }
+
+/**
+ * **喂给 Vico 的线段**（= **每段至少 [MIN_LINE_POINTS] 个点**的那些；PRD `F-WEAR-44` ⑪）。
+ *
+ * ## ⚠⚠ 为什么单点段必须在**喂给 Vico 之前**丢掉
+ *
+ * - ⚠ **一个点画不出线**（Vico 2.1.4）⇒ 留着只是白喂；
+ * - ⚠⚠ **它还会把 x 轴范围撑开** —— `CartesianLayerModel.getMinX/getMaxX` 取**所有序列**
+ *   ⇒ 一个孤零零的单点段落在时间轴的两端 ⇒ 横轴被拉得很大、真正的线被压成一小截。
+ *
+ * ⇒ ⇒ **只把 ≥ [MIN_LINE_POINTS] 个点的段喂给 Vico**。
+ * ⚠ **不许**顺手把 ≥2 点的段的首尾点也删掉（那会改曲线的起止时刻 ⇒ **改数据**）。
+ *
+ * @param points 该指标那天的点（缺测处 `value == null`）。
+ * @return 能画出来的线段（时间升序；一段都画不出来 ⇒ 空列表）。
+ */
+fun drawableChartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
+    chartSeriesOf(points).filter { it.xs.size >= MIN_LINE_POINTS }
 
 /**
  * **指标历史曲线**（Vico 形态）。
@@ -421,6 +539,12 @@ fun chartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
  * ⚠⚠ 图表只有 `rememberLineCartesianLayer()` **一个图层** ⇒ **所有段必须进同一个 `lineSeries { }`**
  * （每段一次 `series(...)`）⇒ 否则 Vico 只会画第一段（横轴没跨度、线是平的）。
  * ⇒ 详见 [chartSeriesOf] 的 Vico 约束说明。
+ *
+ * ## ⚠⚠⚠ **只有 1 个点的段被丢掉**（PRD `F-WEAR-44` ⑪ 规则 A）
+ *
+ * ⚠⚠ **一个点画不出线** ⇒ 留着白喂；⚠ 它还会把 x 轴范围撑开（`getMinX/getMaxX` 取所有序列）
+ * ⇒ ⇒ **喂给 Vico 之前就滤掉**（[drawableChartSeriesOf]）。
+ * ⇒ **一段都画不出来 ⇒ 整个图表都不渲染**（规则 C：宁可没有图，也不要一个空白的大图框）。
  *
  * ## 为什么每个指标都要有曲线（所有者 2026-11-19 指示）
  *
@@ -440,7 +564,8 @@ fun WearMetricChart(
 ) {
     // ⚠ 缺测处切段 ⇒ 每段一条线（Vico 2.1.4 不支持空值断线 ⇒ 自己切）
     //   ⚠⚠ **所有段必须喂进「同一个」图层**（见 [chartSeriesOf] 的 Vico 约束说明）
-    val lines = remember(points) { chartSeriesOf(points) }
+    //   ⚠⚠⚠ **只有 1 个点的段丢掉**（PRD `F-WEAR-44` ⑪ 规则 A）⇒ 一个点画不出线
+    val lines = remember(points) { drawableChartSeriesOf(points) }
     // ⚠ **跨天时横轴要带日期**（2026-11-19 真机实测的反馈）：
     //   一天的曲线横跨「昨天 23:50 → 今天 11:28」⇒ 只写 HH:mm 会让整段看着像**昨天的数据**
     //   ⇒ 跨天就显示「MM-dd HH:mm」。
@@ -465,23 +590,28 @@ fun WearMetricChart(
             }
         }
     }
-    CartesianChartHost(
-        chart = rememberCartesianChart(
-            rememberLineCartesianLayer(),
-            startAxis = VerticalAxis.rememberStart(),
-            bottomAxis = HorizontalAxis.rememberBottom(
-                valueFormatter = CartesianValueFormatter { _, value, _ ->
-                    Instant.ofEpochMilli(value.toLong())
-                        .atZone(ZoneId.systemDefault())
-                        .format(axisFormat)
-                },
+    // ⚠⚠ **一段都画不出来 ⇒ 整个图表都不渲染**（PRD `F-WEAR-44` ⑪ 规则 C）
+    //   ⇒ 宁可没有图，**也不留一个画不出东西的空白大图框**（用户看着就是「图坏了」）。
+    //   ⚠ 用 `if` 包住（**不是**提前 `return`）⇒ 组合结构稳定、`remember` 不会错位。
+    if (lines.isNotEmpty()) {
+        CartesianChartHost(
+            chart = rememberCartesianChart(
+                rememberLineCartesianLayer(),
+                startAxis = VerticalAxis.rememberStart(),
+                bottomAxis = HorizontalAxis.rememberBottom(
+                    valueFormatter = CartesianValueFormatter { _, value, _ ->
+                        Instant.ofEpochMilli(value.toLong())
+                            .atZone(ZoneId.systemDefault())
+                            .format(axisFormat)
+                    },
+                ),
             ),
-        ),
-        modelProducer = producer,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(heightDp),
-    )
+            modelProducer = producer,
+            modifier = modifier
+                .fillMaxWidth()
+                .height(heightDp),
+        )
+    }
 }
 
 /**
@@ -542,6 +672,22 @@ private fun mergeAt(byTime: MutableMap<Long, HealthSample>, sample: HealthSample
  * ⚠ 与记录详情「健康数据」区块的 `MIN_CHART_POINTS` 同口径。
  */
 const val MIN_CHART_POINTS: Int = 3
+
+/**
+ * **一条线至少要有几个点才画得出来**（= 2；PRD `F-WEAR-44` ⑪ 规则 A）。
+ *
+ * ## ⚠⚠ 为什么需要它（Vico 2.1.4 的硬事实）
+ *
+ * ⚠ **Vico 一个点画不出线** —— 一条只有 1 个点的 `series()` 不构成线段 ⇒ 屏幕上什么也没有。
+ * ⇒ ⇒ **只有 1 个点的段在喂给 Vico 之前就要丢掉**（[drawableChartSeriesOf]）。
+ * ⇒ ⇒ 且**一段都没达到 2 个点时 ⇒ 整个曲线不画**（[chartDrawDecisionOf]）
+ *   ⇒ 宁可空白，**也不给一个画不出东西的空图框**。
+ *
+ * ⚠ 与 [MIN_CHART_POINTS]（= 3）是**两件事**：
+ * - [MIN_CHART_POINTS] = 「**总共**有几个有值的点」⇒ 太少 ⇒ 线没有意义；
+ * - 本常量 = 「**每一段**至少几个点」⇒ 太少 ⇒ **画不出来**（物理上画不出线）。
+ */
+const val MIN_LINE_POINTS: Int = 2
 
 /** 横轴时间格式（时:分）。 */
 private val HM_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

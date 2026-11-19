@@ -446,7 +446,7 @@ class HealthRealDataChartTest {
         val bundle = bundleOf(group, HealthCapability.STEPS, MetricClass.STEPS)
 
         assertEquals(
-            "指标=STEPS 窗口行=7 喂图行=7 点=7 段=3 步长=1800000ms",
+            "指标=STEPS 窗口行=7 喂图行=7 点=7 段=3 步长=1800000ms 单点段=2",
             bundle.diagnosticLine(),
         )
     }

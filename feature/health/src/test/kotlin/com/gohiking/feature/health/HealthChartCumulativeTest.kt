@@ -194,7 +194,7 @@ class HealthChartCumulativeTest {
         assertEquals(3, bundle.valuePointCount)
         assertEquals(1, bundle.segmentCount)
         assertEquals(
-            "指标=STEPS 窗口行=3 喂图行=3 点=3 段=1 步长=1800000ms",
+            "指标=STEPS 窗口行=3 喂图行=3 点=3 段=1 步长=1800000ms 单点段=0",
             bundle.diagnosticLine(),
         )
     }
