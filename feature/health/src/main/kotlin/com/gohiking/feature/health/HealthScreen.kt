@@ -23,7 +23,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -177,11 +175,6 @@ private fun HealthContent(
                 )
             }
         }
-
-        AmbientCollectSection(
-            lastSampleAtMs = state.lastSampleAtMs,
-            modifier = Modifier.padding(top = 6.dp),
-        )
     }
 }
 
@@ -426,88 +419,9 @@ private fun EmptyCurrentCard(modifier: Modifier = Modifier) {
 }
 
 /**
- * 常态采集（`F-WEAR-35`）：开关 + **最近采集时间**。
- *
- * ## ⚠ 开关目前是**禁用态**（不伪造「能用」）
- *
- * 常态采集（不在记录中、App 退到后台也继续采）需要**前台服务 + 通知**常驻，
- * 这一层还没实现；`core:datastore` 的 `AppSettings` 里也**没有**对应设置项
- * （只有记录期的 `wearCollectEnabled`，语义是「记录中是否采健康数据」，不是常态采集）。
- * ⇒ 这里画一个**禁用**开关 + 一句说明，而不是接一个拨了不起作用的开关（那比不画更糟）。
- *
- * ## 最近采集时间
- *
- * 取样本流里**最近一条**样本的接收时刻（真实数据）。样本流是 `SharedFlow(replay = 0)`，
- * 本页进入后还没收到样本 ⇒ 显示「—」（不拿 `0` / 当前时间冒充）。
+ * 常态采集卡片**不在本页** —— 它是**设置项**（PRD `F-WEAR-35`）⇒ 放在
+ * 「设置 → 健康设备 → 设备详情」（所有者 2026-11-19 指示：「健康」页只管**看数据**）。
  */
-@Composable
-private fun AmbientCollectSection(
-    lastSampleAtMs: Long?,
-    modifier: Modifier = Modifier,
-) {
-    // 纯数字时间格式（HH:mm），与语言无关 ⇒ 只按系统时区换算，不做本地化文本拼接。
-    // ⚠ 占位符要在组合期取（`stringResource` 不能在 `remember` 的普通 lambda 里调用）
-    val placeholder = stringResource(CoreR.string.wear_metric_placeholder)
-    val timeText = remember(lastSampleAtMs, placeholder) {
-        lastSampleAtMs?.let {
-            TIME_FORMAT.format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()))
-        } ?: placeholder
-    }
-    Surface(
-        tonalElevation = 2.dp,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.health_ambient_title),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    // ① 为什么不可用（事实）② 这不影响什么（别让人以为整个健康页废了）
-                    Text(
-                        text = stringResource(R.string.health_ambient_disabled_hint),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.health_ambient_next_step),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                // 禁用态：onCheckedChange = null ⇒ 读屏会念「已关闭，不可用」，点了也不会有反馈骗用户
-                Switch(checked = false, onCheckedChange = null, enabled = false)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.health_last_sample_time),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = timeText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-    }
-}
 
 /** Hilt 不可用（Preview / 非 App 环境）时的降级页：说明「暂不可用」，不画假指标。 */
 @Composable

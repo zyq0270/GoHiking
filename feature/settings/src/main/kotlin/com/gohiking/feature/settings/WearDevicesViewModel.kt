@@ -37,6 +37,22 @@ class WearDevicesViewModel(
     val boundDevice: StateFlow<BoundHealthDevice?> = health.boundDevice
 
     /**
+     * **最近一条健康样本**的接收时刻（epoch 毫秒）；null = 还没收到过。
+     *
+     * ⚠ 设备详情页「常态采集」卡片用它显示「最近采集时间」——
+     * **常态采集是设置项**（PRD `F-WEAR-35`）⇒ 它该在**设置里**（设备详情页），
+     * **不是**在健康数据页（那边只管看数据）。
+     */
+    private val _lastSampleAtMs = MutableStateFlow<Long?>(null)
+    val lastSampleAtMs: StateFlow<Long?> = _lastSampleAtMs.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            health.samples.collect { _lastSampleAtMs.value = it.receivedAtMs }
+        }
+    }
+
+    /**
      * 设置（隐私组的两个开关）。
      *
      * ⚠ `SettingsRepository.settings` 是 **Flow**（不是 StateFlow）⇒ 这里转成 StateFlow，

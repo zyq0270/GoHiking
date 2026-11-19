@@ -29,10 +29,6 @@
     <string name="health_day_date">%1$d/%2$d</string>
 
     <!-- F-WEAR-35：常态采集（目前未实现，开关是禁用态） -->
-    <string name="health_ambient_title">Continuous collection</string>
-    <string name="health_ambient_disabled_hint">Continuous collection is not enabled yet (background collection needs a foreground service). Data collected during recording is not affected.</string>
-    <string name="health_ambient_next_step">Once the device supports a metric, it will appear in the list above.</string>
-    <string name="health_last_sample_time">Last sample</string>
 
     <!-- Hilt 不可用（Preview / 非 App 环境）时的降级说明 -->
     <string name="health_unavailable">Health data is unavailable</string>

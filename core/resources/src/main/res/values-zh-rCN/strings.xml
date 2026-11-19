@@ -782,6 +782,13 @@
     <string name="wear_device_identifier">设备标识</string>
     <string name="wear_device_identifier_desc">MAC、序列号等标识只留在本机，不导出也不上传。</string>
     <string name="wear_capability_section">可用指标</string>
+
+    <!-- 常态采集（PRD F-WEAR-35）：**设置项** ⇒ 放在「设置 → 健康设备 → 设备详情」，
+         不是健康数据页（那边只管看数据） -->
+    <string name="wear_ambient_collect_title">常态采集</string>
+    <string name="wear_ambient_collect_disabled">常态采集尚未启用（后台采集需前台服务）。记录过程中的健康数据不受影响。</string>
+    <string name="wear_ambient_collect_next_step">设备支持相应指标后，会自动出现在「健康」页的数据列表中。</string>
+    <string name="wear_ambient_last_sample">最近采集时间</string>
     <string name="wear_capability_none_title">这台设备没有可用的健康指标</string>
     <string name="wear_capability_none_desc">它能连上，但没有能读懂的健康数据。</string>
     <string name="wear_capability_unknown_title">还不知道这台设备支持哪些指标</string>
