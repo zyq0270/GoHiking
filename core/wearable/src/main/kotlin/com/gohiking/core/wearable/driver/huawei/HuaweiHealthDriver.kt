@@ -17,7 +17,7 @@ import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.ble.ConnectTimeouts
 import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -57,6 +57,16 @@ class HuaweiHealthDriver(
      * ⚠ 默认值 = 一个**独立的**实例（测试用）⇒ 生产路径走 Hilt 注入的**单例**。
      */
     private val deviceInfoHub: HuaweiDeviceInfoHub = HuaweiDeviceInfoHub(),
+    /**
+     * **协议级截止时间**（PRD `F-WEAR-50`）。
+     *
+     * ⚠⚠ **默认不用协程的 `withTimeout`** —— 它把定时任务挂在**全局唯一**的
+     * `kotlinx.coroutines.DefaultExecutor` 线程上 ⇒ 那根线程被第三方 SDK 卡住时
+     * （真机实测 342.9 s）**全 App 的超时一起失效** ⇒ 协议截止时间必须**自带定时线程**。
+     *
+     * ⚠ **可注入** ⇒ 单测能换成**虚拟时钟**实现。
+     */
+    private val deadline: HuaweiDeadline = HuaweiDeadline.Default,
 ) : HealthDriver {
 
     /**
@@ -133,22 +143,38 @@ class HuaweiHealthDriver(
                 issuedCredential = result.issuedAuthCode?.let { code ->
                     DeviceCredential(deviceId = device.deviceId, secret = code)
                 },
+                // ⚠ 同一个截止时间实现 ⇒ 会话层与驱动层**共用**一根定时线程
+                deadline = deadline,
             )
             // ⚠ **关联收尾**：握手只完成认证；不发这串命令，手表会一直停在
             //   「打开华为运动健康，扫描手表上的二维码添加设备」的配对界面。
             //   **失败绝不阻断连接**（能收到数据比收尾成功更重要）。
             try {
-                val outcomes = withTimeout(ASSOCIATION_TIMEOUT_MS) {
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）—— 后者挂在全局
+                //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时
+                //   **超时也会失效**（真机实测：20 s 超时迟了 343.5 s 才触发）。
+                // ⚠ 超时是**预期分支** ⇒ 返回 `null` ⇒ **不抛异常、不阻断连接**。
+                val outcomes = deadline.within(ASSOCIATION_TIMEOUT_MS, "收尾兜底") {
                     session.runAssociation(
                         accountId = accountIdProvider(),
                         deviceName = identity.deviceName,
                     )
                 }
-                val ok = outcomes.count {
-                    !it.skipped &&
-                        it.resultCode == HuaweiBusinessResponse.RESULT_CODE_SUCCESS
+                if (outcomes == null) {
+                    Timber.w(
+                        "wearable.huawei.deadline 收尾兜底超时（%d ms）⇒ 放弃收尾（不阻断连接）",
+                        ASSOCIATION_TIMEOUT_MS,
+                    )
+                } else {
+                    val ok = outcomes.count {
+                        !it.skipped &&
+                            it.resultCode == HuaweiBusinessResponse.RESULT_CODE_SUCCESS
+                    }
+                    Timber.i("wearable.huawei.tail done steps=%d ok=%d", outcomes.size, ok)
                 }
-                Timber.i("wearable.huawei.tail done steps=%d ok=%d", outcomes.size, ok)
+            } catch (e: CancellationException) {
+                // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                throw e
             } catch (e: Exception) {
                 // ⚠ 超时 / 任意异常都吞掉：连接照常用（链路已通）
                 Timber.w(e, "wearable.huawei.fail 关联收尾失败（不阻断连接）")
@@ -167,9 +193,16 @@ class HuaweiHealthDriver(
             var official: HuaweiCapabilityMap.CapabilityReport? = null
             try {
                 // ⚠ 两轮（先 1+7，再官方那 26 个）⇒ 每轮最多 3 s ⇒ 封顶给 4 倍
-                withTimeout(HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 4) {
-                    official = session.queryOfficialCapabilities()
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）⇒ 不依赖全局定时器线程
+                official = deadline.within(
+                    HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 4,
+                    "能力位图",
+                ) {
+                    session.queryOfficialCapabilities()
                 }
+            } catch (e: CancellationException) {
+                // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                throw e
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 能力位图查询失败（不阻断连接）")
             }
@@ -182,8 +215,23 @@ class HuaweiHealthDriver(
             //   拉到的样本**先放进会话缓冲** ⇒ 上层订阅样本流时立刻能拿到。
             //   ⚠ **失败绝不阻断连接**（与关联收尾同一口径）。
             try {
-                val fetched = withTimeout(FETCH_TOTAL_TIMEOUT_MS) { session.fetchRecentSamples() }
-                session.offerFetchedSamples(fetched)
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）⇒ 不依赖全局定时器线程
+                // ⚠ 超时 ⇒ 返回 `null` ⇒ **不抛异常**（与旧实现的 `withTimeout` 等价：
+                //   旧实现抛 `TimeoutCancellationException`，被下面的 catch 吞掉）。
+                val fetched = deadline.within(FETCH_TOTAL_TIMEOUT_MS, "取数整轮") {
+                    session.fetchRecentSamples()
+                }
+                if (fetched == null) {
+                    Timber.w(
+                        "wearable.huawei.deadline 取数整轮超时（%d ms）⇒ 放弃这一轮（不阻断连接）",
+                        FETCH_TOTAL_TIMEOUT_MS,
+                    )
+                } else {
+                    session.offerFetchedSamples(fetched)
+                }
+            } catch (e: CancellationException) {
+                // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                throw e
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
             }

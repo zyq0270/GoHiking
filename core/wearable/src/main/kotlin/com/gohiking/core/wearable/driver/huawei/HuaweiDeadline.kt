@@ -1,0 +1,248 @@
+package com.gohiking.core.wearable.driver.huawei
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * **协议级截止时间**（华为驱动专用）—— **不再依赖全局定时器线程**。
+ *
+ * ## ⚠⚠ 为什么必须自己带一根定时线程（PRD `F-WEAR-50`）
+ *
+ * `kotlinx.coroutines` 的 `withTimeout` / `withTimeoutOrNull` 把定时任务挂在**当前上下文的
+ * `ContinuationInterceptor`** 上；`Dispatchers.IO` / `Dispatchers.Default` **都不是 `Delay`**
+ * ⇒ 统一回落到**全局唯一**的 `kotlinx.coroutines.DefaultExecutor` 线程。
+ *
+ * 真机实证（2026-11-19，案卷 §3.22）：那根线程被高德 SDK 的 ART dex 校验**卡住 342.903 秒**
+ * ⇒ **全 App 的超时一起失效**（20 s 超时迟了 **343.5 秒**才触发）⇒ 表息屏时连接流程挂
+ * **5 分 43 秒**、取数也挂 ⇒ 违反 PRD `F-WEAR-48`「取不到就等下个周期、**不阻塞**」。
+ *
+ * ⇒ 协议级的「**最多等多久**」必须有**自己的定时线程** ⇒ 与任何派发器 / 主线程 /
+ * 全局线程**都无关**。
+ *
+ * ## 语义
+ *
+ * - **到点** ⇒ 取消 `block` 正在等的那个**挂起点**（否则协程泄漏）⇒ 返回 `null`；
+ * - **`block` 自己抛 `CancellationException`** ⇒ **原样透传**（**绝不当成「超时」吞掉**）
+ *   —— 上层取消必须原样冒上去。
+ *
+ * ## 可注入
+ *
+ * [HuaweiSession] / [HuaweiHealthDriver] 都用**构造参数**接收本接口（默认 [HuaweiDeadline.Default]）
+ * ⇒ 单测可以注入**虚拟时钟**实现（`runTest` 的 `TestDispatcher` 实现了 `Delay`）。
+ */
+interface HuaweiDeadline {
+
+    /**
+     * 在 [timeoutMs] 毫秒内跑 [block]。
+     *
+     * @param timeoutMs 预算（毫秒）。
+     * @param label 自证日志用的标签（如 `cmd=0137` / `整串`）—— 真机一眼能分清
+     *   「表没回包（等了 1.5 s）」与「定时器没被调度（等了 343 s）」。
+     * @param block 要跑的挂起块。
+     * @return `null` = **到点（超时）**；否则 = `block` 的返回值。
+     * @throws CancellationException `block` 自己抛的取消异常（**原样透传**）。
+     *
+     * ⚠ **`block` 自己也可能返回 `null`** ⇒ 此时与「超时」**返回值上不可分**
+     * ⇒ 调用点必须把两者**当成同一件事**（「没拿到东西」）—— 本仓的 5 个替换点都是如此
+     * （「表没回包」与「等超时」在协议层是同一个结论：**本步无响应**）。
+     */
+    suspend fun <T> within(
+        timeoutMs: Long,
+        label: String = DEFAULT_LABEL,
+        block: suspend () -> T,
+    ): T?
+
+    companion object {
+
+        /** 未命名标签（日志里显示成 `-`）。 */
+        const val DEFAULT_LABEL: String = "-"
+
+        /**
+         * **生产实现的定时线程名**。
+         *
+         * ⚠ **必须不是** `kotlinx.coroutines.DefaultExecutor`（那就是全局唯一的那根）⇒
+         * 单测据此防回归（见 `HuaweiDeadlineTest`）。
+         */
+        const val TIMER_THREAD_NAME: String = "wearable-huawei-deadline"
+
+        /**
+         * **生产实现**（自己的单根守护线程 ⇒ 与任何派发器无关）。
+         *
+         * ⚠ **进程内唯一**（companion 里的 `val`）⇒ 所有会话共用一根线程 ⇒
+         * **不会**随连接次数增长。
+         */
+        val Default: HuaweiDeadline = ScheduledHuaweiDeadline()
+    }
+}
+
+/**
+ * **生产实现**：自己的 `ScheduledExecutorService`（**单根守护线程**）。
+ *
+ * ## ⚠ 为什么是 `ScheduledExecutorService` 而不是协程的 `Delay`
+ *
+ * 协程的 `Delay` 只有两种来源：上下文自己的调度器，或**全局**的 `DefaultExecutor`
+ * ⇒ 后者会被第三方 SDK（高德 ART dex 校验）卡住 ⇒ **协议截止时间不能走它**。
+ * ⇒ 这里用 **JDK 原生**的定时线程 ⇒ **不依赖任何协程调度器**。
+ *
+ * ## 到点时怎么取消 `block`
+ *
+ * 1. `block` 跑在一个**子协程**里（`launch(UNDISPATCHED)` ⇒ 立刻开始执行）；
+ * 2. 定时线程到点 ⇒ `blockJob.cancel(本实现专属的标记异常)` ⇒ **挂起点被取消**
+ *    （例如 `Channel.receive()` 会立刻抛取消异常）⇒ **不泄漏协程**；
+ * 3. 调用方拿到 `null`（= 超时）。
+ *
+ * ## ⚠ `CancellationException` 怎么透传
+ *
+ * 标记异常 [HuaweiDeadlineTimeout] 带**发起方**（`owner`）：
+ *
+ * - `owner === this` ⇒ **是本实现自己到点** ⇒ 返回 `null`（超时）；
+ * - `owner !== this` ⇒ **是上层 deadline 到点把我掐了** ⇒ **原样抛出去**
+ *   （上层要靠它判定「整串超时」）。
+ *
+ * ⚠ 除此之外的 `CancellationException`（调用方取消协程等）⇒ **原样透传**，
+ * **绝不**被当成「超时」吞掉。
+ */
+class ScheduledHuaweiDeadline(
+    /** 墙钟（纳秒）；可注入 ⇒ 单测能精确断言「实际等了多久」。 */
+    private val nowNs: () -> Long = System::nanoTime,
+    /** 定时线程名（自证 + 单测断言「不是全局 DefaultExecutor」）。 */
+    private val threadName: String = HuaweiDeadline.TIMER_THREAD_NAME,
+) : HuaweiDeadline {
+
+    /**
+     * **自己的定时线程**（单根、守护）。
+     *
+     * ⚠ `Executors.newSingleThreadScheduledExecutor` **懒启动**（第一次提交任务才建线程）
+     * ⇒ 没用到截止时间时**零开销**。
+     */
+    private val scheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, threadName).apply {
+                // ⚠ 守护线程 ⇒ 不阻止 JVM / 进程退出
+                isDaemon = true
+            }
+        }
+
+    override suspend fun <T> within(
+        timeoutMs: Long,
+        label: String,
+        block: suspend () -> T,
+    ): T? {
+        val startedNs = nowNs()
+        val result = CompletableDeferred<T>()
+        // ⚠ `block` 跑在**调用方的子协程**里 ⇒ 调用方被取消时它一起被取消
+        val scope = CoroutineScope(currentCoroutineContext())
+        val blockJob: Job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                result.complete(block())
+            } catch (e: Throwable) {
+                // ⚠ 这里**必须**兜住（含 `CancellationException`）⇒ 否则子协程的失败会
+                //   往上炸、连带取消调用方 ⇒ 语义与 `withTimeout` 不同。
+                result.completeExceptionally(e)
+            }
+        }
+        val timer = scheduler.schedule(
+            { blockJob.cancel(HuaweiDeadlineTimeout(this, label)) },
+            timeoutMs.coerceAtLeast(0L),
+            TimeUnit.MILLISECONDS,
+        )
+        return try {
+            val value = result.await()
+            // ⚠ 成功也记一笔（debug 级）⇒ 真机能自证「等回包到底花了多久」
+            Timber.d(
+                "wearable.huawei.deadline %s 等待 %d ms（预算 %d ms）⇒ 完成",
+                label,
+                elapsedMs(startedNs),
+                timeoutMs,
+            )
+            value
+        } catch (e: HuaweiDeadlineTimeout) {
+            // ⚠ **不是本实现到点** ⇒ 上层 deadline 掐的 ⇒ 原样透传
+            if (e.owner !== this) throw e
+            // ⚠⚠ **自证日志**：必须打「**实际等了多久**」⇒ 真机再出现分钟级停顿时，
+            //   一眼能分清「表没回包（等了 1.5 s）」与「定时器没被调度（等了 343 s）」。
+            Timber.w(
+                "wearable.huawei.deadline %s 等待 %d ms（预算 %d ms）⇒ 超时",
+                label,
+                elapsedMs(startedNs),
+                timeoutMs,
+            )
+            null
+        } finally {
+            // ⚠ 撤掉定时任务（已经到点就不用撤）
+            timer.cancel(false)
+        }
+    }
+
+    /**
+     * **定时线程的真实名字**（自证 + 单测断言「**不是**全局 `DefaultExecutor`」）。
+     *
+     * @return 线程名；取不到时退回构造时给的名字。
+     */
+    fun timerThreadName(): String {
+        val name = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        scheduler.execute {
+            name.set(Thread.currentThread().name)
+            latch.countDown()
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return name.get() ?: threadName
+    }
+
+    /** 已经过了多少毫秒（自证日志用）。 */
+    private fun elapsedMs(startedNs: Long): Long = (nowNs() - startedNs) / 1_000_000L
+}
+
+/**
+ * **本实现自己到点**的标记异常（⚠ 用来区分「我到点」与「上层 deadline 到点」）。
+ *
+ * @property owner 发起这次超时的实现实例（`ScheduledHuaweiDeadline`）。
+ */
+internal class HuaweiDeadlineTimeout internal constructor(
+    val owner: Any,
+    val label: String,
+) : CancellationException("华为协议截止时间到期：$label")
+
+/**
+ * **墙钟预算**（**不依赖任何定时器** ⇒ 定时器线程被占住 / 进程被冻结时也能自救）。
+ *
+ * ## ⚠ 为什么还要墙钟自检
+ *
+ * 截止时间靠**定时线程** ⇒ 定时线程被第三方 SDK 卡住时它**自己也会失效**
+ * ⇒ 必须再有一条**只读时钟**的兜底：每一步**之前 / 之后**各查一次 ⇒ 超了**立刻**放弃。
+ *
+ * @param nowNs 墙钟（纳秒）；**可注入** ⇒ 单测能把墙钟「跳 10 分钟」。
+ * @param budgetMs 预算（毫秒）。
+ */
+internal class HuaweiWallClockBudget(
+    private val nowNs: () -> Long,
+    budgetMs: Long,
+) {
+
+    /** 起算点（纳秒）。 */
+    private val startNs: Long = nowNs()
+
+    /** 预算（纳秒）。 */
+    private val budgetNs: Long = budgetMs * 1_000_000L
+
+    /** 预算毫秒数（日志用）。 */
+    val budgetMs: Long = budgetMs
+
+    /** 已经超预算了？ */
+    fun expired(): Boolean = nowNs() - startNs > budgetNs
+
+    /** 已经用掉多少毫秒（自证日志用）。 */
+    fun usedMs(): Long = (nowNs() - startNs) / 1_000_000L
+}

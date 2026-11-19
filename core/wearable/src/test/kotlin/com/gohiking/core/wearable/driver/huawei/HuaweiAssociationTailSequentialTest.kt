@@ -160,6 +160,12 @@ class HuaweiAssociationTailSequentialTest {
             dataKey = DATA_KEY,
             messageOrder = HuaweiMessageOrder.PEER_SELF,
         ),
+        // ⚠⚠ **注入虚拟时钟的截止时间**（PRD `F-WEAR-50`）——
+        //   生产路径用的是**自带定时线程**的实现（`HuaweiDeadline.Default`），
+        //   而本文件断言的是 `testScheduler.currentTime`（**虚拟时间**）
+        //   ⇒ 必须注入一个同样走**虚拟时钟**的实现，**绝不**改成真实时间。
+        //   ⚠ 真实时钟的行为由 `HuaweiDeadlineTest`（`runBlocking` + 真实时钟）单独钉死。
+        deadline = VirtualHuaweiDeadline(),
     )
 
     /**

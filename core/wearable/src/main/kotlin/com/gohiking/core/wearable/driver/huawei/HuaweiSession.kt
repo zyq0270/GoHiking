@@ -10,7 +10,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
@@ -44,6 +43,22 @@ class HuaweiSession(
      * ⚠ 只有**跑过首配**才有（重连用的是旧凭据 ⇒ 没有新的可存 ⇒ null）。
      */
     override val issuedCredential: DeviceCredential? = null,
+    /**
+     * **协议级截止时间**（PRD `F-WEAR-50`）。
+     *
+     * ⚠⚠ **默认不用协程的 `withTimeout`** —— 它把定时任务挂在**全局唯一**的
+     * `kotlinx.coroutines.DefaultExecutor` 线程上 ⇒ 那根线程被第三方 SDK 卡住时
+     * （真机实测 342.9 s）**全 App 的超时一起失效** ⇒ 协议截止时间必须**自带定时线程**。
+     *
+     * ⚠ **可注入** ⇒ 单测能换成**虚拟时钟**实现（既有虚拟时钟测试因此不用改成真实时间）。
+     */
+    private val deadline: HuaweiDeadline = HuaweiDeadline.Default,
+    /**
+     * **墙钟**（纳秒）。
+     *
+     * ⚠ **可注入** ⇒ 单测能把墙钟「跳 10 分钟」来验证**墙钟预算自检**（不依赖定时器）。
+     */
+    private val nowNs: () -> Long = System::nanoTime,
 ) : DeviceSession {
 
     /**
@@ -347,6 +362,8 @@ class HuaweiSession(
      * @param endUnixSeconds 时间窗终点（unix 秒）。
      * @param maxBlocks 最多取几块（避免一次拉几百块把连接拖死）。
      * @param responseTimeoutMs 单步等回包的超时。
+     * @param totalTimeoutMs **整轮**的墙钟预算（默认 [FETCH_TOTAL_BUDGET_MS]）
+     *   —— ⚠ **不依赖任何定时器** ⇒ 定时器线程被占住时也能放弃这一轮。
      * @return 样本列表（**可能为空** —— 表侧没有数据 / 不认这个命令）。
      */
     suspend fun fetchMinuteSamples(
@@ -354,8 +371,20 @@ class HuaweiSession(
         endUnixSeconds: Long,
         maxBlocks: Int = MAX_FETCH_BLOCKS,
         responseTimeoutMs: Long = FETCH_RESPONSE_TIMEOUT_MS,
+        totalTimeoutMs: Long = FETCH_TOTAL_BUDGET_MS,
     ): List<HealthSample> {
+        // ⚠⚠ **墙钟预算**（**不依赖任何定时器**）—— 截止时间靠定时线程，
+        //   而定时线程也可能被第三方 SDK 卡住 ⇒ 必须再有一条**只读时钟**的兜底。
+        val wallClock = HuaweiWallClockBudget(nowNs, totalTimeoutMs)
         // ① 查块数
+        if (wallClock.expired()) {
+            Timber.w(
+                "wearable.huawei.deadline 取数墙钟预算耗尽：已用 %d ms（预算 %d ms）⇒ 放弃这一轮",
+                wallClock.usedMs(),
+                wallClock.budgetMs,
+            )
+            return emptyList()
+        }
         try {
             sendCommand(
                 HuaweiBusinessCommand.COMMAND_MINUTE_COUNT,
@@ -385,7 +414,14 @@ class HuaweiSession(
         val first = (count - maxBlocks).coerceAtLeast(0)
         val blocks = mutableListOf<HuaweiFetchedBlock>()
         var consecutiveMisses = 0
+        // ⚠ 墙钟预算耗尽 ⇒ 停止往下取（**已取到的块照常产出**，绝不丢弃）
+        var budgetExceeded = false
         for (index in (count - 1) downTo first) {
+            // ⚠⚠ **每一步之前**查墙钟 ⇒ 超了**立刻**放弃这一轮
+            if (wallClock.expired()) {
+                budgetExceeded = true
+                break
+            }
             val block = fetchMinuteBlock(index, responseTimeoutMs)
             if (block == null) {
                 // ⚠ **表侧没回包**（不是「回了但这一块没数据」）
@@ -406,6 +442,21 @@ class HuaweiSession(
             }
             consecutiveMisses = 0
             blocks += block
+            // ⚠⚠ **每一步之后**再查一次墙钟（这一步可能等了很久）
+            if (wallClock.expired()) {
+                budgetExceeded = true
+                break
+            }
+        }
+        if (budgetExceeded) {
+            // ⚠⚠ **自证日志**：预算耗尽 ⇒ 放弃更旧的块（**已取到的照常产出**，不编造、不丢弃）
+            Timber.w(
+                "wearable.huawei.deadline 取数墙钟预算耗尽：已用 %d ms（预算 %d ms）" +
+                    "⇒ 放弃更旧的块（已取 %d 块）",
+                wallClock.usedMs(),
+                wallClock.budgetMs,
+                blocks.size,
+            )
         }
 
         // ③ 产出样本（**按块起始秒升序** ⇒ 累计量口径与旧实现完全一致）
@@ -735,6 +786,11 @@ class HuaweiSession(
         val steps = HuaweiAssociationTail.steps(accountId = accountId, deviceName = deviceName)
         // ⚠ **当前**正在执行的步下标（整串超时时用它算「还剩几步没记账」）
         var currentPosition = 0
+        // ⚠⚠ **墙钟预算**（**不依赖任何定时器**）—— 截止时间靠定时线程，
+        //   而定时线程也可能被第三方 SDK 卡住 ⇒ 必须再有一条**只读时钟**的兜底。
+        val wallClock = HuaweiWallClockBudget(nowNs, totalTimeoutMs)
+        // ⚠ **墙钟到点时从哪一步起不再执行**（null = 没到点）
+        var wallClockStoppedAt: Int? = null
         Timber.i(
             "wearable.huawei.tail start steps=%d stepTimeout=%dms totalTimeout=%dms",
             steps.size,
@@ -742,12 +798,20 @@ class HuaweiSession(
             totalTimeoutMs,
         )
 
-        // ⚠⚠ **整串封顶**：外层 `withTimeoutOrNull` 到点就把整串掐断
+        // ⚠⚠ **整串封顶**：外层截止时间到点就把整串掐断
         //   ⇒ **表息屏（每步都等超时）也不会超过 [totalTimeoutMs]**。
-        // ⚠ 用 `withTimeoutOrNull`（不是 `withTimeout`）⇒ 超时是**预期分支**，不抛异常。
-        val finished = withTimeoutOrNull(totalTimeoutMs) {
+        // ⚠⚠ 用**自有的截止时间**（不是 `withTimeoutOrNull`）—— 后者挂在全局
+        //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时**超时也会失效**
+        //   （真机实测：20 s 超时迟了 343.5 s 才触发 ⇒ 连接流程挂 5 分 43 秒）。
+        // ⚠ 超时是**预期分支** ⇒ 返回 `null`，**不抛异常**。
+        val finished = deadline.within(totalTimeoutMs, "整串") {
             for ((position, step) in steps.withIndex()) {
                 currentPosition = position
+                // ⚠⚠ **每一步之前**查墙钟 ⇒ 超了**立刻**放弃这一轮（**不再往下发命令**）
+                if (wallClock.expired()) {
+                    wallClockStoppedAt = position
+                    break
+                }
                 // ⚠ `0x0131` 的载荷在 steps() 里只是占位（位图来自响应）
                 val payload = if (step.command == HuaweiBusinessCommand.COMMAND_SET_BITMAP) {
                     val known = bitmap
@@ -857,6 +921,12 @@ class HuaweiSession(
                         null
                     },
                 )
+                // ⚠⚠ **每一步之后**再查一次墙钟 ⇒ 这一步可能等了很久（表息屏 ⇒ 1.5 s/步）
+                //   ⇒ 超了**立刻**放弃这一轮（**不再往下发命令**）。
+                if (wallClock.expired()) {
+                    wallClockStoppedAt = position + 1
+                    break
+                }
             }
             true
         } ?: false
@@ -880,6 +950,27 @@ class HuaweiSession(
                     reason = "整串超时（等回包时被掐断）",
                 )
                 for (rest in steps.drop(cancelled + 1)) {
+                    outcomes += HuaweiAssociationOutcome(
+                        command = rest.command,
+                        resultCode = null,
+                        skipped = true,
+                        reason = "整串超时未执行",
+                    )
+                }
+            }
+        } else {
+            // ⚠⚠ **墙钟预算耗尽**（截止时间的定时线程也可能被卡住 ⇒ 只读时钟兜底）
+            //   ⇒ 剩余步骤**不再执行**（**如实记账**，绝不假装跑过）。
+            val stoppedAt = wallClockStoppedAt
+            if (stoppedAt != null) {
+                Timber.w(
+                    "wearable.huawei.deadline 整串墙钟预算耗尽：已用 %d ms（预算 %d ms）" +
+                        "⇒ 第 %d 步起不再执行",
+                    wallClock.usedMs(),
+                    wallClock.budgetMs,
+                    stoppedAt,
+                )
+                for (rest in steps.drop(stoppedAt)) {
                     outcomes += HuaweiAssociationOutcome(
                         command = rest.command,
                         resultCode = null,
@@ -930,11 +1021,13 @@ class HuaweiSession(
         timeoutMs: Long,
         logTag: String = "tail",
     ): ByteArray? = try {
-        // ⚠ 用 withTimeoutOrNull 而不是 withTimeout：超时是**预期分支**
-        //   （收尾序列不该因为表侧不回包就把整串打断）
-        withTimeoutOrNull(timeoutMs) {
-            var result: ByteArray? = null
-            while (result == null) {
+        // ⚠⚠ 用**自有的截止时间**（不是 `withTimeoutOrNull`）—— 后者挂在全局
+        //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时**超时也会失效**
+        //   （真机实测：20 s 的超时迟了 343.5 s 才触发 ⇒ 连接流程挂 5 分 43 秒）。
+        // ⚠ 超时是**预期分支**（收尾序列不该因为表侧不回包就把整串打断）⇒ 返回 `null`，**不抛异常**。
+        deadline.within(timeoutMs, "cmd=%04x".format(command)) {
+            var found: ByteArray? = null
+            while (found == null) {
                 val frame = channel.readFrame()
                 if (frame.command != command) {
                     Timber.i(
@@ -948,17 +1041,19 @@ class HuaweiSession(
                 val decrypted = decryptIfNeeded(frame)
                 if (decrypted == null) {
                     // ⚠ 解密失败 = 本步失败 ⇒ 交给调用方记 outcome
+                    //   （⚠ 返回 null = 「本步无响应」⇒ 与「超时」同一结论）
                     Timber.w("wearable.huawei.%s cmd=%04x 解密失败 ⇒ 本步无响应", logTag, command)
-                    return@withTimeoutOrNull null
+                    return@within null
                 }
                 // ⚠ 记下「这条命令**真的回过包**」⇒ 用于**经验判定**设备支持哪些能力
                 //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「要到了就算支持」）
                 respondedCommands += command
-                result = responsePayload(decrypted, command)
+                found = responsePayload(decrypted, command)
             }
-            result
+            found
         }
     } catch (e: CancellationException) {
+        // ⚠⚠ **取消必须原样透传**（上层 deadline 到点 / 调用方取消）⇒ 绝不当成「超时」吞掉
         throw e
     } catch (e: Exception) {
         // 通道断开 / 读帧异常 ⇒ 视同「没有响应」（**不阻断收尾**）
@@ -1120,8 +1215,9 @@ class HuaweiSession(
          * ## ⚠ 必须**小于**驱动侧的外层兜底（[HuaweiHealthDriver.ASSOCIATION_TIMEOUT_MS] = 20 s）
          *
          * ⇒ 逐条等回包 + 表息屏 ⇒ 最坏情况整串会顶到上限 ⇒ 这里给 **18 s**，
-         * 留 2 s 给驱动侧的 `withTimeout` 兜底 ⇒ **收尾绝不拖过 20 s**
-         * ⇒ **收尾失败绝不阻断连接**。
+         * 留 2 s 给驱动侧的外层兜底（[HuaweiHealthDriver.ASSOCIATION_TIMEOUT_MS]，
+         * ⚠⚠ 现在也是**自有的截止时间** ⇒ **不依赖全局定时器线程**）
+         * ⇒ **收尾绝不拖过 20 s** ⇒ **收尾失败绝不阻断连接**。
          */
         const val ASSOCIATION_TOTAL_TIMEOUT_MS: Long = 18_000
 
@@ -1140,6 +1236,20 @@ class HuaweiSession(
          * ⇒ 连接界面一直转 ⇒ 必须**尽早放弃**（已取到的块照常入库）。
          */
         const val MAX_CONSECUTIVE_BLOCK_MISSES: Int = 3
+
+        /**
+         * 取数**整轮**的墙钟预算（毫秒）。
+         *
+         * ## ⚠ 这是**墙钟**预算，**不依赖任何定时器**
+         *
+         * 截止时间（[HuaweiDeadline]）靠自己的定时线程 ⇒ 而那根线程也可能被第三方 SDK
+         * 卡住（真机实测 342.9 s）⇒ 必须再有一条**只读时钟**的兜底：每一步**之前 / 之后**
+         * 各查一次 ⇒ 超了**立刻**放弃这一轮（**已取到的块照常产出**，不编造、不丢弃）。
+         *
+         * ⚠ 取 **60 s**：比驱动层的外层兜底（[HuaweiHealthDriver.FETCH_TOTAL_TIMEOUT_MS]
+         * = 90 s）**短** ⇒ 会话层先放弃 ⇒ 外层兜底只在会话层整个卡死时才生效。
+         */
+        const val FETCH_TOTAL_BUDGET_MS: Long = 60_000
 
         /**
          * **能力位图探针**（`0x0103`）**单次等回包**的超时（毫秒）。
