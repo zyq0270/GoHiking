@@ -82,10 +82,17 @@ interface HealthSampleDao {
     //
     // ⚠ **可空列不参与外键检查** ⇒ 常态样本没有行程主人 ⇒ 只能**按时间范围**查。
 
-    /** 常态样本（不挂行程）按时间范围查（epoch 毫秒，闭区间），按时间轴升序。 */
+    /**
+     * 常态样本（不挂行程）按时间范围查（epoch 毫秒，闭区间），按时间轴升序。
+     *
+     * ⚠⚠ **排序同样是 `(timestamp ASC, id ASC)`** —— 理由见 [allBetween] 的说明：
+     * 窗口行的 `timestamp` = 窗口起点 ⇒ **同一窗口的多行 `timestamp` 相同**
+     * ⇒ 「**每个窗口选一行**」（PRD `F-WEAR-44` ⑰）只能靠顺序判「最新落库」
+     * ⇒ ⇒ 顺序必须确定 ⇒ `id`（自增主键 = 插入顺序 = 落库顺序）**必须进排序键**。
+     */
     @Query(
         "SELECT * FROM health_sample WHERE tripId IS NULL " +
-            "AND timestamp >= :fromMs AND timestamp <= :toMs ORDER BY timestamp ASC",
+            "AND timestamp >= :fromMs AND timestamp <= :toMs ORDER BY timestamp ASC, id ASC",
     )
     suspend fun ambientBetween(fromMs: Long, toMs: Long): List<HealthSampleEntity>
 
@@ -170,12 +177,27 @@ interface HealthSampleDao {
      * 记录期间的样本（挂在行程上）**也要**画进同一张曲线
      * ⇒ 否则用户在「记录中」测的数据在健康页的曲线上会**凭空缺一段**。
      *
+     * ## ⚠⚠⚠ 排序必须钉死成 `(timestamp ASC, id ASC)`（2026-11-19 修）
+     *
+     * ⚠ **只写 `ORDER BY timestamp ASC` 是不够的**：**窗口行的 `timestamp` = 窗口起点**
+     *   ⇒ **同一个窗口、不同来源的多行 `timestamp` 完全相同**
+     *   ⇒ 而「**每个窗口选一行**」（PRD `F-WEAR-44` ⑰）要判定「**哪一条是最新落库的**」
+     *   ⇒ ⚠ **窗口行上没有任何「落库时刻」信号**（表里只有 `timestamp` 一列时间；
+     *     `receivedAtMs` 在读库时**退回** `timestamp` ⇒ 两者恒等）
+     *   ⇒ ⇒ 「最新落库」只能靠**顺序**表达 ⇒ ⇒ **顺序必须确定**。
+     *
+     * ⇒ `id` 是**自增主键** = **插入顺序** = 落库顺序
+     *   ⇒ 加 `, id ASC` ⇒ **同一 `timestamp` 内按落库先后返回**
+     *   ⇒ ⇒ 「列表里较后的那条」**恒等于**「较晚落库的那条」⇒ 选取口径**确定**。
+     * ⚠ 少了这个 `id ASC` ⇒ SQLite 在并列行上的顺序**不作保证**（取决于查询计划 / 索引）
+     *   ⇒ 「最新落库那条」会**偶发选错** ⇒ 合计与曲线会**偶发对不上**。
+     *
      * @param fromMs 起始时刻（epoch 毫秒，含）。
      * @param toMs 结束时刻（epoch 毫秒，含）。
      */
     @Query(
         "SELECT * FROM health_sample WHERE timestamp >= :fromMs AND timestamp <= :toMs " +
-            "ORDER BY timestamp ASC",
+            "ORDER BY timestamp ASC, id ASC",
     )
     suspend fun allBetween(fromMs: Long, toMs: Long): List<HealthSampleEntity>
 
