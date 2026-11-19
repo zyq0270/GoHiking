@@ -7,12 +7,14 @@ import com.gohiking.core.wearable.domain.SampleOrigin
 import com.gohiking.core.wearable.driver.DeviceCredential
 import com.gohiking.core.wearable.driver.DeviceSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import java.security.SecureRandom
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * **华为会话**（[DeviceSession] 实现）。
@@ -59,7 +61,55 @@ class HuaweiSession(
      * ⚠ **可注入** ⇒ 单测能把墙钟「跳 10 分钟」来验证**墙钟预算自检**（不依赖定时器）。
      */
     private val nowNs: () -> Long = System::nanoTime,
+    /**
+     * **周期刷新**（[refreshSnapshot]）单步等回包的超时（毫秒）。
+     *
+     * ⚠ **可注入** ⇒ 单测能用**很短**的超时（表一条都不回时不必等 8 s）。
+     */
+    private val refreshResponseTimeoutMs: Long = FETCH_RESPONSE_TIMEOUT_MS,
+    /**
+     * **周期刷新**整轮的时限（毫秒）—— **截止时间 + 墙钟预算**都用它。
+     *
+     * ⚠ **可注入** ⇒ 单测能断言「单轮有界」。
+     */
+    private val refreshTotalBudgetMs: Long = REFRESH_TOTAL_BUDGET_MS,
 ) : DeviceSession {
+
+    /**
+     * **通道独占锁**（**协程锁**，不是 `synchronized`）。
+     *
+     * ## ⚠⚠ 为什么必须有它（PRD `F-WEAR-48` ④ / 案卷 §3.22 O1）
+     *
+     * 样本流（[samples]）与取数（`0x070A` / `0x070B`）**共用同一条帧队列**
+     * ⇒ 一旦「有订阅者」时发起取数 ⇒ **回包可能被 `samples()` 先领走**
+     * ⇒ `awaitResponseOrNull()` **永远等不到** ⇒ 又是一个「等一个永远不来的帧」。
+     *
+     * ⇒ **取数 / 收尾整轮持有**（发命令 → 等回包 → 解析，全程不让别人碰帧）
+     * ⇒ **样本流每读一帧取一次**（不长时间霸占，但取数期间读不到帧）。
+     *
+     * ⚠ **`Mutex` 是挂起的** ⇒ 等待锁时**不阻塞调度器线程**（`synchronized` 会）。
+     * ⚠ **异常路径也会释放**（`withLock` 内部是 `try/finally`）。
+     */
+    private val frameLock = Mutex()
+
+    /**
+     * **取数水位线**：上次**已经取到**的最新块的**起始秒**（表侧给的）。
+     *
+     * ⚠ **跨会话不保留**（重连 / 进程重启 ⇒ 从零开始）⇒ 因为表侧的环形缓冲会滚动
+     *   ⇒ 旧水位线在新会话里可能指向一块**已经被冲掉**的数据 ⇒ 宁可重拉
+     *   （落库层有去重键 ⇒ 重拉不会把库撑大）。
+     */
+    private var lastFetchedBlockStartSeconds: Long? = null
+
+    /**
+     * **取数水位线（记录级）**：上次已产出的**最新一条分钟记录**的时刻（毫秒；表侧时钟）。
+     *
+     * ⚠ **为什么还要这一条**：分钟块是 **48 分钟**的窗口 ⇒ 最新那块**永远是「半块」**
+     *   （表侧只报已经过去的那几分钟）⇒ 下一轮刷新时，那一块的**后半段是「新数据」**
+     *   ⇒ 只按「块起始秒」判水位线 ⇒ **这半块的新数据会被整个丢掉** ⇒
+     *   ⇒ 「这块有没有新东西」必须落到**记录级**。
+     */
+    private var lastFetchedRecordTimeMs: Long? = null
 
     /**
      * 这次会话里**表侧真的回过包**的命令（⇒ 用它判断「设备确实支持这一项」）。
@@ -158,6 +208,9 @@ class HuaweiSession(
      * @return 响应载荷（TLV 字节）；**null** = 表侧没回包 / 解不开 / 超时。
      *
      * ⚠ **只读查询**（不改变表侧状态）⇒ 可以在连接完成后安全地发。
+     *
+     * ⚠⚠ **调用方必须已持有独占锁**（或不在取数期间调用）——
+     *   它是「发命令 → 等回包」⇒ 与取数一样**会被样本流领走回包**。
      */
     suspend fun probeCapabilityBitmap(entries: List<HuaweiCapabilityQueryEntry>): ByteArray? {
         val payload = HuaweiBusinessCommand.capabilityQueryPayload(entries)
@@ -190,6 +243,14 @@ class HuaweiSession(
      */
     suspend fun queryOfficialCapabilities(
         services: List<Int> = HuaweiCommandOrder.PRIMARY_SERVICES,
+    ): HuaweiCapabilityMap.CapabilityReport? = frameLock.withLock {
+        // ⚠⚠ **整轮独占通道**（探针也是「发命令 → 等回包」⇒ 同样会被订阅者领走回包）
+        queryOfficialCapabilitiesRound(services)
+    }
+
+    /** 能力位图探针的**本体**（**调用方已持有独占锁**）。 */
+    private suspend fun queryOfficialCapabilitiesRound(
+        services: List<Int>,
     ): HuaweiCapabilityMap.CapabilityReport? {
         val report = probeCapabilityMapOf(services)
         if (report != null) return report
@@ -256,30 +317,46 @@ class HuaweiSession(
      *
      * 取数要**独占通道**（发命令 → 等回包）⇒ 若放在流的开头，它会**抢走**
      * 表侧主动推上来的帧（也可能抢走别的命令的响应）⇒
-     * ⇒ 取数在**连接阶段**（[HuaweiHealthDriver.connect]）做，结果放进
-     * [pendingSamples] 缓冲，**订阅时先一次性发出去**。
+     * ⇒ 取数在**连接阶段**（[HuaweiHealthDriver.connect]）与**周期刷新**
+     * （[refreshSnapshot]）里做，结果放进 [pendingSamples] 缓冲，**订阅时发出去**。
+     *
+     * ## ⚠⚠ 读帧**必须独占**（PRD `F-WEAR-48` ④ / 案卷 §3.22 O1）
+     *
+     * 样本流与取数**共用同一条帧队列** ⇒ 若两者同时在读 ⇒ **回包会被订阅者领走**
+     * ⇒ 取数永远等不到 ⇒ 挂死。
+     * ⇒ 这里**每读一帧**取一次 [frameLock]（取数期间读不到帧 ⇒ 回包一定是取数自己的）。
+     *
+     * ⚠⚠ **读帧绝不「占着锁去等」**：表息屏时业务命令**一律不回包**（真机实测）
+     * ⇒ 那一等就是几分钟 ⇒ **取数会被饿死** ⇒ ⇒ 改成「**看一眼 ⇒ 没有就歇一会儿**」
+     * （歇的时候**不占锁**；见 [HuaweiPeekableChannel]）。
      *
      * ⚠ **未知命令 ⇒ 只记日志、不产出样本**（不猜语义、不编造数据）。
      */
     override fun samples(): Flow<HealthSample> = flow {
-        // ① 连接阶段主动拉到的样本（缓冲里有的先发出去）
-        if (pendingSamples.isNotEmpty()) {
-            val buffered = pendingSamples.toList()
-            pendingSamples.clear()
-            Timber.i("wearable.huawei.fetch 先发缓冲样本 n=%d", buffered.size)
-            for (sample in buffered) {
-                emit(sample)
-            }
-        }
-
-        // ② 再进实时读帧循环（表侧若推送别的命令，从这里出来）
         while (true) {
+            // ⚠ ① **先把缓冲里的样本发出去**
+            //   （连接阶段拉的 + **周期刷新**拉的 —— 刷新发生在订阅之后 ⇒ 必须能补发）
+            var pending = pendingSamples.tryReceive().getOrNull()
+            while (pending != null) {
+                emit(pending)
+                pending = pendingSamples.tryReceive().getOrNull()
+            }
+
+            // ⚠ ② 再看一眼有没有帧（**不阻塞** ⇒ 不占着独占锁去等）
             val frame = try {
-                channel.readFrame()
+                readFrameForStream()
+            } catch (e: CancellationException) {
+                // ⚠⚠ **取消必须原样透传**（绝不当成「通道结束」吞掉）
+                throw e
             } catch (e: Exception) {
                 // 通道结束（对端断开 / 本地关闭）⇒ 结束流（**不抛给上层**）
                 Timber.w("wearable.huawei.fail 读取帧结束：%s", e.message)
                 return@flow
+            }
+            if (frame == null) {
+                // ⚠ **只是「暂时没有帧」**（表还没推东西）⇒ 歇一会儿再看（**不结束流**）
+                deadline.idle(SAMPLE_POLL_INTERVAL_MS)
+                continue
             }
             val decrypted = decryptIfNeeded(frame) ?: continue
             val payload = decrypted.payload()
@@ -296,21 +373,42 @@ class HuaweiSession(
     }
 
     /**
-     * **连接阶段主动拉到的样本缓冲**（等订阅时一次性发出）。
+     * **样本流读一帧**（**每帧取一次独占锁**）。
      *
-     * ⚠ 用 [CopyOnWriteArrayList]：取数（连接线程）与订阅（仓库线程）可能不同线程。
+     * @return 帧；**暂时没有帧 ⇒ null**（调用方歇一会儿再来）。
+     * @throws IOException 通道已结束（假通道 / 真实通道断开）。
      */
-    private val pendingSamples: MutableList<HealthSample> = CopyOnWriteArrayList()
+    private suspend fun readFrameForStream(): HuaweiFrame? = frameLock.withLock {
+        val peekable = channel as? HuaweiPeekableChannel
+        if (peekable != null) {
+            // ⚠ **不阻塞**：没有帧就 null ⇒ **绝不占着锁去等一个永远不来的帧**
+            peekable.tryReadFrame()
+        } else {
+            // ⚠ 回退：**阻塞读**（只在**没有「看一眼」能力**的通道上 —— 即测试用的假通道）
+            channel.readFrame()
+        }
+    }
 
     /**
-     * 把**主动拉到的**样本放进缓冲（连接阶段调用；订阅时先发出去）。
+     * **待发出的样本缓冲**（连接阶段拉到的 + **周期刷新**拉到的）。
+     *
+     * ⚠ 用 [Channel]（不是 List）⇒ 「排空」是**原子**的 ⇒ 不会与并发的
+     *   [offerFetchedSamples] 抢样本（抢丢了就永远丢了）。
+     */
+    private val pendingSamples = Channel<HealthSample>(Channel.UNLIMITED)
+
+    /**
+     * 把**主动拉到的**样本放进缓冲（连接阶段 / 周期刷新时调用；订阅时发出去）。
      *
      * ⚠ 这是「华为健康数据不走实时流」的补偿：表侧不推 ⇒ 我们主动拉 ⇒ 拉到的先缓存着。
      */
     fun offerFetchedSamples(samples: List<HealthSample>) {
         if (samples.isEmpty()) return
-        pendingSamples.addAll(samples)
-        Timber.i("wearable.huawei.fetch 缓冲样本 n=%d", samples.size)
+        var offered = 0
+        for (sample in samples) {
+            if (pendingSamples.trySend(sample).isSuccess) offered++
+        }
+        Timber.i("wearable.huawei.fetch 缓冲样本 n=%d", offered)
     }
 
     /**
@@ -364,6 +462,8 @@ class HuaweiSession(
      * @param responseTimeoutMs 单步等回包的超时。
      * @param totalTimeoutMs **整轮**的墙钟预算（默认 [FETCH_TOTAL_BUDGET_MS]）
      *   —— ⚠ **不依赖任何定时器** ⇒ 定时器线程被占住时也能放弃这一轮。
+     * @param onlyNewBlocks **只取「比上次更新」的数据**（`true` = 周期刷新；
+     *   `false` = 连接阶段那次全量）。⚠ 见 [lastFetchedBlockStartSeconds]（水位线）。
      * @return 样本列表（**可能为空** —— 表侧没有数据 / 不认这个命令）。
      */
     suspend fun fetchMinuteSamples(
@@ -372,6 +472,28 @@ class HuaweiSession(
         maxBlocks: Int = MAX_FETCH_BLOCKS,
         responseTimeoutMs: Long = FETCH_RESPONSE_TIMEOUT_MS,
         totalTimeoutMs: Long = FETCH_TOTAL_BUDGET_MS,
+        onlyNewBlocks: Boolean = false,
+    ): List<HealthSample> = frameLock.withLock {
+        // ⚠⚠ **整轮独占通道**（发命令 → 等回包 → 解析，全程不让样本流碰帧）
+        //   ⇒ 回包一定是这一轮自己的（不会被订阅者领走 ⇒ 不会「永远等不到」）。
+        fetchMinuteRound(
+            startUnixSeconds = startUnixSeconds,
+            endUnixSeconds = endUnixSeconds,
+            maxBlocks = maxBlocks,
+            responseTimeoutMs = responseTimeoutMs,
+            totalTimeoutMs = totalTimeoutMs,
+            onlyNewBlocks = onlyNewBlocks,
+        )
+    }
+
+    /** 取数的**本体**（**调用方已持有独占锁**）。 */
+    private suspend fun fetchMinuteRound(
+        startUnixSeconds: Long,
+        endUnixSeconds: Long,
+        maxBlocks: Int,
+        responseTimeoutMs: Long,
+        totalTimeoutMs: Long,
+        onlyNewBlocks: Boolean,
     ): List<HealthSample> {
         // ⚠⚠ **墙钟预算**（**不依赖任何定时器**）—— 截止时间靠定时线程，
         //   而定时线程也可能被第三方 SDK 卡住 ⇒ 必须再有一条**只读时钟**的兜底。
@@ -416,6 +538,8 @@ class HuaweiSession(
         var consecutiveMisses = 0
         // ⚠ 墙钟预算耗尽 ⇒ 停止往下取（**已取到的块照常产出**，绝不丢弃）
         var budgetExceeded = false
+        // ⚠⚠ **水位线**（只在「只取新块」时生效）：上次已经取到的位置
+        val watermark = if (onlyNewBlocks) currentWatermark() else null
         for (index in (count - 1) downTo first) {
             // ⚠⚠ **每一步之前**查墙钟 ⇒ 超了**立刻**放弃这一轮
             if (wallClock.expired()) {
@@ -441,7 +565,33 @@ class HuaweiSession(
                 continue
             }
             consecutiveMisses = 0
-            blocks += block
+            // ⚠⚠⚠ **水位线判定**（只取新块时）：
+            //   块号越大越新 ⇒ 降序取到「不比上次新」的那块 ⇒ **更旧的块一律不要** ⇒ 停。
+            //   ⚠ **但那一块本身可能还有新分钟**（最新那块永远是「半块」⇒ 48 分钟窗口只过了一部分）
+            //   ⇒ 只留「比上次那条记录还新」的分钟 ⇒ 然后停（**多取这一块用于确认**）。
+            var accepted: HuaweiFetchedBlock? = block
+            var reachedWatermark = false
+            val mark = watermark
+            if (mark != null) {
+                val start = block.startSeconds
+                val isNewer = start != null && start > mark.blockStartSeconds
+                if (!isNewer) {
+                    val kept = block.records.filter { record ->
+                        // ⚠ `timeMs` 非空 ⇒ 只要「比上次那条记录还新」就算新分钟
+                        record.timeMs > mark.recordTimeMs
+                    }
+                    accepted = if (kept.isEmpty()) null else block.copy(records = kept)
+                    reachedWatermark = true
+                    Timber.i(
+                        "wearable.huawei.fetch 到达水位线 block=%d start=%s 新分钟=%d ⇒ 停",
+                        index,
+                        start?.toString() ?: "null",
+                        kept.size,
+                    )
+                }
+            }
+            if (accepted != null) blocks += accepted
+            if (reachedWatermark) break
             // ⚠⚠ **每一步之后**再查一次墙钟（这一步可能等了很久）
             if (wallClock.expired()) {
                 budgetExceeded = true
@@ -471,6 +621,10 @@ class HuaweiSession(
             }
         }
 
+        // ⚠⚠⚠ **推进水位线**（= 本轮真正取到的位置）
+        //   ⇒ 下一轮**只取比它更新的**（⇒ 不会每次重拉全量 ⇒ 表侧只肯给 ~54~184 块）。
+        advanceWatermark(blocks)
+
         // ⚠ **日志要能自证方向**：块号范围（**新 → 旧**）+ 最新块的起始**毫秒**
         //   （⚠ **不拼绝对时间戳** ⇒ 时区 / 可读性无关）
         val newestIndex = blocks.maxOfOrNull { it.index }
@@ -485,6 +639,41 @@ class HuaweiSession(
             newestMs?.toString() ?: "-",
         )
         return samples
+    }
+
+    /** **当前的水位线**（`null` = 还没取过 ⇒ 「只取新块」等于全量）。 */
+    private fun currentWatermark(): HuaweiFetchWatermark? {
+        val blockStart = lastFetchedBlockStartSeconds ?: return null
+        return HuaweiFetchWatermark(
+            blockStartSeconds = blockStart,
+            recordTimeMs = lastFetchedRecordTimeMs ?: Long.MIN_VALUE,
+        )
+    }
+
+    /**
+     * **推进水位线**（= 本轮取到的最新块 + 最新一条分钟记录）。
+     *
+     * ⚠⚠ **只增不减** ⇒ 失败的那一轮不会把水位线**退回去**（退回去 ⇒ 下一轮重拉一遍）
+     */
+    private fun advanceWatermark(blocks: List<HuaweiFetchedBlock>) {
+        val newestBlockStart = blocks.mapNotNull { it.startSeconds }.maxOrNull()
+        if (newestBlockStart != null) {
+            val current = lastFetchedBlockStartSeconds
+            lastFetchedBlockStartSeconds = if (current == null) {
+                newestBlockStart
+            } else {
+                maxOf(current, newestBlockStart)
+            }
+        }
+        val newestRecordMs = blocks.flatMap { it.records }.maxOfOrNull { it.timeMs }
+        if (newestRecordMs != null) {
+            val current = lastFetchedRecordTimeMs
+            lastFetchedRecordTimeMs = if (current == null) {
+                newestRecordMs
+            } else {
+                maxOf(current, newestRecordMs)
+            }
+        }
     }
 
     /**
@@ -527,6 +716,91 @@ class HuaweiSession(
             endUnixSeconds = now,
             maxBlocks = maxBlocks,
         )
+    }
+
+    // ------------------------------------------------------------------ 周期刷新（F-WEAR-48 ④）
+
+    /**
+     * **本驱动支持按需刷新**（PRD `F-WEAR-48` ④）。
+     *
+     * ## ⚠⚠ 为什么**必须**是 `true`（2026-11-19 真机查实的缺口）
+     *
+     * 编排层（`:core:data` 的 `HealthRepositoryImpl.startFetchLoop`）看到 `false`
+     * ⇒ **直接 return** ⇒ **取数循环根本不存在**
+     * ⇒ 「取不到就等下个周期」**根本不存在** ⇒ 一次失败 = **之后再也不会自动重试**
+     * （只有用户手动重连）。
+     *
+     * ⚠ 华为表是「**按需查询型**」设备（连上后一次性拉历史，**不推流**）
+     * ⇒ **必须**由编排层周期性地调 [refreshSnapshot]。
+     */
+    override val supportsSnapshotRefresh: Boolean = true
+
+    /**
+     * **按需刷新一次快照**（**只取自上次以来的新块**）。
+     *
+     * ## ⚠⚠ 语义（PRD `F-WEAR-48` ④）
+     *
+     * | 项 | 口径 |
+     * |---|---|
+     * | **只取新块** | 水位线 = 上次已取到的**最新块的起始秒** ⇒ 取到「不比它新」的块就**停**（多取一块用于确认） |
+     * | **失败** | 返回 `false`，**绝不抛异常** ⇒ 编排层「等下个周期」即可 |
+     * | **单轮有界** | 截止时间（**自己的定时线程**）+ 墙钟预算（**只读时钟**）⇒ 表息屏时也能按期收手 |
+     * | **串行** | 与连接阶段那次取数、与其它任何一轮**共用一把独占锁** ⇒ 同一台设备**同一时刻只有一轮命令在飞** |
+     * | **不重复落库** | 已落过的窗口由 `:core:data` 侧的去重键挡下（**这里不管**） |
+     *
+     * @return `true` = 这一轮取到了新数据；`false` = 没取到（表息屏 / 超时 / 链路断了）。
+     */
+    override suspend fun refreshSnapshot(): Boolean {
+        // ⚠⚠ **绝不抛异常**（`DeviceSession` 的契约：失败返回 `false`）
+        return try {
+            // ⚠ **单轮有界**：截止时间（**自己的定时线程** ⇒ 不依赖全局定时器）
+            val result = deadline.within(refreshTotalBudgetMs, "刷新整轮") { refreshRound() }
+            if (result == null) {
+                // ⚠ **到点** ⇒ 取消了这一轮（表息屏 / 链路半死）⇒ 本轮没取到
+                Timber.w(
+                    "wearable.huawei.deadline 刷新整轮超时（%d ms）⇒ 放弃这一轮（等下个周期）",
+                    refreshTotalBudgetMs,
+                )
+                false
+            } else {
+                result
+            }
+        } catch (e: CancellationException) {
+            // ⚠⚠ **取消必须原样透传**（上层取消 / 整串 deadline 到点）⇒ 绝不当成「没取到」
+            throw e
+        } catch (e: Throwable) {
+            Timber.w(e, "wearable.huawei.fail 刷新失败（不抛 ⇒ 等下个周期）")
+            false
+        }
+    }
+
+    /**
+     * **刷新的一轮**（**只取新块**）。
+     *
+     * ⚠ **锁在 [fetchMinuteSamples] 里拿** ⇒ 与连接阶段那次取数**串行**
+     *   （同一台设备同一时刻只能有一轮命令在飞 —— `AmbientFetchLoop` 的 KDoc 也这么写）。
+     */
+    private suspend fun refreshRound(): Boolean {
+        val now = System.currentTimeMillis() / 1000
+        // ⚠ **查块数的窗口与连接阶段那次一致** ⇒ 表侧回的「块数」口径不变（**绝对块号**）
+        val samples = fetchMinuteSamples(
+            startUnixSeconds = now - RECENT_FETCH_DAYS * 24 * 3600L,
+            endUnixSeconds = now,
+            maxBlocks = MAX_FETCH_BLOCKS,
+            responseTimeoutMs = refreshResponseTimeoutMs,
+            totalTimeoutMs = refreshTotalBudgetMs,
+            // ⚠⚠ **只取新块**（不重拉全量）
+            onlyNewBlocks = true,
+        )
+        if (samples.isEmpty()) {
+            // ⚠ **不是错误**：表息屏 / 这一轮本来就没有新块 ⇒ 等下个周期
+            //   （编排层那边也会记一条 ⇒ 这里只记 info ⇒ 不刷 WARN）
+            Timber.i("wearable.huawei.fetch 刷新没取到新块 ⇒ 等下个周期")
+            return false
+        }
+        // ⚠ 放进缓冲 ⇒ 由样本流发出（订阅者可能早就订阅了 ⇒ 这里必须能「补发」）
+        offerFetchedSamples(samples)
+        return true
     }
 
     /**
@@ -779,6 +1053,17 @@ class HuaweiSession(
         deviceName: String,
         responseTimeoutMs: Long = ASSOCIATION_STEP_TIMEOUT_MS,
         totalTimeoutMs: Long = ASSOCIATION_TOTAL_TIMEOUT_MS,
+    ): List<HuaweiAssociationOutcome> = frameLock.withLock {
+        // ⚠⚠ **整轮独占通道**（发命令 → 等回包）⇒ 不会被样本流领走回包
+        runAssociationRound(accountId, deviceName, responseTimeoutMs, totalTimeoutMs)
+    }
+
+    /** 收尾序列的**本体**（**调用方已持有独占锁**）。 */
+    private suspend fun runAssociationRound(
+        accountId: String?,
+        deviceName: String,
+        responseTimeoutMs: Long,
+        totalTimeoutMs: Long,
     ): List<HuaweiAssociationOutcome> {
         val outcomes = mutableListOf<HuaweiAssociationOutcome>()
         // `0x0137` 响应里的位图（原始字节）—— 给 `0x0131` 用；没拿到就保持 null
@@ -1282,6 +1567,29 @@ class HuaweiSession(
         const val RECENT_FETCH_DAYS: Int = 7
 
         /**
+         * **样本流读帧的轮询间隔**（毫秒）。
+         *
+         * ## ⚠⚠ 为什么是「轮询」而不是「阻塞等一帧」
+         *
+         * 样本流与取数**共用同一条帧队列** ⇒ 取数要**独占**通道 ⇒ 样本流**每帧取一次锁**。
+         * ⇒ 若样本流拿着锁**阻塞等一帧** ⇒ 表息屏时（业务命令一律不回包，真机实测）
+         *   那一等就是**几分钟** ⇒ **取数会被饿死**（= 又一次无界等待）。
+         * ⇒ 于是改成「**看一眼 ⇒ 没有就歇一会儿 ⇒ 再看一眼**」⇒ **歇的时候不占锁**。
+         *
+         * ⚠ 200 ms ⇒ 实时帧的延迟上限约 200 ms（华为表本来就不推健康数据 ⇒ 无所谓）。
+         */
+        const val SAMPLE_POLL_INTERVAL_MS: Long = 200
+
+        /**
+         * **周期刷新**（[refreshSnapshot]）整轮的时限（毫秒）。
+         *
+         * ⚠ **单轮有界**（PRD `F-WEAR-48` ④「单轮有界」）⇒ 表息屏时也能按期收手。
+         * ⚠ **短于**连接阶段那次取数的整轮上限（[FETCH_TOTAL_BUDGET_MS] = 60 s）
+         *   ⇒ 周期刷新**不会**把链路拖成长时间占用。
+         */
+        const val REFRESH_TOTAL_BUDGET_MS: Long = 20_000
+
+        /**
          * IV 随机源（**进程内共享**；[SecureRandom] 每次新建开销大）。
          *
          * ⚠ **共用随机源 ≠ 共用 IV**：每个 IV 都重新 `nextBytes` ⇒ 不复用。
@@ -1332,6 +1640,17 @@ private fun todayStartSeconds(nowUnixSeconds: Long): Long {
         .atStartOfDay(zone)
         .toEpochSecond()
 }
+
+/**
+ * **取数水位线**（= 上次已经取到的位置；PRD `F-WEAR-48` ④）。
+ *
+ * @property blockStartSeconds 上次已取到的**最新块的起始秒**（表侧给的）。
+ * @property recordTimeMs 上次已产出的**最新一条分钟记录**的时刻（毫秒；表侧时钟）。
+ */
+private data class HuaweiFetchWatermark(
+    val blockStartSeconds: Long,
+    val recordTimeMs: Long,
+)
 
 /**
  * **已确证的业务命令表**。

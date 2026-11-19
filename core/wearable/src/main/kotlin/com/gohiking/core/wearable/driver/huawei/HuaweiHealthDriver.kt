@@ -133,6 +133,10 @@ class HuaweiHealthDriver(
                 localDeviceName = identity.deviceName,
                 // ⚠ **有 ⇒ 握手里跳过 op=0x01**（只跑 op=0x02）
                 knownAuthCode = known?.secret,
+                // ⚠⚠ **握手阶段也必须用自有的截止时间**（PRD `F-WEAR-50`）
+                //   —— `withTimeout` 挂在全局 `kotlinx.coroutines.DefaultExecutor` 上
+                //   ⇒ 那根线程被卡住时（真机 342.9 s）**握手也会挂**。
+                deadline = deadline,
             ).handshake()
             Timber.i("wearable.huawei.step done")
             val session = HuaweiSession(

@@ -25,7 +25,7 @@ import java.io.IOException
 class HuaweiRfcommChannel(
     private val transport: RfcommTransport,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) : HuaweiChannel {
+) : HuaweiChannel, HuaweiPeekableChannel {
 
     private val reader = HuaweiFrameReader()
     private val frames = Channel<HuaweiFrame>(Channel.UNLIMITED)
@@ -78,6 +78,22 @@ class HuaweiRfcommChannel(
     /** 写一帧（编码成 5A 帧字节后交给传输层）。 */
     override suspend fun writeFrame(frame: HuaweiFrame) {
         transport.write(HuaweiFrameCodec.encodeRaw(frame.payload, frame.control))
+    }
+
+    /**
+     * **不阻塞地看一眼有没有帧**（[HuaweiPeekableChannel]）。
+     *
+     * ⚠ **绝不挂起** —— 样本流靠它「看一眼 ⇒ 没有就歇一会儿」⇒
+     *   **不会拿着取数的独占锁去等一个永远不来的帧**（表息屏时能等几分钟！）。
+     *
+     * ⚠⚠ **通道已关闭 ⇒ 抛 [IOException]**（**不是**返回 null）——
+     *   「没有帧」与「通道没了」必须分得开：前者要**继续等**，后者要**结束样本流**。
+     */
+    override suspend fun tryReadFrame(): HuaweiFrame? {
+        val result = frames.tryReceive()
+        if (result.isSuccess) return result.getOrNull()
+        if (result.isClosed) throw IOException("RFCOMM 通道已关闭")
+        return null
     }
 
     /** 关闭（**幂等**、不抛异常）。 */

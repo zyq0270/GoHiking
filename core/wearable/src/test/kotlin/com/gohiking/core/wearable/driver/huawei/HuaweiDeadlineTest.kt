@@ -5,7 +5,6 @@ import com.gohiking.core.wearable.domain.HealthDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -18,7 +17,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * **协议级截止时间**（PRD `F-WEAR-50`）—— **不再依赖全局定时器线程**。
@@ -266,53 +264,6 @@ class HuaweiDeadlineTest {
 
     // ------------------------------------------------------------------ 辅助
 
-    /**
-     * **占住全局那根定时线程**（`kotlinx.coroutines.DefaultExecutor`）。
-     *
-     * ## ⚠⚠ 为什么用反射
-     *
-     * kotlinx-coroutines **1.9.0** 里 `DefaultExecutor` 是 **internal**（编译期不可见）
-     * ⇒ 只能反射拿（测试里可接受；生产代码**绝不**碰它）。
-     *
-     * ## ⚠⚠ 为什么被测代码必须在 `Dispatchers.IO` 里跑
-     *
-     * 实测：IO 上下文里 `withTimeoutOrNull(300)` 被拖到 **5 s**（定时任务挂在全局那根
-     * 线程上）；`Dispatchers.Default` **不受影响**（它有自己的延时后端）⇒ 真机走的是
-     * IO ⇒ 测试也必须走 IO ⇒ 才复现得出「超时失效」。
-     *
-     * @param gate 放行闸门（**测试结束前一定要 `countDown()`** ⇒ 否则同 JVM 的其它测试全被拖慢）。
-     * @param entered 「那根线程真的开始阻塞了」的信号。
-     * @param holdMs 那根线程被占住多久（毫秒）。
-     */
-    @OptIn(InternalCoroutinesApi::class)
-    private fun occupyGlobalTimerThread(
-        gate: CountDownLatch,
-        entered: CompletableDeferred<Unit>,
-        holdMs: Long = 5_000,
-    ) {
-        val clazz = Class.forName("kotlinx.coroutines.DefaultExecutor")
-        val instance = clazz.getField("INSTANCE").get(null)
-        val enqueue = clazz.getMethod("enqueue", Runnable::class.java)
-        // ⚠ 只有**第一个**真正跑起来的任务会占住线程（重投的那些直接返回）
-        val blocker = AtomicBoolean(false)
-        val task = Runnable {
-            if (blocker.compareAndSet(false, true)) {
-                entered.complete(Unit)
-                try {
-                    gate.await(holdMs, TimeUnit.MILLISECONDS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                }
-            }
-        }
-        // ⚠ 队列的「唤醒」有竞态（线程可能正卡在 park 的边界）⇒ 最多重投 20 次
-        repeat(20) {
-            enqueue.invoke(instance, task)
-            if (entered.isCompleted) return
-            Thread.sleep(100)
-        }
-    }
-
     /** 构造一个会话（**默认用生产截止时间** ⇒ 真实时钟）。 */
     private fun session(
         channel: HuaweiChannel,
@@ -392,26 +343,4 @@ class HuaweiDeadlineTest {
         val DATA_KEY: ByteArray = ByteArray(32) { it.toByte() }
         val SESSION_KEY: ByteArray = ByteArray(32) { (it + 1).toByte() }
     }
-}
-
-/**
- * **虚拟时钟版截止时间**（**只给既有虚拟时钟测试用**）。
- *
- * ## 为什么需要它
- *
- * `runTest` 的 `TestDispatcher` **实现了 `Delay`** ⇒ `withTimeoutOrNull` 用的是
- * **测试调度器的虚拟时间** ⇒ `testScheduler.currentTime` 会随等待推进。
- * ⇒ 既有那条「表一条都不回时整串耗时不超上限」的断言**断言的就是虚拟时间**
- * ⇒ **不能**把它改成真实时间 ⇒ 于是给它注入一个同样走**虚拟时钟**的实现。
- *
- * ⚠ **生产路径绝不用它** —— 真实设备上恰恰是「虚拟时钟」这件事不成立
- * （真机跑的是 `HuaweiDeadline.Default` ⇒ 自带定时线程）。
- */
-internal class VirtualHuaweiDeadline : HuaweiDeadline {
-
-    override suspend fun <T> within(
-        timeoutMs: Long,
-        label: String,
-        block: suspend () -> T,
-    ): T? = withTimeoutOrNull(timeoutMs) { block() }
 }

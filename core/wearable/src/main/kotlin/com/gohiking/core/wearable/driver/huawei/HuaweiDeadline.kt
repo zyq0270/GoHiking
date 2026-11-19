@@ -6,8 +6,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import timber.log.Timber
+import kotlin.coroutines.resume
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -62,6 +65,26 @@ interface HuaweiDeadline {
         label: String = DEFAULT_LABEL,
         block: suspend () -> T,
     ): T?
+
+    /**
+     * **静默地等一会儿**（**不记日志**）。
+     *
+     * ## ⚠ 为什么需要它（而不是用 [within]）
+     *
+     * 样本流的「读帧」是**轮询式**的（看一眼 ⇒ 没有就歇一会儿 ⇒ 再看一眼）
+     * ⇒ 若用 [within] 表达「歇一会儿」⇒ **每轮都会记一条日志**（到点那条还是 **WARN** 级）
+     * ⇒ 长时间跑下来就是**刷屏** ⇒ 必须有一条**静默**的等待。
+     *
+     * ⚠ **默认实现走 `delay`** ⇒ 定时任务落在**全局**那根线程上（真机被卡 ⇒ 轮询变慢）
+     *   ⇒ **只影响样本流的轮询节奏**，**不影响任何协议截止时间**
+     *   ⇒ 生产实现（[ScheduledHuaweiDeadline]）**必须覆盖它**（用自己的定时线程）。
+     *
+     * @param ms 要等的毫秒数（≤ 0 ⇒ 立刻返回）。
+     */
+    suspend fun idle(ms: Long) {
+        if (ms <= 0L) return
+        delay(ms)
+    }
 
     companion object {
 
@@ -182,6 +205,26 @@ class ScheduledHuaweiDeadline(
         } finally {
             // ⚠ 撤掉定时任务（已经到点就不用撤）
             timer.cancel(false)
+        }
+    }
+
+    /**
+     * **静默地等一会儿**（**用自己的定时线程** ⇒ 不依赖全局 `DefaultExecutor`）。
+     *
+     * ⚠ **与 [within] 的区别**：**不记日志**（样本流每轮都会歇一下 ⇒ 不能刷屏）。
+     *
+     * @param ms 要等的毫秒数（≤ 0 ⇒ 立刻返回）。
+     */
+    override suspend fun idle(ms: Long) {
+        if (ms <= 0L) return
+        suspendCancellableCoroutine<Unit> { cont ->
+            val task = scheduler.schedule(
+                { if (cont.isActive) cont.resume(Unit) },
+                ms,
+                TimeUnit.MILLISECONDS,
+            )
+            // ⚠ 协程被取消 ⇒ 撤掉定时任务（别让它白跑）
+            cont.invokeOnCancellation { task.cancel(false) }
         }
     }
 

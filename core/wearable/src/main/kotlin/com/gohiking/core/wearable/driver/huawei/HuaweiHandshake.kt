@@ -2,8 +2,6 @@ package com.gohiking.core.wearable.driver.huawei
 
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.driver.DeviceConnectionException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 import timber.log.Timber
 import java.io.IOException
 import java.security.SecureRandom
@@ -104,6 +102,16 @@ class HuaweiHandshake(
      * 不是「等成功信号」。
      */
     private val step4SettleTimeoutMs: Long = DEFAULT_STEP4_SETTLE_TIMEOUT_MS,
+    /**
+     * **协议级截止时间**（PRD `F-WEAR-50`）。
+     *
+     * ⚠⚠ **握手阶段也必须用它** —— `withTimeout` 把定时任务挂在**全局唯一**的
+     * `kotlinx.coroutines.DefaultExecutor` 线程上 ⇒ 那根线程被第三方 SDK 卡住时
+     * （真机实测 **342.9 s**）**握手也会挂**（连接界面一直转）。
+     *
+     * ⚠ **可注入** ⇒ 单测能换成**虚拟时钟**实现。
+     */
+    private val deadline: HuaweiDeadline = HuaweiDeadline.Default,
 ) {
 
     /**
@@ -522,12 +530,17 @@ class HuaweiHandshake(
                 return ""
             }
             val frame = try {
-                withTimeout(remainMs) { channel.readFrame() }
-            } catch (e: TimeoutCancellationException) {
-                Timber.i("wearable.huawei.step 0128 %s step4 超时无响应 ⇒ 视为成功", tag)
-                return ""
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）—— 后者挂在全局
+                //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时**超时也会失效**
+                //   （真机实测：20 s 的超时迟了 343.5 s 才触发 ⇒ 连接流程挂 5 分 43 秒）。
+                // ⚠ **到点返回 null**（= 没拿到帧）⇒ 这里当「step4 无响应」处理。
+                deadline.within(remainMs, "0128 step4 $tag") { channel.readFrame() }
             } catch (e: IOException) {
                 Timber.w("wearable.huawei.step 0128 %s step4 等待期间通道结束 ⇒ 视为成功", tag)
+                return ""
+            }
+            if (frame == null) {
+                Timber.i("wearable.huawei.step 0128 %s step4 超时无响应 ⇒ 视为成功", tag)
                 return ""
             }
             if (frame.command != HuaweiHiChain.DEVICE_AUTH_COMMAND) {
@@ -620,8 +633,19 @@ class HuaweiHandshake(
                 )
             }
             val frame = try {
-                withTimeout(remainMs) { channel.readFrame() }
-            } catch (e: TimeoutCancellationException) {
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）⇒ 不依赖全局定时器线程
+                //   （真机实测：那根线程被卡 342.9 s ⇒ 握手会跟着挂几分钟）。
+                // ⚠ **到点返回 null**（= 没拿到帧）⇒ 下面按「表没回包」处理。
+                deadline.within(remainMs, "握手 %s".format(hex4(expectedCommand))) {
+                    channel.readFrame()
+                }
+            } catch (e: IOException) {
+                throw DeviceConnectionException(
+                    DeviceReason.DEVICE_NOT_POWERED,
+                    "手表未响应 " + hex4(expectedCommand) + "（等待 " + timeoutMs + " ms）",
+                )
+            }
+            if (frame == null) {
                 throw DeviceConnectionException(
                     DeviceReason.DEVICE_NOT_POWERED,
                     "手表未响应 " + hex4(expectedCommand) + "（等待 " + timeoutMs + " ms）",
@@ -654,10 +678,15 @@ class HuaweiHandshake(
             val remainMs = (deadlineNs - System.nanoTime()) / 1_000_000L
             if (remainMs <= 0L) return null
             val frame = try {
-                withTimeout(remainMs) { channel.readFrame() }
-            } catch (e: TimeoutCancellationException) {
+                // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）⇒ 不依赖全局定时器线程。
+                // ⚠ **到点返回 null**（= 没拿到帧）⇒ 这里就是「软步骤没等到」。
+                deadline.within(remainMs, "握手软步骤 %s".format(hex4(expectedCommand))) {
+                    channel.readFrame()
+                }
+            } catch (e: IOException) {
                 return null
             }
+            if (frame == null) return null
             if (frame.command == expectedCommand && accept(frame)) return frame
             Timber.w(
                 "wearable.huawei.skip cmd=%04x expect=%04x len=%d",
