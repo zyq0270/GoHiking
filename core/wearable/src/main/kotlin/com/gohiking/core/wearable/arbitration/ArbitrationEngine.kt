@@ -11,7 +11,9 @@ package com.gohiking.core.wearable.arbitration
  * 送进来（§0）⇒ 口径的唯一性由既有链保证，仲裁只保证「对外只有一个值」。
  *
  * ## 三条硬红线
- * - **G2 绝不做数值平均**：融合只允许**中位数**（且默认关）。
+ * - **G2 绝不做数值平均**：融合只允许**中位数 / 最大值 / 最小值**（且默认关）——
+ *   三者**都不是算术平均**（中位数是统计学中位数，最大 / 最小是「择优」，不是「求和除以个数」）。
+ *   ⚠ 融合产出的值**自成一个来源**（[FusedSource]）⇒ 界面图例能把「汇总」单列一条。
  * - **G4 无源可用时输出空**：**绝不 0 冒充**。
  * - **G7 规则按数据类独立生效**：一个类切源不牵动别的类（每个数据类各持一份 [ArbitrationState]）。
  */
@@ -50,7 +52,13 @@ class ArbitrationEngine {
         return when (rule.strategy) {
             ArbitrationStrategy.PER_DEVICE -> perDeviceOutcome(metric, candidates, state)
             ArbitrationStrategy.EXCLUSIVE -> exclusiveOutcome(metric, candidates, rule, nowMs, state)
-            ArbitrationStrategy.FALLBACK, ArbitrationStrategy.MEDIAN_FUSE ->
+            // ⚠ 三种融合策略（取中位数 / 取最大值 / 取最小值）走**同一条**选源链
+            //   ⇒ 差别只在「最后那一步怎么合并」（见 [sharedOutcome] 里的 fuse 分支）。
+            ArbitrationStrategy.FALLBACK,
+            ArbitrationStrategy.MEDIAN_FUSE,
+            ArbitrationStrategy.MAX_FUSE,
+            ArbitrationStrategy.MIN_FUSE,
+            ->
                 sharedOutcome(metric, candidates, rule, nowMs, state)
         }
     }
@@ -152,7 +160,7 @@ class ArbitrationEngine {
         return ArbitrationOutcome(ArbitrationResult.Single(out), nextState, switchEvent = null)
     }
 
-    // --------------------------------------------------- 共享量（FALLBACK / MEDIAN_FUSE）
+    // ------------------------- 共享量（FALLBACK / MEDIAN_FUSE / MAX_FUSE / MIN_FUSE）
 
     /**
      * 共享量：按优先级取第一个**有值**且**未判定掉线**的源。
@@ -219,12 +227,19 @@ class ArbitrationEngine {
 
         val chosenUsable = chosen?.takeIf { it.isUsable(rule.switchDebounceMs, nowMs) }
 
-        // 融合：默认关；开启时取各源当前值的**中位数**；不足 2 源 ⇒ 退化为 FALLBACK；绝不做算术平均
+        // 融合：默认关；开启时按**策略**取各源当前值的
+        //   **中位数（MEDIAN_FUSE）/ 最大值（MAX_FUSE）/ 最小值（MIN_FUSE）**；
+        //   不足 2 源 ⇒ 退化为「按优先级取」；⚠ 绝不做算术平均（G2）
         val fusedValues = usable.mapNotNull { it.value }
-        val fuse = rule.strategy == ArbitrationStrategy.MEDIAN_FUSE &&
-            rule.fusionAllowed &&
-            fusedValues.size >= 2
-        val value = if (fuse) medianOf(fusedValues) else chosenUsable?.value
+        val method = rule.strategy.fusionMethod
+        val fuse = method != null && rule.fusionAllowed && fusedValues.size >= 2
+        // ⚠ 融合结果（**值 + 身份**）**一起**算出来 ⇒ 值与来源**永远配得上对**
+        //   （值走中位数 / 最大值 / 最小值，身份走同一个方法的融合源）。
+        // ⚠⚠ 融合值**可以是 0**（例如手机报 0 步时取最小值）⇒ 用 **null** 判断
+        //   「有没有融合值」，**绝不用 truthy / `== 0`**（那会把 0 当成「没融合」）。
+        val fusedValue: Double? = if (fuse) method?.combineOf(fusedValues) else null
+        val fusedSource: DataSourceRef? = if (fuse) method?.fusedSource else null
+        val value = fusedValue ?: chosenUsable?.value
 
         // 报出的来源：优先是选中的源；选中源此刻无新鲜值时**保留它**（最后一次成功的源），
         // 不改报别的候选源（否则「对外只有一个源」的口径会被悄悄换掉）；
@@ -234,10 +249,19 @@ class ArbitrationEngine {
             fuse -> usable.firstOrNull()
             else -> null
         }
-        val reported = reportedCandidate?.source
-            ?: chosen?.source
-            ?: state.activeSource
-            ?: ordered.firstOrNull()?.source
+        // ⚠⚠ **融合时报出的是「融合源」这个独立身份**（[FusedSource]），不是某一个贡献源：
+        //   合并出来的那个数是**几个源共同产出的** ⇒ 挂在某个贡献源名下就是谎报来源
+        //   （界面会把「3 个源的中位数」显示成「源 A 的值」⇒ 图例没法把「汇总」单列一条；
+        //    所有者裁定 2026-11-19：「这个汇总值也算是来源的一种」）。
+        //   ⚠ **身份跟着方法走**：中位数 = `FUSED|fused||median`（⚠ 已落库 ⇒ 一个字都不许改）、
+        //     最大值 = `FUSED|fused||max`、最小值 = `FUSED|fused||min`。
+        // ⚠ **只有 fuse 分支改**：FALLBACK / EXCLUSIVE / PER_DEVICE 的报出来源**一律不变**
+        //   （融合身份**不是候选源**，绝不会进入选源 / 滞回 / 锁定那条链）。
+        val reported = fusedSource
+            ?: reportedCandidate?.source
+                ?: chosen?.source
+                ?: state.activeSource
+                ?: ordered.firstOrNull()?.source
         val out = ArbitratedValue(
             metric = metric,
             value = value,
@@ -259,8 +283,14 @@ class ArbitrationEngine {
             previousSource = if (switched) state.activeSource else state.previousSource,
         )
         // 首次锁定：第一次拿到有效值就把该源锁住（整个记录期不回退）
-        if (rule.freezeOnFirstValid && state.frozenSource == null && value != null) {
-            nextState = nextState.copy(frozenSource = reported, frozenAtMs = nowMs)
+        // ⚠ 锁定的必须是**贡献源**（真实候选），不能是融合身份：
+        //   融合身份**不是候选源** ⇒ 锁上去后 [frozenOutcome] 再也匹配不到任何候选
+        //   ⇒ 整个记录期的值会被锁成空。
+        //   （今天所有「首次锁定」的数据类都禁止融合 ⇒ 走不到这里；但这条约束要写死，
+        //    别等哪天放开融合时踩坑。）
+        val freezeTarget = chosenUsable?.source ?: reportedCandidate?.source
+        if (rule.freezeOnFirstValid && state.frozenSource == null && value != null && freezeTarget != null) {
+            nextState = nextState.copy(frozenSource = freezeTarget, frozenAtMs = nowMs)
         }
 
         val switchEvent = if (switched) {
@@ -371,5 +401,21 @@ class ArbitrationEngine {
         } else {
             (sorted[size / 2 - 1] + sorted[size / 2]) / 2.0
         }
+    }
+
+    /**
+     * 按**融合方法**取合并值（⚠ 三个方法**都不是算术平均**，G2）。
+     *
+     * - [FusionMethod.MEDIAN]：中位数（既有口径）；
+     * - [FusionMethod.MAX]：最大值 ⇒ **某个源不报数 / 报 0 时取那个真实值**
+     *   （真机实证 2026-11-19：手机放桌上报 0 步 ⇒ 中位数 == 平均值 ⇒ 融合值 ≈ 手表的一半）；
+     * - [FusionMethod.MIN]：最小值 ⇒ 取**最保守**的那个。
+     *
+     * ⚠ 调用方保证列表**非空**（融合只在可用源 ≥ 2 时发生）⇒ 这里不会抛异常。
+     */
+    private fun FusionMethod.combineOf(values: List<Double>): Double = when (this) {
+        FusionMethod.MEDIAN -> medianOf(values)
+        FusionMethod.MAX -> values.max()
+        FusionMethod.MIN -> values.min()
     }
 }

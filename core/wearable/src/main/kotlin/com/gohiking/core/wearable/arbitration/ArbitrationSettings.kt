@@ -52,7 +52,7 @@ data class ArbitrationOverride(
     /** 首次拿到有效值后是否**冻结**该源（可累加量必须冻结）；null ⇒ 沿用缺省。 */
     val freezeOnFirstValid: Boolean? = null,
 
-    /** 是否允许**融合**（多源中位数）；null ⇒ 沿用缺省。 */
+    /** 是否允许**融合**（多源中位数 / 最大值 / 最小值）；null ⇒ 沿用缺省。 */
     val fusionAllowed: Boolean? = null,
 
     /**

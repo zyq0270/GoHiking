@@ -318,7 +318,10 @@ class ArbitrationEngineTest {
         val value = outcome.values.single().value!!
         assertEquals("中位数是 70", 70.0, value, 1e-9)
         assertNotEquals("绝不能是算术平均 110", 110.0, value, 1e-9)
-        assertEquals("融合仍然只有一个对外来源", ring.id, outcome.values.single().source?.id)
+        // ⚠ 融合值**自成一个来源**（所有者裁定 2026-11-19：「这个汇总值也算是来源的一种」）
+        //   ⇒ 不能再挂在某个贡献源名下（那会让界面把「3 个源的中位数」显示成「源 A 的值」）。
+        assertEquals("融合值自成一个来源", FusedSource.ID, outcome.values.single().source?.id)
+        assertNotEquals("不能挂在贡献源名下", ring.id, outcome.values.single().source?.id)
     }
 
     @Test
@@ -341,6 +344,7 @@ class ArbitrationEngineTest {
 
         assertEquals(60.0, outcome.values.single().value!!, 1e-9)
         assertEquals(ring.id, outcome.values.single().source?.id)
+        assertNotEquals("单源没有融合 ⇒ 不是融合源", FusedSource.ID, outcome.values.single().source?.id)
     }
 
     @Test
@@ -390,6 +394,227 @@ class ArbitrationEngineTest {
         )
 
         assertEquals(100.0, outcome.values.single().value!!, 1e-9)
+    }
+
+    // ------------------------------------------------ 融合源身份（2026-11-19 所有者裁定）
+
+    @Test
+    fun `融合时报出融合源身份 不是任何一个贡献源`() {
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.MEDIAN_FUSE,
+            priority = listOf(ring.id, watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+        )
+
+        val outcome = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 60.0, receivedAtMs = 1_000L),
+                candidate(watch, 80.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+        )
+
+        val source = outcome.values.single().source!!
+        assertEquals("值仍是中位数 70", 70.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("融合值自成一个来源", FusedSource.ID, source.id)
+        assertEquals(SourceKind.FUSED, source.kind)
+        assertNotEquals("不能挂在贡献源名下", ring.id, source.id)
+        assertNotEquals("不能挂在贡献源名下", watch.id, source.id)
+        assertNull("融合源不是任何一台设备", source.deviceId)
+        assertNull("融合源没有设备自述名", source.deviceName)
+    }
+
+    @Test
+    fun `融合源的显示名留空 本地化交给 UI 层`() {
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.MEDIAN_FUSE,
+            priority = listOf(ring.id, watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+        )
+
+        val outcome = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 60.0, receivedAtMs = 1_000L),
+                candidate(watch, 80.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+        )
+
+        val source = outcome.values.single().source!!
+        assertEquals("wearable 层不产出本地化文案", "", source.displayName)
+        // 落库两列：sourceId = 融合 wire 串；sourceName = null（空串归一成 null ⇒ 绝不写空串）
+        val sample = source.toSampleSource()
+        assertEquals("FUSED|fused||median", sample.sourceId)
+        assertNull("没有本地化名 ⇒ 不写显示名快照", sample.sourceName)
+    }
+
+    @Test
+    fun `融合关闭时报出来源与既有语义完全一致`() {
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.MEDIAN_FUSE,
+            priority = listOf(ring.id, watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+            fusionAllowed = false,
+        )
+
+        val outcome = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 60.0, receivedAtMs = 1_000L),
+                candidate(watch, 80.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+        )
+
+        assertEquals("融合关闭 ⇒ 仍是 FALLBACK 的那个源", ring.id, outcome.values.single().source?.id)
+        assertEquals(60.0, outcome.values.single().value!!, 1e-9)
+        assertNotEquals(FusedSource.ID, outcome.values.single().source?.id)
+    }
+
+    @Test
+    fun `其它三种策略的报出来源一律不变`() {
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "heart-rate")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1", channel = "heart-rate")
+        val candidates = listOf(
+            candidate(ring, 60.0, receivedAtMs = 1_000L),
+            candidate(watch, 80.0, receivedAtMs = 1_000L),
+        )
+
+        val fallback = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = candidates,
+            rule = customRule(
+                metric = MetricClass.HEART_RATE,
+                strategy = ArbitrationStrategy.FALLBACK,
+                priority = listOf(ring.id),
+                switchDebounceMs = 10_000L,
+                minHoldMs = 60_000L,
+            ),
+            nowMs = 1_000L,
+        )
+        assertEquals("FALLBACK 不变", ring.id, fallback.values.single().source?.id)
+        assertEquals(60.0, fallback.values.single().value!!, 1e-9)
+
+        val exclusive = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = candidates,
+            rule = customRule(
+                metric = MetricClass.HEART_RATE,
+                strategy = ArbitrationStrategy.EXCLUSIVE,
+                priority = listOf(ring.id),
+                switchDebounceMs = 10_000L,
+                minHoldMs = 60_000L,
+            ),
+            nowMs = 1_000L,
+        )
+        assertEquals("EXCLUSIVE 不变", ring.id, exclusive.values.single().source?.id)
+
+        val perDevice = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = candidates,
+            rule = customRule(
+                metric = MetricClass.HEART_RATE,
+                strategy = ArbitrationStrategy.PER_DEVICE,
+                switchDebounceMs = 10_000L,
+                minHoldMs = 60_000L,
+            ),
+            nowMs = 1_000L,
+        )
+        assertEquals(
+            "PER_DEVICE 不变",
+            setOf(ring.id, watch.id),
+            perDevice.values.mapNotNull { it.source?.id }.toSet(),
+        )
+        perDevice.values.forEach { value ->
+            assertNotEquals("其它策略绝不产出融合源", FusedSource.ID, value.source?.id)
+        }
+    }
+
+    @Test
+    fun `融合不改变内部状态 生效源仍是贡献源`() {
+        // ⚠ 融合只改「对外报出来的来源」；选源 / 滞回 / 切源事件那条链**照旧走贡献源**
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.MEDIAN_FUSE,
+            priority = listOf(ring.id, watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+        )
+
+        val outcome = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 60.0, receivedAtMs = 1_000L),
+                candidate(watch, 80.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+        )
+
+        assertEquals("内部生效源仍是贡献源", ring.id, outcome.state.activeSourceId)
+        assertNotEquals(FusedSource.ID, outcome.state.activeSourceId)
+    }
+
+    @Test
+    fun `首次锁定锁的是贡献源 不是融合身份`() {
+        // ⚠ 融合身份**不是候选源** ⇒ 锁上去后 [frozenOutcome] 再也匹配不到任何候选
+        //   ⇒ 整个记录期的值会被锁成空。（今天禁止融合的数据类走不到这里，但约束要写死。）
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1")
+        val watch = wearableSource(vendorId = "huawei-watch", deviceId = "watch-1")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.MEDIAN_FUSE,
+            priority = listOf(ring.id, watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+            freezeOnFirstValid = true,
+        )
+
+        val first = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 60.0, receivedAtMs = 1_000L),
+                candidate(watch, 80.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+        )
+
+        assertEquals("锁定的是贡献源", ring.id, first.state.frozenSource?.id)
+        assertNotEquals(FusedSource.ID, first.state.frozenSource?.id)
+
+        // 锁定后仍能取到值（不会因为锁了融合身份而锁成空）
+        val later = engine.arbitrate(
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(
+                candidate(ring, 70.0, receivedAtMs = 2_000L),
+                candidate(watch, 90.0, receivedAtMs = 2_000L),
+            ),
+            rule = rule,
+            nowMs = 2_000L,
+            state = first.state,
+        )
+        assertNotNull("锁定后不能锁成空", later.values.single().value)
+        assertEquals(70.0, later.values.single().value!!, 1e-9)
     }
 
     // --------------------------------------------------------------- EXCLUSIVE
@@ -595,6 +820,8 @@ class ArbitrationEngineTest {
         listOf(
             ArbitrationStrategy.FALLBACK,
             ArbitrationStrategy.MEDIAN_FUSE,
+            ArbitrationStrategy.MAX_FUSE,
+            ArbitrationStrategy.MIN_FUSE,
             ArbitrationStrategy.EXCLUSIVE,
             ArbitrationStrategy.PER_DEVICE,
         ).forEach { strategy ->

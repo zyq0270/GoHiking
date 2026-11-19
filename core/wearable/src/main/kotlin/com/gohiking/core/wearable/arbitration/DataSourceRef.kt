@@ -6,12 +6,14 @@ package com.gohiking.core.wearable.arbitration
  * ⚠ **手机侧有多个候选源**：气压计 / 计步器 / GPS / 融合海拔 / 气压爬升 —— 它们是**不同的传感器链**，
  * 不是同一个「手机」。⇒ 源身份必须带 [channel]；只按「设备」分会把手机的五条链混成一个源。
  *
- * @property kind 源类别：手机传感器链 / 可穿戴设备。
- * @property vendorId 厂商标识（"phone" / "jring" / "huawei-watch" / "standard-hrs"）。
- * @property deviceId 设备稳定 UUID；**手机为 null**。
+ * @property kind 源类别：手机传感器链 / 可穿戴设备 / **融合（汇总）源**（[SourceKind.FUSED]）。
+ * @property vendorId 厂商标识（"phone" / "jring" / "huawei-watch" / "standard-hrs" / "fused"）。
+ * @property deviceId 设备稳定 UUID；**手机为 null**；**融合源为 null**（它不是任何一台设备）。
  * @property deviceName 设备自述名（"HUAWEI WATCH GT 3 Pro"）—— **非本地化**，原样显示。
  * @property channel 通道标识："barometer" / "step-counter" / "gps" / "heart-rate"…
+ *   （融合源那一段是**融合方法**，见 [FusedSource]）。
  * @property displayName **本地化后**的显示名："本机气压计" / "HUAWEI WATCH GT 3 Pro"。
+ *   ⚠ **融合源留空串**（wearable 层没有 `R.string` ⇒ 本地化在 UI 层按 [kind] 做）。
  */
 data class DataSourceRef(
     val kind: SourceKind,
