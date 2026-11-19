@@ -347,6 +347,65 @@ fun List<HealthChartPoint>.splitAtGaps(): List<List<HealthChartPoint>> {
 }
 
 /**
+ * **一条要喂给 Vico 的线段**（x = 时刻、y = 值）。
+ *
+ * ## ⚠⚠ x 是 `Double`，**不是** `Float`（2026-11-19 `javap` 实测）
+ *
+ * Vico 2.1.4 的 `CartesianLayerModel.Entry.getX()` 返回 **`double`**
+ * （`LineCartesianLayerModel$Entry` 的字段是 `private final double x / y`）⇒
+ * epoch 毫秒（~1.795e12）在 `Double`（15~16 位有效数字）下**精度绰绰有余**
+ * ⇒ **不需要**「把 x 减去一个基准时刻」那种偏移（那是 `Float` 方案的做法，本仓库不用）。
+ *
+ * @property xs 该段的 x（**测量时刻**，epoch 毫秒；时间升序）。
+ * @property ys 该段的 y（数值；与 [xs] 一一对应）。
+ */
+data class HealthChartSeries(
+    val xs: List<Double>,
+    val ys: List<Double>,
+)
+
+/**
+ * **把点序列变成「喂给 Vico 的线段列表」**（纯逻辑 ⇒ 可 JVM 单测）。
+ *
+ * ## ⚠⚠⚠ 为什么必须是「**一个** `lineSeries { }` 里放**多条** `series(...)`」
+ *
+ * ⚠⚠ **Vico 2.1.4 的硬约束**（2026-11-19 `javap` 实测，字节码级证据）：
+ *
+ * 1. `lineSeries { … }` 是 `CartesianChartModelProducer.Transaction` 的**扩展函数**
+ *    （`LineCartesianLayerModelKt.lineSeries(Transaction, Function1<BuilderScope, Unit>)`）
+ *    ⇒ **每调用一次**就往事务里 `add` 一个 `LineCartesianLayerModel.Partial`
+ *    ⇒ **每段 = 一个「图层模型」**（`CartesianChartModel.models` 里多一项）；
+ * 2. `CartesianChart.forEachWithLayer` / `consume` 给**每个图层**分配**恰好一个**图层模型
+ *    （`models.filterIsInstance<LineCartesianLayerModel>().firstOrNull()` 后 `models.remove(model)`）
+ *    ⇒ **图层只有 1 个时，只有 `models[0]` 会被画**，其余**全部被静默丢掉**；
+ * 3. 反过来，`LineCartesianLayerModel.BuilderScope.series(x, y)` 是**追加**语义
+ *    （`series += …`）⇒ **同一个 `lineSeries { }` 里调多次 `series(...)`**
+ *    = **同一个图层里的多条线**（`LineCartesianLayer.drawInternal` 逐条 `model.series` 画）。
+ *
+ * ⇒ ⇒ **正确写法**：**一个** `lineSeries { }` + **每段一次** `series(...)`。
+ *
+ * ## ⚠⚠ 旧写法为什么会让真机「横轴塌成一条平线」（2026-11-19 真机症状）
+ *
+ * 旧写法是「**每段一个** `lineSeries { }`」⇒ 段落变成了**多个图层模型**
+ * ⇒ 而图表只有 `rememberLineCartesianLayer()` **一个图层** ⇒ **只画第一段**：
+ * - **横轴**：范围只来自第一段 ⇒ 整天的数据被压成第一段那一小段时间（甚至只剩一个时刻）；
+ * - **曲线**：只画第一段的一两个点 ⇒ 看起来就是「贴着顶的一条平线」；
+ * - **派生量**（步数 / 活动距离 / 活动卡路里）：第一段往往**只有一个点**（11:00）
+ *   ⇒ 横轴上**只剩「11:00」一个刻度**。
+ *
+ * @param points 该指标那天的点（缺测处 `value == null`）。
+ * @return 每段一条线（时间升序；没有有效点 ⇒ 空列表）。
+ */
+fun chartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
+    points.splitAtGaps().map { segment ->
+        HealthChartSeries(
+            xs = segment.map { it.timestampMs.toDouble() },
+            // ⚠ [splitAtGaps] 保证段内**没有 null**（缺测已被切走）⇒ 这里只是防御性兜底
+            ys = segment.map { it.value ?: 0.0 },
+        )
+    }
+
+/**
  * **指标历史曲线**（Vico 形态）。
  *
  * ⚠ **与记录详情「健康数据」区块的心率曲线同款**（`F-WEAR-09`「不新增视觉语言」）：
@@ -356,6 +415,12 @@ fun List<HealthChartPoint>.splitAtGaps(): List<List<HealthChartPoint>> {
  *
  * 序列里 `value == null` 的点是**缺测** ⇒ 曲线在那里**断开**（见 [splitAtGaps]）
  * ⇒ 一眼看得出「这段时间没测」⇒ **不会**把缺测抹平成一条直线（那等于编数据）。
+ *
+ * ## ⚠⚠ 断开的每一段都要**画在同一个图层里**（2026-11-19 真机「横轴全塌」的根因）
+ *
+ * ⚠⚠ 图表只有 `rememberLineCartesianLayer()` **一个图层** ⇒ **所有段必须进同一个 `lineSeries { }`**
+ * （每段一次 `series(...)`）⇒ 否则 Vico 只会画第一段（横轴没跨度、线是平的）。
+ * ⇒ 详见 [chartSeriesOf] 的 Vico 约束说明。
  *
  * ## 为什么每个指标都要有曲线（所有者 2026-11-19 指示）
  *
@@ -374,7 +439,8 @@ fun WearMetricChart(
     heightDp: Dp = 160.dp,
 ) {
     // ⚠ 缺测处切段 ⇒ 每段一条线（Vico 2.1.4 不支持空值断线 ⇒ 自己切）
-    val segments = remember(points) { points.splitAtGaps() }
+    //   ⚠⚠ **所有段必须喂进「同一个」图层**（见 [chartSeriesOf] 的 Vico 约束说明）
+    val lines = remember(points) { chartSeriesOf(points) }
     // ⚠ **跨天时横轴要带日期**（2026-11-19 真机实测的反馈）：
     //   一天的曲线横跨「昨天 23:50 → 今天 11:28」⇒ 只写 HH:mm 会让整段看着像**昨天的数据**
     //   ⇒ 跨天就显示「MM-dd HH:mm」。
@@ -383,14 +449,18 @@ fun WearMetricChart(
     }
     val axisFormat = if (spansDays) DATE_TIME_FORMAT else HM_FORMAT
     val producer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(segments) {
+    LaunchedEffect(lines) {
+        // ⚠⚠ **一段都没有就别开事务**：Vico 的 `LineCartesianLayerModel` 至少要一条序列
+        //   ⇒ 空的 `lineSeries { }` 会抛「At least one series should be added.」
+        if (lines.isEmpty()) return@LaunchedEffect
         producer.runTransaction {
-            segments.forEach { segment ->
-                lineSeries {
-                    series(
-                        segment.map { it.timestampMs.toDouble() },
-                        segment.map { it.value ?: 0.0 },
-                    )
+            // ⚠⚠⚠ **一个 `lineSeries { }` 里放所有段**（**每段一次 `series(...)`**）
+            //   ⇒ 同一个图层里的多条线 ⇒ 一个图层就能画全 ⇒ 横轴有跨度、线有起伏。
+            // ⚠ **不要**改成「每段一个 `lineSeries { }`」⇒ 那样每段会变成**一个图层模型**，
+            //   而图表只有 `rememberLineCartesianLayer()` 一个图层 ⇒ **只画第一段**（见 [chartSeriesOf]）。
+            lineSeries {
+                lines.forEach { line ->
+                    series(x = line.xs, y = line.ys)
                 }
             }
         }
