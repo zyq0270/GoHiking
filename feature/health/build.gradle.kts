@@ -43,6 +43,9 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
+    // 健康页的**指标历史曲线**（与记录详情「健康数据」区块的心率曲线同款 ⇒ 同一视觉语言，F-WEAR-09）
+    implementation(libs.vico.compose.m3) // DEV §1.3 锁定 2.1.4（与 feature:history 同版本）
+
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit4) // 指标组装纯函数 JVM 单测

@@ -45,6 +45,7 @@ import com.gohiking.core.designsystem.component.wear.groupedByMetricGroup
 import com.gohiking.core.designsystem.component.wear.unitRes
 import com.gohiking.core.designsystem.component.wear.wearSourceLabel
 import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.arbitration.toHealthCapability
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.resources.R as CoreR
 import java.time.Instant
@@ -140,6 +141,12 @@ private fun HealthContent(
         spo2Source = wearSourceLabel(spo2Source?.sourceId, spo2Source?.sourceName),
         batterySource = wearSourceLabel(batterySource?.sourceId, batterySource?.sourceName),
         stepsSource = stepsSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
+        // ⚠ **测量时刻**：按需查询型设备（华为手表）取到的是**历史读数**
+        //   ⇒ 必须标出「这是什么时候测的」，否则界面等于骗用户（PRD §9.0.4「不冻结」的正确实现）
+        heartRateDetail = state.snapshot.heartRateAtMs?.let { measuredAtText(it) },
+        spo2Detail = state.snapshot.spo2AtMs?.let { measuredAtText(it) },
+        batteryDetail = state.snapshot.batteryAtMs?.let { measuredAtText(it) },
+        stepsDetail = stepsSample?.measuredAtMs?.let { measuredAtText(it) },
     )
     val entries = buildWearMetricEntries(
         connection = state.connection,
@@ -153,6 +160,23 @@ private fun HealthContent(
     var pendingExpanded by rememberSaveable { mutableStateOf(false) }
     // 「无数据」文字在组合期取一次（`stringResource` 不能在 LazyColumn item 的 lambda 里随便调）
     val noDataText = stringResource(CoreR.string.wear_metric_no_data)
+
+    /**
+     * 某项指标的**历史曲线点**（时间 + 值）。
+     *
+     * ⚠ 时间用**测量时刻**（设备时钟；已同步）⇒ 曲线的横轴是「什么时候测的」，
+     * **不是**「什么时候收到的」—— 对**按需查询型**设备这两者差几小时。
+     */
+    val chartPointsOf: (MetricClass) -> List<HealthChartPoint> = { metric ->
+        val capability = metric.toHealthCapability()
+        if (capability == null) {
+            emptyList()
+        } else {
+            state.history[capability].orEmpty().mapNotNull { sample ->
+                sample.value?.let { HealthChartPoint(sample.measuredAtMs ?: sample.receivedAtMs, it) }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -193,7 +217,7 @@ private fun HealthContent(
             }
         }
 
-        // —— 「当前数据」：有值的项直接铺开 ——
+        // —— 「当前数据」：有值的项直接铺开 + **每项一张历史曲线** ——
         item(key = "current-title") {
             SectionTitle(stringResource(R.string.health_current_title))
         }
@@ -210,14 +234,27 @@ private fun HealthContent(
                         modifier = Modifier.padding(horizontal = 18.dp),
                     )
                 }
-                items(
-                    items = groupEntries,
-                    key = { entry -> "current-metric-${entry.metric.name}" },
-                ) { entry ->
-                    WearMetricRow(
-                        entry = entry,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                    )
+                groupEntries.forEach { entry ->
+                    item(key = "current-metric-${entry.metric.name}") {
+                        WearMetricRow(
+                            entry = entry,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                        )
+                    }
+                    // ⚠ **每项指标一张历史曲线**（所有者 2026-11-19 指示：
+                    //   「各个指标中都应该画图展示历史数据」）
+                    //   ⇒ 对**按需查询型**设备尤其关键：一次连接就能拉到一整段历史
+                    //   （真机实测：15 块 × 48 分钟）⇒ 只显示「当前值」等于把数据浪费掉。
+                    //   ⚠ 点数不够（< 3）⇒ 不画线（两三个点连成线会误导）。
+                    val points = chartPointsOf(entry.metric)
+                    if (points.size >= MIN_CHART_POINTS) {
+                        item(key = "current-chart-${entry.metric.name}") {
+                            WearMetricChart(
+                                points = points,
+                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -421,6 +458,23 @@ private fun HealthUnavailable(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/**
+ * 「测于 HH:mm」—— **测量时刻**的副信息。
+ *
+ * ⚠ 为什么必须有它：**按需查询型设备**（华为手表）取到的是**历史读数**
+ * （健康数据不走实时流 ⇒ 只能「查计数 → 按块拉分钟数据」）
+ * ⇒ 界面上的「心率 73」**可能是十分钟前测的** ⇒ 不标时刻就是在骗用户。
+ *
+ * ⚠ 用**手机本地时区**显示（表侧时钟在关联收尾里被我们对过 ⇒ 两边时间轴可对齐）。
+ */
+@Composable
+private fun measuredAtText(atMs: Long): String {
+    val timeText = TIME_FORMAT.format(
+        Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()),
+    )
+    return stringResource(R.string.health_measured_at, timeText)
 }
 
 /** 「最近采集时间」的格式：时:分（数字中立格式，M4 i18n 校对）。 */

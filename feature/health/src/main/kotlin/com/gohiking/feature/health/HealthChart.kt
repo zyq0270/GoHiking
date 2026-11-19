@@ -1,0 +1,94 @@
+package com.gohiking.feature.health
+
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
+import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
+import com.patrykandpatrick.vico.compose.cartesian.axis.rememberStart
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
+import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
+import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
+import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
+import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * 曲线上的一点（时间 + 值）。
+ *
+ * @property timestampMs 该点的**测量时刻**（设备时钟；已同步 ⇒ 可与墙钟对齐）。
+ * @property value 数值。
+ */
+data class HealthChartPoint(
+    val timestampMs: Long,
+    val value: Double,
+)
+
+/**
+ * **指标历史曲线**（Vico 形态）。
+ *
+ * ⚠ **与记录详情「健康数据」区块的心率曲线同款**（`F-WEAR-09`「不新增视觉语言」）：
+ * 同一个 Vico 折线图、同样的横轴时间格式 ⇒ 两处看起来是**一套**东西。
+ *
+ * ## 为什么每个指标都要有曲线（所有者 2026-11-19 指示）
+ *
+ * 「**各个指标中都应该画图展示历史数据**」——
+ * 对**按需查询型**设备（华为手表）尤其关键：它的健康数据**不走实时流**
+ * ⇒ 只能「查计数 → 按块拉分钟数据」⇒ 一次就能拿到**一整段历史**
+ * ⇒ 只显示「当前值」等于**把一整天的数据浪费掉**。
+ *
+ * ⚠ **曲线上的点是历史，不是「当前」** ⇒ 界面上「当前值」那一格必须标注**测量时刻**
+ * （见 [HealthMetricEntries] 的 `detail`），否则用户会把最后一个点当成此刻的值。
+ */
+@Composable
+fun WearMetricChart(
+    points: List<HealthChartPoint>,
+    modifier: Modifier = Modifier,
+    heightDp: Dp = 160.dp,
+) {
+    val xs = points.map { it.timestampMs.toDouble() }
+    val ys = points.map { it.value }
+    val producer = remember { CartesianChartModelProducer() }
+    LaunchedEffect(points) {
+        producer.runTransaction {
+            lineSeries { series(xs, ys) }
+        }
+    }
+    CartesianChartHost(
+        chart = rememberCartesianChart(
+            rememberLineCartesianLayer(),
+            startAxis = VerticalAxis.rememberStart(),
+            bottomAxis = HorizontalAxis.rememberBottom(
+                valueFormatter = CartesianValueFormatter { _, value, _ ->
+                    Instant.ofEpochMilli(value.toLong())
+                        .atZone(ZoneId.systemDefault())
+                        .format(HM_FORMAT)
+                },
+            ),
+        ),
+        modelProducer = producer,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp),
+    )
+}
+
+/**
+ * 曲线最少点数（少于它不画曲线 —— 两三个点连成线没有意义，反而误导）。
+ *
+ * ⚠ 与记录详情「健康数据」区块的 `MIN_CHART_POINTS` 同口径。
+ */
+const val MIN_CHART_POINTS: Int = 3
+
+/** 横轴时间格式（时:分）。 */
+private val HM_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

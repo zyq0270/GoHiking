@@ -20,6 +20,9 @@
     <string name="health_empty_title">No data yet</string>
     <string name="health_empty_hint">Connect a device and collected data will appear here</string>
 
+    <!-- 测量时刻：按需查询型设备（华为手表）取到的是历史读数 ⇒ 必须标出「这是什么时候测的」 -->
+    <string name="health_measured_at">Measured at %1$s</string>
+
     <!-- F-WEAR-35：常态采集（目前未实现，开关是禁用态） -->
     <string name="health_ambient_title">Continuous collection</string>
     <string name="health_ambient_disabled_hint">Continuous collection is not enabled yet (background collection needs a foreground service). Data collected during recording is not affected.</string>

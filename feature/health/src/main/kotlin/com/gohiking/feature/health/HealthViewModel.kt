@@ -25,12 +25,15 @@ import kotlinx.coroutines.flow.stateIn
  * @property connection 连接状态（决定设备侧的数值是否可信，PRD §9.0.4）。
  * @property snapshot 实时指标快照（心率 / 血氧 / 电量 + 各自来源）。
  * @property latestSamples 每个能力**最新一条**样本（步数等不在快照里的指标靠它）。
+ * @property history 每个能力的**历史序列**（画曲线用；所有者 2026-11-19 指示
+ *   「各个指标中都应该画图展示历史数据」）。
  * @property lastSampleAtMs 最近一条样本的接收时刻（epoch 毫秒）；null = 本次进入页面后还没收到样本。
  */
 data class HealthUiState(
     val connection: HealthConnection = HealthConnection(DeviceConnectionState.IDLE),
     val snapshot: HealthSnapshot = HealthSnapshot(),
     val latestSamples: Map<HealthCapability, HealthSample> = emptyMap(),
+    val history: Map<HealthCapability, List<HealthSample>> = emptyMap(),
     val lastSampleAtMs: Long? = null,
 )
 
@@ -75,13 +78,20 @@ class HealthViewModel(
                 initialValue = emptyMap(),
             )
 
-    /** 界面状态：连接 + 快照 + 最新样本，三路合成一帧（避免中间态闪烁）。 */
+    /**
+     * 界面状态：连接 + 快照 + 最新样本 + **历史序列**，四路合成一帧（避免中间态闪烁）。
+     *
+     * ⚠ [repo.history] 是**数据层的历史缓冲**（不是本页自己攒的）——
+     * 因为华为这类**按需查询**设备是在**连接建立时**一次性把历史分钟块拉回来的
+     * ⇒ 那批数据落在「页面还没打开」的时候 ⇒ 本页自己攒（订阅 `samples` 热流）**攒不到**。
+     */
     val state: StateFlow<HealthUiState> =
-        combine(repo.connection, repo.snapshot, latestSamples) { connection, snapshot, samples ->
+        combine(repo.connection, repo.snapshot, latestSamples, repo.history) { connection, snapshot, samples, history ->
             HealthUiState(
                 connection = connection,
                 snapshot = snapshot,
                 latestSamples = samples,
+                history = history,
                 lastSampleAtMs = samples.values.maxOfOrNull { it.receivedAtMs },
             )
         }.stateIn(

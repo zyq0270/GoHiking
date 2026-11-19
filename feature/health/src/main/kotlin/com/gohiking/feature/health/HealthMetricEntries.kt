@@ -27,6 +27,10 @@ import kotlin.math.roundToInt
  * @property spo2Source 血氧来源显示名。
  * @property batterySource 电量来源显示名。
  * @property stepsSource 步数来源显示名（来自样本流的 `sourceName` 快照）。
+ * @property heartRateDetail 心率的**副信息**（已本地化；通常是「测于 11:02」），null ⇒ 不显示。
+ * @property spo2Detail 血氧的副信息（同上）。
+ * @property batteryDetail 电量的副信息（同上）。
+ * @property stepsDetail 步数的副信息（同上）。
  */
 data class MetricDisplay(
     val heartRateUnit: String? = null,
@@ -37,6 +41,10 @@ data class MetricDisplay(
     val spo2Source: String? = null,
     val batterySource: String? = null,
     val stepsSource: String? = null,
+    val heartRateDetail: String? = null,
+    val spo2Detail: String? = null,
+    val batteryDetail: String? = null,
+    val stepsDetail: String? = null,
 )
 
 /**
@@ -102,24 +110,28 @@ fun buildWearMetricEntries(
                 value = heartRate,
                 unit = display.heartRateUnit,
                 source = display.heartRateSource.takeIf { heartRate != null },
+                detail = display.heartRateDetail.takeIf { heartRate != null },
             )
             MetricClass.SPO2 -> WearMetricEntry(
                 metric = metric,
                 value = spo2,
                 unit = display.spo2Unit,
                 source = display.spo2Source.takeIf { spo2 != null },
+                detail = display.spo2Detail.takeIf { spo2 != null },
             )
             MetricClass.BATTERY -> WearMetricEntry(
                 metric = metric,
                 value = battery,
                 unit = display.batteryUnit,
                 source = display.batterySource.takeIf { battery != null },
+                detail = display.batteryDetail.takeIf { battery != null },
             )
             MetricClass.STEPS -> WearMetricEntry(
                 metric = metric,
                 value = steps,
                 unit = display.stepsUnit,
                 source = display.stepsSource.takeIf { steps != null },
+                detail = display.stepsDetail.takeIf { steps != null },
             )
             // —— 以下 9 项：当前**没有数据来源** ——
             // 设备侧（体温 / 压力 / 睡眠 / 设备信息）驱动尚未上报到快照；
