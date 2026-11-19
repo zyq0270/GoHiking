@@ -12,9 +12,14 @@ import com.gohiking.core.data.repository.HealthSummaryBySource
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.entity.HealthSampleEntity
+import com.gohiking.core.wearable.arbitration.AggregatedWindow
+import com.gohiking.core.wearable.arbitration.GranularityScenario
+import com.gohiking.core.wearable.arbitration.GranularitySettings
 import com.gohiking.core.wearable.arbitration.SampleSource
+import com.gohiking.core.wearable.arbitration.WindowAggregator
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
 import com.gohiking.core.wearable.arbitration.deviceChannel
+import com.gohiking.core.wearable.arbitration.toHealthCapability
 import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.arbitration.toSampleSource
 import com.gohiking.core.wearable.domain.DeviceConnectionState
@@ -131,56 +136,99 @@ class HealthRepositoryImpl @Inject constructor(
     override fun setRecordingActive(active: Boolean) {
         recordingActive = active
         if (!active) {
-            // ⚠ 记录结束 ⇒ 常态降采样的基准要清（否则新一段的第一条会被误判成「间隔不足」而丢掉）
-            synchronized(ambientLock) { lastAmbientPersistedAtMs.clear() }
+            // ⚠ 记录结束 ⇒ 常态落库恢复。
+            // ⚠ **聚合器的基线不清** —— `SUM_DELTA` 的基线（可累加量的累计值）跨记录期延续，
+            //   清了会让记录期前后的增量算错（少算/多算一段）。
         }
     }
 
-    /** 常态落库的锁（采集协程写、记录结束清基准 ⇒ 并发）。 */
+    /** 常态落库的锁（采集协程写、聚合器有状态 ⇒ 并发）。 */
     private val ambientLock = Any()
 
-    /** 常态降采样的基准（按「能力 + 来源」各算各的：手机与设备的样本互不挤掉）。 */
-    private val lastAmbientPersistedAtMs = mutableMapOf<String, Long>()
+    /**
+     * **常态采集的窗口聚合器**（PRD `F-WEAR-42`「落库只存聚合行」）。
+     *
+     * ## 它替代了什么
+     *
+     * 以前是「**10 秒降采样**」：每 10 秒留一条**原始样本**。
+     * ⇒ 现在是「**按窗口聚合**」：一个时间窗口留**一行聚合结果**
+     * （指标 + 聚合值 + 来源 + **窗口起止** + 最高/最低 + 样本条数）。
+     *
+     * ## 为什么窗口取 1 分钟（⚠ 与 PRD 缺省值不同，**故意**）
+     *
+     * PRD `F-WEAR-41` 定的日常缺省是 **30 分钟**；但**颗粒度可配的界面还没做**
+     * （`F-WEAR-39`）⇒ 若现在就按 30 分钟落库 ⇒ **健康页的曲线会粗 30 倍**
+     * （心率曲线一天只剩 48 个点）⇒ 比现在更差。
+     *
+     * ⇒ **先用 1 分钟**（曲线密度与现在相当，且**行数反而更少**）
+     * ⇒ **颗粒度可配的界面做出来时**，这里改成读 [GranularitySettings] 即可
+     * （[WindowAggregator] 已经支持两套场景各自可配 ⇒ 只差持久化与界面）。
+     */
+    private val ambientAggregator = WindowAggregator(
+        settings = GranularitySettings(),
+        scenario = GranularityScenario.AMBIENT,
+    )
 
     /**
      * **常态落库**（PRD `F-WEAR-35`「采到就存，不只运动时才记录」）。
      *
      * ⚠ **记录期间不写**（见 [setRecordingActive]）—— 防重复计数。
-     * ⚠ **降采样**沿用 [HealthSamplingPolicy]（10 秒一条，与记录期缓冲同一口径）
-     *   ⇒ 实时推流设备（戒指 1 Hz）不会把库撑爆。
+     * ⚠ **只存聚合行**（PRD `F-WEAR-42`）：原始样本只作聚合输入、**不落库**
+     *   ⇒ 由 [ambientAggregator] 按窗口聚合 ⇒ 每个窗口一行。
      * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
+     * ⚠ **聚合不跨源**（`F-WEAR-27`）⇒ 聚合器按 (指标 × 来源) 分桶 ⇒ 手机与设备互不混算。
      */
     private fun persistAmbientSample(sample: HealthSample) {
         if (recordingActive) return
         val value = sample.value ?: return
         if (!HealthSamplingPolicy.isPersistable(value)) return
         val source = sourceOf(sample)
-        val key = "${sample.capability.wire()}|${source.sourceId}"
-        // ⚠ **降采样用「测量时刻」**（不是接收时间）：批量拉回的样本是**一次性**到的
-        //   （实测 46 条在 2 秒内全到）⇒ 用接收时间判间隔会把它们**几乎全丢掉**。
-        val clock = HealthSamplingPolicy.downsamplingClockOf(sample)
-        synchronized(ambientLock) {
-            if (!HealthSamplingPolicy.shouldPersistByMeasured(lastPersistedAtMs = lastAmbientPersistedAtMs[key], measuredAtMs = clock)) {
-                return
-            }
-            lastAmbientPersistedAtMs[key] = clock
+        // ⚠ **只有能映射到数据类的能力才落库**（气压 / 海拔 / 爬升 / 配速 / 速度各有权威口径 ⇒ 不造第二份，D-37）
+        val metric = sample.capability.toMetricClass() ?: return
+        val capability = metric.toHealthCapability() ?: return
+        // ⚠ **用「测量时刻」**（不是接收时间）：批量拉回的样本是**一次性**到的
+        //   （实测 7 天历史在 20 秒内全到）⇒ 用接收时间会把它们**几乎全丢掉**。
+        val measuredAtMs = sample.measuredAtMs ?: sample.receivedAtMs
+
+        val finalized = synchronized(ambientLock) {
+            ambientAggregator.accept(
+                metric = metric,
+                sourceId = source.sourceId,
+                value = value,
+                timestampMs = measuredAtMs,
+            )
         }
-        val entity = HealthSampleEntity(
-            tripId = null, // 常态样本：不挂行程
-            capability = sample.capability.wire(),
-            timestamp = sample.measuredAtMs ?: sample.receivedAtMs,
-            value = value,
-            sourceId = source.sourceId,
-            sourceName = source.sourceName,
-        )
+        if (finalized.isEmpty()) {
+            // ⚠ **窗口还没结束** ⇒ 不落库（**进行中**的窗口不进库；下一个窗口的样本到来时它才定稿）
+            //   ⇒ 代价：库里最多缺**最后一个窗口**（1 分钟）⇒ 可接受。
+            return
+        }
         scope.launch(Dispatchers.IO) {
             runCatching {
-                // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
-                //   ⇒ 照落 ⇒ 同一条测量值被反复落库（库按重连次数线性膨胀）。
-                //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
                 val dao = db.healthSampleDao()
-                if (dao.existsAt(entity.capability, entity.sourceId, entity.timestamp) == 0) {
-                    dao.insert(entity)
+                for (window in finalized) {
+                    val windowValue = window.value ?: continue
+                    val entity = HealthSampleEntity(
+                        tripId = null, // 常态行：不挂行程
+                        capability = capability.wire(),
+                        // ⚠ **时间戳 = 窗口起点**（窗口内的值代表整段 ⇒ 用起点对齐「按天分组」）
+                        timestamp = window.windowStartMs,
+                        value = windowValue,
+                        sourceId = window.sourceId,
+                        sourceName = source.sourceName,
+                        windowStartMs = window.windowStartMs,
+                        windowEndMs = window.windowEndMs,
+                        minValue = window.min,
+                        maxValue = window.max,
+                        sampleCount = window.sampleCount,
+                    )
+                    // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
+                    //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
+                    //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
+                    //   ⚠ **去重键 = (能力, 来源, 窗口起点)** ⇒ 时间戳取窗口起点 ⇒ 正好对上。
+                    if (dao.existsAt(entity.capability, entity.sourceId, entity.timestamp) == 0) {
+                        dao.insert(entity)
+                    }
                 }
             }.onFailure { Timber.w(it, "健康样本常态落库失败") }
         }
