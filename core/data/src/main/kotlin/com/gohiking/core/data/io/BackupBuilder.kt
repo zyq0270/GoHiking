@@ -278,7 +278,8 @@ object BackupBuilder {
         |坐标系：所有坐标为 GCJ-02（高德坐标系）。GPX 互操作导出恒为 WGS-84，与本包无关。
         |轨迹点编码：trackPoints.fields 数组与 values 每行的列一一对应（紧凑数组编码）。
         |海拔/步数来源枚举：altitudeSource（BAROMETER_FUSED / GPS_ONLY / MANUAL_CALIBRATED）、
-        |stepSource（SENSOR_COUNTER / SENSOR_DETECTOR / ACCEL_ALGORITHM / MANUAL / UNAVAILABLE）。
+        |stepSource（SENSOR_COUNTER / SENSOR_DETECTOR / ACCEL_ALGORITHM / MANUAL / UNAVAILABLE /
+        |WEARABLE —— WEARABLE = 仲裁选中了**设备步数**，见 PRD F-WEAR-33）。
         |
         |本文件为个人运动数据，不含任何账号或设备标识。
         |开源仓库：https://github.com/hxzhang2000/GoHiking

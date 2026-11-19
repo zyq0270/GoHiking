@@ -209,6 +209,49 @@ class TripJsonRoundTripTest {
         assertEquals(82.0, bundle.health[0].value, 1e-9)
     }
 
+    /**
+     * PRD F-WEAR-25：导出的每条健康样本**带数据来源**，往返不丢。
+     *
+     * `sourceId` 是稳定标识（不含 MAC / 序列号）；`sourceName` 是显示名快照。
+     */
+    @Test
+    fun `health samples keep their data source on roundtrip`() {
+        val health = listOf(
+            HealthSampleEntity(
+                id = 0,
+                tripId = trip.id,
+                capability = "HEART_RATE",
+                timestamp = 1_758_240_723_000,
+                value = 82.0,
+                sourceId = "WEARABLE|jring|ring-1|heart-rate",
+                sourceName = "指环 3 Pro",
+            ),
+            HealthSampleEntity(
+                id = 0,
+                tripId = trip.id,
+                capability = "SPO2",
+                timestamp = 1_758_240_733_000,
+                value = 97.0,
+                sourceId = "PHONE_SENSOR|phone||spo2",
+                sourceName = "本机血氧",
+            ),
+        )
+        val envelope = TripJsonExporter.export(
+            trip = trip,
+            points = points,
+            markers = emptyList(),
+            media = emptyList(),
+            crs = "GCJ-02",
+            health = health,
+        )
+        val bundle = ImportEngine(FakeSink()).toTripBundle(envelope)
+        assertEquals(
+            listOf("WEARABLE|jring|ring-1|heart-rate", "PHONE_SENSOR|phone||spo2"),
+            bundle.health.map { it.sourceId },
+        )
+        assertEquals(listOf("指环 3 Pro", "本机血氧"), bundle.health.map { it.sourceName })
+    }
+
     /** D-78：没有健康数据的记录，健康段为 null（老备份的形态；不是空数组） */
     @Test
     fun `health section is null when the trip has no samples`() {

@@ -14,7 +14,8 @@ import org.junit.Test
  * - 没有健康数据时整段为 `null`（**不是空数组**）；
  * - 样本的 capability / 时间轴 / 数值往返一致；
  * - 多能力（心率 / 血氧）分组聚合正确（详情页的汇总据此渲染）；
- * - 老备份（没有 health 段）仍能解析。
+ * - ⭐ **数据来源往返保留**（PRD F-WEAR-25）：sourceId / sourceName 原样带回；
+ * - 老备份（没有 health 段）仍能解析；**老备份的样本没有来源字段**时填 "unknown" / null。
  */
 class HealthJsonRoundTripTest {
 
@@ -61,6 +62,15 @@ class HealthJsonRoundTripTest {
         timestamp = timestamp,
         value = value,
     )
+
+    /** 带数据来源的样本（PRD F-WEAR-25） */
+    private fun sourcedSample(
+        capability: String,
+        timestamp: Long,
+        value: Double,
+        sourceId: String,
+        sourceName: String?,
+    ) = sample(capability, timestamp, value).copy(sourceId = sourceId, sourceName = sourceName)
 
     private fun export(health: List<HealthSampleEntity>?): String {
         val envelope = TripJsonExporter.export(
@@ -149,5 +159,102 @@ class HealthJsonRoundTripTest {
         val parsed = IoParser.parse("t.json", legacy.toByteArray())
         assertTrue(parsed is ParsedFile.TripFile)
         assertNull((parsed as ParsedFile.TripFile).envelope.trip.health)
+    }
+
+    // —— 数据来源（PRD F-WEAR-25）——
+
+    @Test
+    fun `来源标识与显示名往返保留`() {
+        val sourced = listOf(
+            sourcedSample(
+                capability = "HEART_RATE",
+                timestamp = 1_758_240_723_000,
+                value = 82.0,
+                sourceId = "WEARABLE|jring|ring-1|heart-rate",
+                sourceName = "指环 3 Pro",
+            ),
+            sourcedSample(
+                capability = "HEART_RATE",
+                timestamp = 1_758_240_733_000,
+                value = 76.0,
+                sourceId = "PHONE_SENSOR|phone||heart-rate",
+                sourceName = "本机心率",
+            ),
+        )
+        val bundle = importBack(export(sourced))
+        assertEquals(
+            listOf("WEARABLE|jring|ring-1|heart-rate", "PHONE_SENSOR|phone||heart-rate"),
+            bundle.health.map { it.sourceId },
+        )
+        assertEquals(listOf("指环 3 Pro", "本机心率"), bundle.health.map { it.sourceName })
+    }
+
+    @Test
+    fun `导出的json带来源字段`() {
+        val json = export(
+            listOf(
+                sourcedSample(
+                    capability = "HEART_RATE",
+                    timestamp = 1_758_240_723_000,
+                    value = 82.0,
+                    sourceId = "WEARABLE|jring|ring-1|heart-rate",
+                    sourceName = "指环 3 Pro",
+                ),
+            ),
+        )
+        assertTrue(json.contains("\"sourceId\":\"WEARABLE|jring|ring-1|heart-rate\""))
+        assertTrue(json.contains("\"sourceName\":\"指环 3 Pro\""))
+    }
+
+    @Test
+    fun `没有来源的样本往返后是unknown与null`() {
+        val bundle = importBack(export(samples))
+        assertTrue(bundle.health.all { it.sourceId == "unknown" })
+        assertTrue(bundle.health.all { it.sourceName == null })
+    }
+
+    @Test
+    fun `老备份的样本没有来源字段仍能导入`() {
+        // 老备份的健康样本只有 capability / t / v 三个键（来源字段是后加的）
+        val legacy = """
+            {
+              "schema": "gohiking.trip",
+              "schemaVersion": "1.0",
+              "trip": {
+                "id": "trip-health",
+                "name": "老备份",
+                "startTime": "2026-01-01T08:00:00+08:00",
+                "endTime": "2026-01-01T09:00:00+08:00",
+                "status": "FINISHED",
+                "hasBarometer": false,
+                "stats": {
+                  "durationSec": 3600, "movingDurationSec": 3600, "pausedDurationSec": 0,
+                  "distanceM": 5000.0, "totalAscentM": 100.0, "totalDescentM": 90.0,
+                  "steps": 8000, "stepSource": "SENSOR_COUNTER"
+                },
+                "health": {
+                  "schema": "gohiking.health",
+                  "samples": [
+                    {"capability": "HEART_RATE", "t": 1758240723000, "v": 82.0},
+                    {"capability": "SPO2", "t": 1758240733000, "v": 97.0}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val bundle = importBack(legacy)
+        assertEquals(2, bundle.health.size)
+        assertTrue("缺来源字段的老备份应填 unknown", bundle.health.all { it.sourceId == "unknown" })
+        assertTrue("缺来源字段的老备份显示名应为 null", bundle.health.all { it.sourceName == null })
+    }
+
+    @Test
+    fun `老备份的样本来源为null时也填unknown`() {
+        // 显式写 null（而不是缺键）⇒ 同样归一成 "unknown"，不崩
+        val legacy = export(samples)
+            .replace("\"sourceId\":\"unknown\"", "\"sourceId\":null")
+        val bundle = importBack(legacy)
+        assertTrue(bundle.health.all { it.sourceId == "unknown" })
+        assertTrue(bundle.health.all { it.sourceName == null })
     }
 }

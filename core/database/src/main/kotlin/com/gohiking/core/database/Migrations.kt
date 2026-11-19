@@ -143,20 +143,35 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 /**
  * 健康数据落到「运动记录」（MIGRATION_6_7，Room v6 → v7；DEV §9.3 D-78）：
  * - 新建 health_sample 表：一条样本一行（FK → trip，CASCADE ⇒ 行程删除样本自动跟随）；
- * - 建两条索引：按行程取样本（tripId）与按时间轴排序（tripId + timestamp）。
+ * - 建三条索引：按行程取样本（tripId）、按时间轴排序（tripId + timestamp）、
+ *   按来源分组统计（tripId + capability + sourceId）。
  *
  * ⚠ trip 表**不加列** ⇒ 详情页的汇总（平均/最高/最低）在**查询时聚合**（HealthSampleDao.summaryOf）。
  * ⚠ 迁移只做「建表 + 建索引」，不动任何既有表；旧记录迁移后没有健康样本（详情页整块不显示）。
  * ⚠ 列名/类型/外键必须与 Room 生成的 7.json 逐字一致，否则运行时抛
  *   "Migration didn't properly handle ..."（tools/db-verify/verify_room_migrations.py 会复现这条校验）。
+ *
+ * ⚠ **数据来源两列**（PRD F-WEAR-25；v7 尚未发布 ⇒ 直接改 v7，不新增 v8）：
+ * - `sourceId` TEXT NOT NULL DEFAULT 'unknown'：**稳定**来源标识（不含 MAC / 序列号），
+ *   无来源时写哨兵 "unknown"；
+ * - `sourceName` TEXT：来源显示名**快照**（可空）；
+ * - ⚠ DEFAULT 必须与实体上的 `@ColumnInfo(defaultValue = "'unknown'")` **一致** ——
+ *   Room 的迁移校验会逐列比对默认值。
+ *
+ * ⚠ **`tripId` 可空**（PRD F-WEAR-35「健康数据常态采集」；v7 尚未发布 ⇒ 直接改 v7，不新增 v8）：
+ * - `tripId` TEXT（**去掉 NOT NULL**）⇒ null = 常态采集样本（不挂行程）；
+ * - ⚠ **可空列不参与外键检查**（SQLite：NULL 不等于任何值 ⇒ 外键匹配不上 ⇒ 不检查）
+ *   ⇒ 删行程**不会**动到 `tripId IS NULL` 的常态样本；行程自己的样本仍被 CASCADE 删除；
+ * - ⚠ 外键**仍是** `ON DELETE CASCADE`（非空的那部分照旧级联）。
  */
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `health_sample` (" +
                 "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
-                "`tripId` TEXT NOT NULL, `capability` TEXT NOT NULL, " +
+                "`tripId` TEXT, `capability` TEXT NOT NULL, " +
                 "`timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, " +
+                "`sourceId` TEXT NOT NULL DEFAULT 'unknown', `sourceName` TEXT, " +
                 "FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
         )
         db.execSQL(
@@ -165,6 +180,10 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_timestamp` " +
                 "ON `health_sample` (`tripId`, `timestamp`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_capability_sourceId` " +
+                "ON `health_sample` (`tripId`, `capability`, `sourceId`)",
         )
     }
 }

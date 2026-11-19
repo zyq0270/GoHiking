@@ -14,6 +14,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        // 单测用真实的 preferences DataStore（临时文件）验「写入 → 读回」；
+        // DataStore 内部会碰到 android.util.Log ⇒ 不加这个默认会抛「not mocked」。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -29,4 +35,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.javax.inject) // JSR-330 @Inject（Hilt 可识别，模块内不引 hilt-android）
     testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

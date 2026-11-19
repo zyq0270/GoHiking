@@ -232,6 +232,10 @@ object TripJsonExporter {
      *
      * 样本按设备时间轴升序输出；`capability` 存 wire 值、`t` = timestamp（epoch 毫秒）、`v` = value。
      * 设备名暂不落库（设备可能已解绑/改名，设备标识也不得导出，PRD 9.5）。
+     *
+     * ⭐ **每条样本带数据来源**（PRD F-WEAR-25）：`sourceId`（稳定标识）+ `sourceName`（显示名快照）。
+     * ⚠ `sourceId` 是**稳定标识**（`KIND|vendorId|deviceId|channel`）⇒ **不含 MAC / 序列号**
+     * （F-WEAR-18）；`sourceName` 是**快照** ⇒ 解绑 / 改名不影响历史（F-WEAR-19）。
      */
     private fun List<HealthSampleEntity>.toHealthJson(): HealthJson = HealthJson(
         schema = HealthJson.SCHEMA,
@@ -241,6 +245,8 @@ object TripJsonExporter {
                 capability = s.capability,
                 t = s.timestamp,
                 v = s.value,
+                sourceId = s.sourceId,
+                sourceName = s.sourceName,
             )
         },
     )

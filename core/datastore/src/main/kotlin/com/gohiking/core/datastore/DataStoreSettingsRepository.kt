@@ -75,6 +75,18 @@ interface SettingsRepository {
     suspend fun setWearSaveEnabled(v: Boolean)
     /** 写入绑定登记（一次写全，四个字段同属一条记录）。 */
     suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String)
+    /**
+     * 写入**长期密钥**（华为 authCode；**十六进制**小写字符串）。
+     *
+     * ⚠⚠ **这是长期密钥（可解密该设备的会话）**：只存本机、**不导出、不上传**
+     *   （备份导出是显式白名单 ⇒ 这个键不在其中）。
+     *
+     * ⚠ **只对 [deviceId] 这一台设备有效** ⇒ 换设备时随登记替换一并清掉；
+     *   **与登记里的设备对不上 ⇒ 不写**（避免把别的设备的密钥挂到当前设备上）。
+     */
+    suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String)
+    /** 清空长期密钥（换设备 / 解绑）。 */
+    suspend fun clearWearDeviceAuthCode()
     /** 清空绑定登记（解绑）。已写入行程的健康样本不受影响（F-WEAR-19）。 */
     suspend fun clearWearDevice()
     suspend fun resetToDefault() // F-SET-03
@@ -83,10 +95,14 @@ interface SettingsRepository {
 /**
  * 设置仓储实现。不用 @Inject：裸 Context 需要 @ApplicationContext 限定符（hilt 注解依赖不在本模块），
  * 由 core:data 的 AppModule @Provides + @ApplicationContext 提供（保持 DI 图单一来源）。
+ *
+ * ⚠ **主构造参数是 [DataStore] 而不是 [Context]** —— 这样 JVM 单测能直接构造一个
+ *   真实的 preferences DataStore（临时文件）来验「写入 → 读回」，不必依赖 Android 运行时。
  */
-class DataStoreSettingsRepository(private val context: Context) : SettingsRepository {
+class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : SettingsRepository {
 
-    private val store get() = context.settingsStore
+    /** 真机入口（进程内单例 DataStore，由 [preferencesDataStore] delegate 保证唯一）。 */
+    constructor(context: Context) : this(context.settingsStore)
 
     private val flow: Flow<AppSettings> = store.data
         .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
@@ -145,6 +161,8 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             wearDeviceVendor = this[stringPreferencesKey(k.WEAR_DEVICE_VENDOR)] ?: "",
             wearDeviceName = this[stringPreferencesKey(k.WEAR_DEVICE_NAME)] ?: "",
             wearDeviceIdentity = this[stringPreferencesKey(k.WEAR_DEVICE_IDENTITY)] ?: "",
+            // ⚠⚠ **长期密钥**：只存本机、不导出（备份导出是显式白名单 ⇒ 这个键不在其中）
+            wearDeviceAuthCode = this[stringPreferencesKey(k.WEAR_DEVICE_AUTH_CODE)] ?: "",
         )
     }
 
@@ -268,17 +286,45 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     }
 
     override suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String) = edit {
+        // ⚠ **换设备 ⇒ 旧设备的长期密钥对新设备无效 ⇒ 一并清掉**
+        //   （authCode 只对签发它的那台表有效；留着只会让新设备拿着别人的密钥去握手）
+        val previousId = it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)]
         it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)] = id
         it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_VENDOR)] = vendor
         it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME)] = name
         it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_IDENTITY)] = identity
+        if (previousId != null && previousId != id) {
+            it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE))
+        }
     }
 
+    /**
+     * 写入长期密钥（华为 authCode；十六进制）。
+     *
+     * ⚠ **与登记里的设备对不上 ⇒ 不写**（不把别的设备的密钥挂到当前设备上）。
+     */
+    override suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String) = edit {
+        val registeredId = it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)]
+        if (registeredId != deviceId) return@edit
+        it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE)] = authCodeHex
+    }
+
+    override suspend fun clearWearDeviceAuthCode() = edit {
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE))
+    }
+
+    /**
+     * 清空绑定登记（解绑）。
+     *
+     * ⚠⚠ **长期密钥一并清掉** —— 否则解绑后旧密钥仍留在本机（换绑别的设备时它毫无用处，
+     *   却是能解密旧设备会话的材料 ⇒ 换绑后必须清）。
+     */
     override suspend fun clearWearDevice() = edit {
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_VENDOR))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_IDENTITY))
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE))
     }
 
     /**

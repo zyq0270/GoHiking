@@ -1,7 +1,9 @@
 package com.gohiking.core.data.repository
 
+import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
+import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
@@ -104,9 +106,97 @@ interface HealthRepository {
      * - 返回 null = 该行程**没有健康样本** ⇒ UI **整块不显示**（不留空壳、不显示「—」）。
      * - 汇总值由**查询时聚合**得出（AVG / MIN / MAX），`trip` 主表不加列（§8.1）。
      * - `deviceName` 从设备登记解析；设备已解绑时为 null（**样本与统计照常返回**）。
+     *
+     * ## ⚠ 本方法是「**按能力**」的扁平视图，**不混算**（PRD F-WEAR-25）
+     *
+     * 它**委托给** [healthSummaryBySource]（唯一口径）：
+     * - 同一能力**只有一个来源** ⇒ 结果与旧口径**完全相同**；
+     * - 同一能力**有多个来源** ⇒ 取**最近仍在报的那个来源**（「当前生效源」）的统计，
+     *   **绝不**把两个来源的 avg 混成一个用户从没测过的平均值；
+     *   心率曲线也只画**同一个来源**的样本（曲线与统计同源 ⇒ 不自相矛盾）。
+     *
+     * ⚠ **要看全部来源**（多源并存的完整视图：每个来源各自的 avg/max/min/条数）⇒
+     *   用 [healthSummaryBySource]。
      */
     suspend fun healthSummary(tripId: String): HealthSummary?
+
+    /**
+     * 某次行程的**按来源分组**健康数据摘要（PRD `F-WEAR-25` / `F-WEAR-34`）。
+     *
+     * ## 返回结构
+     *
+     * `数据类 → 来源 → 统计（avg / max / min / 条数）`：
+     * - 同一个数据类有**两个来源**（手机心率 + 戒指心率）⇒ **两组**，
+     *   各自的 avg/max/min/条数**独立**（**绝不混算** —— 混出来的「平均心率」根本不存在）；
+     * - 返回**空列表** = 该行程没有健康样本。
+     *
+     * ## 每个来源还带「最近一条的时刻」
+     *
+     * [HealthSourceStat.lastAtMs] = 该来源**最后一次**在报的时刻 ⇒ 界面能回答
+     * 「这个来源还在报吗」「当前生效源是谁」（最近在报的那个）。
+     *
+     * ⚠ **这是唯一不混算的口径**；[healthSummary] 是它的扁平视图。
+     */
+    suspend fun healthSummaryBySource(tripId: String): List<HealthSummaryBySource>
+
+    /**
+     * **常态采集**样本（不挂行程；`tripId IS NULL`）按时间范围查（PRD `F-WEAR-35`）。
+     *
+     * ⚠ 常态样本**没有行程主人**（可空列不参与外键检查 ⇒ 删行程不会动它们）
+     *   ⇒ 只能**按时间范围**查。
+     *
+     * @param fromMs 起始时刻（含，epoch 毫秒）。
+     * @param toMs 结束时刻（含，epoch 毫秒）。
+     */
+    suspend fun ambientHealthSamples(fromMs: Long, toMs: Long): List<HealthAmbientSample>
 }
+
+/**
+ * 某个数据类的**按来源分组**摘要（[HealthRepository.healthSummaryBySource] 的一组）。
+ *
+ * @property capability 数据类（wire 值解析后的枚举）。
+ * @property sources 该数据类下**每个来源各自的**统计（≥1 个；多源 ⇒ 多个，互不混合）。
+ */
+data class HealthSummaryBySource(
+    val capability: HealthCapability,
+    val sources: List<HealthSourceStat>,
+)
+
+/**
+ * 某个来源在某数据类下的统计（**不混算**）。
+ *
+ * @property sourceId 来源的**稳定标识**（wire 串；不含 MAC / 序列号）。
+ * @property sourceName 来源显示名**快照**（可空：解绑 / 改名不影响已写入的数据）。
+ * @property average / max / min 该来源自己的统计；null = 没有可用样本（**绝不写 0 冒充**）。
+ * @property count 该来源在该数据类下的样本条数。
+ * @property lastAtMs 该来源**最近一条**样本的时刻（null = 没有样本）。
+ */
+data class HealthSourceStat(
+    val sourceId: String,
+    val sourceName: String?,
+    val average: Double?,
+    val max: Double?,
+    val min: Double?,
+    val count: Int,
+    val lastAtMs: Long?,
+)
+
+/**
+ * 一条**常态采集**样本（不挂行程；PRD `F-WEAR-35`）。
+ *
+ * @property capability 数据类。
+ * @property timestampMs 样本时刻（epoch 毫秒；设备时间轴，缺失时用手机接收时间）。
+ * @property value 数值（**非空**：没上报的样本不进库）。
+ * @property sourceId 来源的稳定标识（wire 串）。
+ * @property sourceName 来源显示名**快照**（可空）。
+ */
+data class HealthAmbientSample(
+    val capability: HealthCapability,
+    val timestampMs: Long,
+    val value: Double,
+    val sourceId: String,
+    val sourceName: String?,
+)
 
 /**
  * 已绑定设备的登记信息（D-82）。
@@ -138,11 +228,20 @@ data class HealthConnection(
  * 实时指标快照（记录页设备指标卡消费）。
  *
  * ⚠ 全部字段**可空**：null = 该指标未采集 / 值不可信 ⇒ UI 显示「—」。
+ *
+ * ⭐ **每项都带来源**（PRD `F-WEAR-34`「界面上应该显示数据来源」）：来源两列与落库口径**同源**
+ * （都是仲裁层的 wire 串 / 显示名快照）⇒ 界面上显示的来源与详情页统计里显示的来源**对得上**。
  */
 data class HealthSnapshot(
     val heartRateBpm: Double? = null,
     val spo2Percent: Double? = null,
     val batteryPercent: Int? = null,
+    /** 心率的来源（null = 拿不到来源 ⇒ 界面不显示来源那一行）。 */
+    val heartRateSource: SampleSource? = null,
+    /** 血氧的来源。 */
+    val spo2Source: SampleSource? = null,
+    /** 电量的来源。 */
+    val batterySource: SampleSource? = null,
 )
 
 /**

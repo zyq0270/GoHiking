@@ -59,6 +59,7 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
             bundle.blindWalk?.let { db.blindWalkDao().insert(it) }
             // 健康样本与行程同事务（D-78）：**覆盖写**（先删后插），且必须排在行程插入之后
             // —— health_sample 的外键指向 trip(id)，行程行不在库里插样本会被外键拒绝。
+            // ⭐ 样本实体自带数据来源两列（sourceId / sourceName；PRD F-WEAR-25）⇒ 原样落库。
             db.healthSampleDao().deleteOf(bundle.trip.id)
             if (bundle.health.isNotEmpty()) db.healthSampleDao().insertAll(bundle.health)
         }

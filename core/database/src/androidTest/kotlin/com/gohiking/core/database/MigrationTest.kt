@@ -5,6 +5,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -239,7 +240,7 @@ class MigrationTest {
         db.close()
     }
 
-    /** MIGRATION_6_7：两条索引都在（tripId 与 tripId+timestamp；Room 命名规则敏感） */
+    /** MIGRATION_6_7：三条索引都在（tripId、tripId+timestamp、tripId+capability+sourceId；Room 命名规则敏感） */
     @Test
     fun `迁移6到7_健康样本索引齐全`() {
         helper.createDatabase(dbName, 6).apply {
@@ -257,7 +258,11 @@ class MigrationTest {
             while (c.moveToNext()) names += c.getString(0)
         }
         assertEquals(
-            listOf("index_health_sample_tripId", "index_health_sample_tripId_timestamp"),
+            listOf(
+                "index_health_sample_tripId",
+                "index_health_sample_tripId_capability_sourceId",
+                "index_health_sample_tripId_timestamp",
+            ),
             names,
         )
         db.close()
@@ -284,6 +289,215 @@ class MigrationTest {
         db.query("SELECT COUNT(*) FROM health_sample").use { c ->
             assertTrue(c.moveToFirst())
             assertEquals(0, c.getInt(0))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：数据来源两列存在（PRD F-WEAR-25）。
+     *
+     * - `sourceId`：**非空**且带默认值 `'unknown'`（没来源的样本也要有明确哨兵，不能是空串）；
+     * - `sourceName`：**可空**（显示名快照；没有就是 null）。
+     */
+    @Test
+    fun `迁移6到7_健康样本有来源两列`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        // 列存在 + 类型 + 可空性 + 默认值
+        db.query("PRAGMA table_info(`health_sample`)").use { c ->
+            val columns = mutableMapOf<String, Triple<Int, Boolean, String?>>()
+            while (c.moveToNext()) {
+                columns[c.getString(1)] = Triple(c.getInt(2), c.getInt(3) == 1, c.getString(4))
+            }
+            assertTrue("应有 sourceId 列", columns.containsKey("sourceId"))
+            assertTrue("应有 sourceName 列", columns.containsKey("sourceName"))
+            // sourceId：TEXT / NOT NULL / DEFAULT 'unknown'
+            val (sourceIdType, sourceIdNotNull, sourceIdDefault) = columns.getValue("sourceId")
+            assertEquals("TEXT", sourceIdType)
+            assertTrue("sourceId 必须非空", sourceIdNotNull)
+            assertEquals("'unknown'", sourceIdDefault)
+            // sourceName：TEXT / 可空 / 无默认值
+            val (sourceNameType, sourceNameNotNull, _) = columns.getValue("sourceName")
+            assertEquals("TEXT", sourceNameType)
+            assertTrue("sourceName 必须可空", !sourceNameNotNull)
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：带来源的样本能写入并读回（sourceId / sourceName 原样往返）。
+     *
+     * 缺来源的样本（不写这两列）⇒ `sourceId` 落 `'unknown'`、`sourceName` 落 null。
+     */
+    @Test
+    fun `迁移6到7_带来源的样本能写入并读回`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                "VALUES ('t6','HEART_RATE',1000,72.0,'WEARABLE|jring|ring-1|heart-rate','指环 3 Pro')",
+        )
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                "VALUES ('t6','SPO2',2000,97.0)",
+        )
+
+        db.query("SELECT capability, sourceId, sourceName FROM health_sample ORDER BY timestamp").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("HEART_RATE", c.getString(0))
+            assertEquals("WEARABLE|jring|ring-1|heart-rate", c.getString(1))
+            assertEquals("指环 3 Pro", c.getString(2))
+            assertTrue(c.moveToNext())
+            assertEquals("SPO2", c.getString(0))
+            // 缺来源 ⇒ 落默认哨兵（不是空串）
+            assertEquals("unknown", c.getString(1))
+            assertTrue("sourceName 应为 null", c.isNull(2))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：按来源分组统计**不混算**（PRD F-WEAR-25）。
+     *
+     * 同一能力（心率）两个来源 ⇒ 两个组，avg/max/min 各自独立。
+     */
+    @Test
+    fun `迁移6到7_按来源分组统计不混算`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                "VALUES ('t6','HEART_RATE',1000,60.0,'PHONE_SENSOR|phone||heart-rate','本机心率')",
+        )
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                "VALUES ('t6','HEART_RATE',2000,80.0,'WEARABLE|jring|ring-1|heart-rate','指环 3 Pro')",
+        )
+
+        db.query(
+            "SELECT capability, sourceId, MIN(sourceName) AS sourceName, AVG(value) AS avg, " +
+                "MAX(value) AS max, MIN(value) AS min, COUNT(*) AS cnt " +
+                "FROM health_sample WHERE tripId='t6' GROUP BY capability, sourceId " +
+                "ORDER BY sourceId",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("HEART_RATE", c.getString(0))
+            assertEquals("PHONE_SENSOR|phone||heart-rate", c.getString(1))
+            assertEquals("本机心率", c.getString(2))
+            assertEquals(60.0, c.getDouble(3), 0.001)
+            assertEquals(1, c.getInt(6))
+            assertTrue(c.moveToNext())
+            assertEquals("WEARABLE|jring|ring-1|heart-rate", c.getString(1))
+            assertEquals("指环 3 Pro", c.getString(2))
+            assertEquals(80.0, c.getDouble(3), 0.001)
+            assertEquals(1, c.getInt(6))
+            // 只有两组（没有把两个来源混成一组）
+            assertTrue("不应有第三组", !c.moveToNext())
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：`tripId` **可空**（PRD `F-WEAR-35`「健康数据常态采集」）。
+     *
+     * - 列仍是 TEXT，但**不再 NOT NULL**（null = 常态采集样本）；
+     * - 外键**仍是** `ON DELETE CASCADE`（非空的那部分照旧级联）。
+     */
+    @Test
+    fun `迁移6到7_tripId可空`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.query("PRAGMA table_info(`health_sample`)").use { c ->
+            val columns = mutableMapOf<String, Triple<Int, Boolean, String?>>()
+            while (c.moveToNext()) {
+                columns[c.getString(1)] = Triple(c.getInt(2), c.getInt(3) == 1, c.getString(4))
+            }
+            assertTrue("应有 tripId 列", columns.containsKey("tripId"))
+            val (_, tripIdNotNull, _) = columns.getValue("tripId")
+            assertFalse("tripId 必须可空（常态采集样本不挂行程）", tripIdNotNull)
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：**常态采集样本**（`tripId = null`）能写入。
+     */
+    @Test
+    fun `迁移6到7_常态样本可写入`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId) " +
+                "VALUES (NULL,'HEART_RATE',1000,72.0,'WEARABLE|jring|ring-1|heart-rate')",
+        )
+        db.query("SELECT tripId, capability, value FROM health_sample").use { c ->
+            assertTrue(c.moveToFirst())
+            assertTrue("常态样本的 tripId 应为 null", c.isNull(0))
+            assertEquals("HEART_RATE", c.getString(1))
+            assertEquals(72.0, c.getDouble(2), 0.001)
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_6_7：删行程 ⇒ **只**删该行程的样本；**常态样本（tripId IS NULL）不动**。
+     *
+     * ⚠ **可空列不参与外键检查**（SQLite：NULL 不等于任何值 ⇒ 外键匹配不上 ⇒ 不检查）
+     *   ⇒ 一张表覆盖「运动期间」与「常态」两种用途，且删行程不会误伤常态数据。
+     */
+    @Test
+    fun `迁移6到7_删行程不动常态样本`() {
+        helper.createDatabase(dbName, 6).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        // SQLite 默认关闭外键约束，测试里显式打开（否则级联行为测不出来）
+        db.execSQL("PRAGMA foreign_keys=ON")
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                "VALUES ('t6','SPO2',2000,97.0)",
+        )
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                "VALUES (NULL,'HEART_RATE',3000,72.0)",
+        )
+
+        db.execSQL("DELETE FROM trip WHERE id='t6'")
+
+        db.query("SELECT tripId, capability FROM health_sample").use { c ->
+            assertTrue(c.moveToFirst())
+            // 行程样本被级联删除 ⇒ 只剩常态样本
+            assertTrue("常态样本的 tripId 应为 null", c.isNull(0))
+            assertEquals("HEART_RATE", c.getString(1))
+            assertTrue("不应有第二行（行程样本已被级联删除）", !c.moveToNext())
         }
         db.close()
     }

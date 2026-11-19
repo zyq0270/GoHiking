@@ -63,6 +63,18 @@ data class AppSettings(
     val wearDeviceVendor: String = "", // 驱动标识（如 "jring"）
     val wearDeviceName: String = "", // 显示名（记录详情「数据来源」用）
     val wearDeviceIdentity: String = "", // 身份标识（MAC / 序列号等）—— 本地留存、不导出
+    // ⚠⚠ **长期密钥**（华为 HiChain3 首配产出的 **authCode**，32 B ⇒ 64 个十六进制字符）。
+    //
+    // ⚠⚠ **这是长期密钥（可解密该设备的会话）**：**只存本机、不导出、不上传**
+    //   （对照 PRD F-WEAR-18「设备标识本地留存不外传」口径）。
+    //   ⇒ **不在 SettingsBackupMapper（core:data）的导出白名单里**（那是显式列举）
+    //   ⇒ **不会**进 settings.json / ZIP 备份，**不会**出现在记录页 / 导出文件里。
+    //
+    // ⚠ **只对 [wearDeviceId] 这一台设备有效**：换设备 ⇒ 随登记替换一并清掉；
+    //   解绑 ⇒ 一并清掉（否则换绑后旧密钥仍留在本机）。
+    // ⚠ 空串 = 没有 ⇒ 驱动走 op=0x01 首配（拿到新的再写回这里）。
+    // ⚠ [AppSettings.toString] 已脱敏 ⇒ 整体打印设置也不会带出密钥。
+    val wearDeviceAuthCode: String = "",
 ) {
     companion object {
         const val LANGUAGE_SYSTEM = "system"
@@ -109,6 +121,23 @@ data class AppSettings(
             blindDefaultDistanceM = blindDist,
             blindDefaultMode = blindMode,
         )
+    }
+
+    /**
+     * **脱敏的 toString**（⚠ **长期密钥不进日志**）。
+     *
+     * ⚠ 数据类默认的 `toString` 会把**每个构造字段**都打出来 ⇒ 长期密钥（authCode）
+     *   会跟着进日志（PRD F-WEAR-18「本地留存不外传」）⇒ 这里显式覆写。
+     *
+     * ⚠ **只列可安全打印的字段**（键名保留、密钥值打码）—— 其余字段不在这里出现。
+     */
+    override fun toString(): String {
+        // ⚠ 密钥值一律打码（空 = 没有密钥 ⇒ 打印空串）
+        val maskedAuthCode = if (wearDeviceAuthCode.isEmpty()) "" else "***"
+        return "AppSettings(language=$language, themeMode=$themeMode, " +
+            "wearDeviceId=$wearDeviceId, wearDeviceVendor=$wearDeviceVendor, " +
+            "wearDeviceName=$wearDeviceName, wearDeviceIdentity=$wearDeviceIdentity, " +
+            "wearDeviceAuthCode=$maskedAuthCode)"
     }
 }
 
@@ -158,4 +187,11 @@ object SettingsKeys {
     const val WEAR_DEVICE_VENDOR = "wear_device_vendor"
     const val WEAR_DEVICE_NAME = "wear_device_name"
     const val WEAR_DEVICE_IDENTITY = "wear_device_identity"
+    /**
+     * 长期密钥（authCode）的键名。
+     *
+     * ⚠⚠ **不在备份导出的白名单里** ⇒ 不会进 settings.json / ZIP 备份
+     *   （core:data 的 SettingsBackupMapper 是**显式列举**的白名单）。
+     */
+    const val WEAR_DEVICE_AUTH_CODE = "wear_device_auth_code"
 }

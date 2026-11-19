@@ -15,6 +15,11 @@ import com.gohiking.core.database.entity.TrackPointEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.data.alert.AlertEngine
 import com.gohiking.core.data.alert.AlertSample
+import com.gohiking.core.data.arbitration.HealthArbitrationSession
+import com.gohiking.core.data.arbitration.HealthStepSourceWire
+import com.gohiking.core.data.arbitration.PhoneHealthSources
+import com.gohiking.core.data.arbitration.deviceHealthSource
+import com.gohiking.core.data.arbitration.toHealthSamples
 import com.gohiking.core.data.alert.AlertSettings
 import com.gohiking.core.data.alert.AlertSettingsProvider
 import com.gohiking.core.data.alert.AlertVoice
@@ -48,6 +53,14 @@ import com.gohiking.core.location.step.StepSourceFactory
 import com.gohiking.core.location.step.StepWire
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
+import com.gohiking.core.wearable.arbitration.ArbitrationOutcome
+import com.gohiking.core.wearable.arbitration.DataSourceRef
+import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.arbitration.SourceCandidate
+import com.gohiking.core.wearable.arbitration.SourceKind
+import com.gohiking.core.wearable.arbitration.dataSourceRefOf
+import com.gohiking.core.wearable.arbitration.toMetricClass
+import com.gohiking.core.wearable.domain.HealthSample
 import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
@@ -323,6 +336,52 @@ class RecordingSession @Inject constructor(
      */
     private var healthJob: Job? = null
 
+    // —— 数据仲裁（PRD F-WEAR-22 / §6.11.3）——
+    //
+    // 手机传感器链（气压计 / 计步器 / GPS）与可穿戴设备**可能同时报同一个量**
+    // ⇒ 由仲裁模块**选出对外唯一的值**（必带来源），界面与落库都只消费这个出口。
+    //
+    // ⚠ **仲裁只选源、不重算**（D-37）：步数怎么计、海拔怎么融合、速度怎么算
+    //   **仍由各自的既有链负责**，本会话只把它们的输出当「候选源」送进来。
+    //
+    // ⚠ **逐场重建**：上一场的冻结源（可累加量必须锁源）绝不能继承到下一场。
+    private var arbitration = HealthArbitrationSession()
+
+    /** 手机侧候选源（身份固定 ⇒ 每场建一次；显示名本地化 ⇒ 由文案资源给）。 */
+    private var phoneBarometerSource: DataSourceRef? = null
+    private var phoneStepSource: DataSourceRef? = null
+    private var phoneGpsSource: DataSourceRef? = null
+
+    /**
+     * 手机侧的**海拔 / 爬升**候选源：有气压计 ⇒ 气压链；没有 ⇒ GPS。
+     *
+     * ⚠ 派生量**继承输入源**（PRD `F-WEAR-29`）：海拔 / 爬升不另立第二套口径。
+     */
+    private var phoneAltitudeSource: DataSourceRef? = null
+
+    /**
+     * 可累加量（步数）的**会话基准**：把源自己的累计值换算成「本场增量」。
+     *
+     * ⚠ 手机计步链本身就是**本场增量**（级①/②/③ 都以记录开始为基准）⇒ 基准 ≈ 0；
+     *   而设备上报的通常是**累计值**（如「今日步数」）⇒ 必须扣掉会话起点的那个值，
+     *   否则行程步数会把开机以来的步数全算进去（一个荒谬的数字）。
+     */
+    private val stepBaselines = mutableMapOf<String, Double>()
+
+    /**
+     * 手机计步链**参选步数仲裁**的时刻（epoch ms）；0 = 随时可参选。
+     *
+     * ⚠ **让位机制**（见 [STEP_SOURCE_GRACE_MS]）：可累加量一旦选源就锁定 ⇒
+     *   设备连接期间手机链**先不参选**，给设备报步数的机会（缺省「设备 > 手机」）。
+     */
+    private var phoneStepEligibleAtMs = 0L
+
+    /** 让位期间手机计步链的最新读数（窗口到了再提交给仲裁）。 */
+    private var pendingPhoneSteps: Int? = null
+
+    /** 设备样本是否落库（`wearSaveEnabled`；关 ⇒ 只参与行程统计，不进健康样本表）。 */
+    private var healthPersistEnabled = true
+
     private var collectJob: Job? = null
     private var tickJob: Job? = null
 
@@ -396,10 +455,16 @@ class RecordingSession @Inject constructor(
         sessionAlertsSwitch = true // 逐场跟随设置 masterEnabled，不跨场继承记录页临时静默
         lowBattery = false // 逐场重建；startLocationCollection 自读 / UI 会刷新
         currentSteps = -1
+        // 仲裁会话逐场重建（可累加量的冻结源绝不能跨场继承）
+        arbitration = HealthArbitrationSession()
+        stepBaselines.clear()
+        pendingPhoneSteps = null
+        phoneStepEligibleAtMs = 0L
+        buildPhoneSources()
         stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
             stepsCollectJob = scope.launch {
-                src.steps.collect { currentSteps = it }
+                src.steps.collect { onPhoneSteps(it) }
             }
         }
         if (hasBarometer) registerPressureListener()
@@ -650,7 +715,8 @@ class RecordingSession @Inject constructor(
             avgPaceSecPerKm = avgPaceSecPerKm,
             maxSpeedMps = maxSpd,
             steps = currentSteps,
-            stepSource = stepSource?.wire ?: StepWire.UNAVAILABLE,
+            // ⚠ 步数来源 = **仲裁选中的那个源**（设备赢 ⇒ "WEARABLE"；手机赢 ⇒ 手机链自己的级别）
+            stepSource = effectiveStepSourceWire(),
             caloriesKcal = kcal,
             altitudeSource = altitudeFuser?.source?.name ?: "GPS_ONLY",
             hasBarometer = hasBarometer,
@@ -841,9 +907,15 @@ class RecordingSession @Inject constructor(
         }
         blindWalkedM = restoredWalkedM
         currentSteps = -1
+        // 崩溃恢复 = 新的一场 ⇒ 仲裁会话与基准都重建（不继承上一场的冻结源）
+        arbitration = HealthArbitrationSession()
+        stepBaselines.clear()
+        pendingPhoneSteps = null
+        phoneStepEligibleAtMs = 0L
+        buildPhoneSources()
         stepSource = StepSourceFactory.create(context, hasActivityRecognitionPermission()).also { src ->
             stepsCollectJob?.cancel()
-            stepsCollectJob = scope.launch { src.steps.collect { currentSteps = it } }
+            stepsCollectJob = scope.launch { src.steps.collect { onPhoneSteps(it) } }
         }
         // L-05：与 start() 同理，先置位 Active 再启动采集
         _state.value = SessionState.Active(
@@ -1010,13 +1082,189 @@ class RecordingSession @Inject constructor(
         compassProvider = null
     }
 
+    // —— 数据仲裁接线（PRD F-WEAR-22 / §6.11.3）——
+
+    /**
+     * 建手机侧候选源（**身份**固定，显示名本地化）。
+     *
+     * ⚠ `channel` 必须带上：手机的**五条链**（气压计 / 计步器 / GPS / 融合海拔 / 气压爬升）
+     *   是**五个不同的源** ⇒ `DataSourceId.wire` 的第四段不同 ⇒ 落库后按来源分组统计不会混算。
+     */
+    private fun buildPhoneSources() {
+        phoneBarometerSource = PhoneHealthSources.barometer(
+            context.getString(com.gohiking.core.resources.R.string.wear_source_phone_barometer),
+        )
+        phoneStepSource = PhoneHealthSources.stepCounter(
+            context.getString(com.gohiking.core.resources.R.string.wear_source_phone_step_counter),
+        )
+        phoneGpsSource = PhoneHealthSources.gps(
+            context.getString(com.gohiking.core.resources.R.string.wear_source_phone_gps),
+        )
+        // 派生量**继承输入源**（PRD F-WEAR-29）：有气压计 ⇒ 气压链；没有 ⇒ GPS
+        phoneAltitudeSource = if (hasBarometer) phoneBarometerSource else phoneGpsSource
+    }
+
+    /**
+     * 手机计步链 → **候选源**（步数）。
+     *
+     * ⚠ **不重算**：公式仍在 `StepSourcePlan` / `StepSource` 里（四级降级），这里只把它的输出
+     *   当成「手机侧候选」送进仲裁（D-37）。
+     * ⚠ `-1` = 该链**不可用**（**不是「0 步」**）⇒ 提交空值候选 ⇒ 仲裁输出空（绝不 0 冒充）。
+     * ⚠ **让位**：设备会话期间手机链先不参选（[STEP_SOURCE_GRACE_MS]）⇒ 缺省「设备 > 手机」。
+     */
+    private fun onPhoneSteps(steps: Int) {
+        val now = System.currentTimeMillis()
+        if (now < phoneStepEligibleAtMs) {
+            pendingPhoneSteps = steps // 先记着，窗口到了再提交
+            return
+        }
+        submitPhoneSteps(steps, now)
+    }
+
+    /** 手机计步链 → 候选源（真正提交给仲裁）。 */
+    private fun submitPhoneSteps(steps: Int, now: Long) {
+        val source = phoneStepSource ?: return
+        val value = steps.takeIf { it >= 0 }?.toDouble()
+        val outcome = arbitration.submit(
+            metric = MetricClass.STEPS,
+            candidate = SourceCandidate(
+                source = source,
+                value = value,
+                measuredAtMs = null, // 手机链没有设备时钟 ⇒ 落库时间戳用手机接收时间
+                receivedAtMs = now,
+            ),
+            nowMs = now,
+        )
+        applyArbitrated(MetricClass.STEPS, outcome)
+        // 手机链自己说「不可用」（级④ / 设备重启回退）⇒ 步数不可信 ⇒ 行程步数置「不可用」。
+        // ⚠ 只在**手机是生效源**时这么做：设备赢了的话，手机链的状态与行程步数无关。
+        if (value == null && outcome.values.firstOrNull()?.source?.id == source.id) {
+            currentSteps = -1
+        }
+    }
+
+    /** 提交一个**手机侧候选**并应用仲裁结果。 */
+    private fun submitPhone(
+        metric: MetricClass,
+        source: DataSourceRef,
+        value: Double?,
+        measuredAtMs: Long? = null,
+        receivedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        val outcome = arbitration.submit(
+            metric = metric,
+            candidate = SourceCandidate(
+                source = source,
+                value = value,
+                measuredAtMs = measuredAtMs,
+                receivedAtMs = receivedAtMs,
+            ),
+            nowMs = receivedAtMs,
+        )
+        applyArbitrated(metric, outcome)
+    }
+
+    /**
+     * 设备样本 → **候选源** → 仲裁 → 缓冲 / 行程统计。
+     *
+     * ⚠ **能力门槛**：设备只声明它**声称能报**的能力 ⇒ 映射不到数据类的样本直接丢弃
+     *   （`UNKNOWN` / 未来能力不猜、不硬塞给某个数据类）。
+     */
+    private fun onDeviceSample(sample: HealthSample) {
+        val metric = sample.capability.toMetricClass() ?: return
+        val source = resolveDeviceSource(sample, metric) ?: return
+        val outcome = arbitration.submitDeviceSample(sample, source, sample.receivedAtMs) ?: return
+        applyArbitrated(metric, outcome)
+    }
+
+    /**
+     * 设备候选源的身份。
+     *
+     * ⚠ **优先用样本自带的 wire 串**（`HealthSample.sourceId`）⇒ 保证「落库的来源」与
+     *   「仲裁的来源」是**同一个**（`toSampleSource()` 拼出来的串与它逐字相同 ⇒ 不会拆成多组）。
+     * ⚠ 解析不出来（老驱动还没写来源）⇒ 回退到**设备登记**信息构造（**绝不编一个假来源**）。
+     */
+    private fun resolveDeviceSource(sample: HealthSample, metric: MetricClass): DataSourceRef? {
+        dataSourceRefOf(sample.sourceId, sample.sourceName)?.let { return it }
+        val bound = healthRepository.boundDevice.value ?: return null
+        return deviceHealthSource(
+            vendorId = bound.vendorId,
+            deviceId = bound.deviceId,
+            displayName = bound.displayName,
+            metric = metric,
+        )
+    }
+
+    /**
+     * 仲裁结果 → **健康样本缓冲** + **行程统计**。
+     *
+     * - **样本**：仲裁选中的值（带 `sourceId` / `sourceName`）⇒ 落库后能按来源分组统计（PRD F-WEAR-25）；
+     * - **行程步数**：**同一个值**（一份口径，D-37）⇒ 不会出现「样本是设备的、行程是手机的」两个步数。
+     *
+     * ⚠ 值不可用（`null`）⇒ **不产出样本**（绝不写 0 冒充）。
+     */
+    private fun applyArbitrated(metric: MetricClass, outcome: ArbitrationOutcome) {
+        val isSteps = metric == MetricClass.STEPS
+        if (healthPersistEnabled) {
+            outcome.toHealthSamples { source, value ->
+                // 步数：设备报的是**累计值** ⇒ 换算成**本场增量**（与行程统计同一个值 ⇒ 一份口径）
+                if (isSteps) sessionRelativeSteps(source, value) else value
+            }.forEach { s ->
+                healthBuffer.offer(
+                    capability = s.capability,
+                    value = s.value,
+                    measuredAtMs = s.measuredAtMs,
+                    receivedAtMs = s.receivedAtMs,
+                    sourceId = s.sourceId,
+                    sourceName = s.sourceName,
+                )
+            }
+        }
+        if (isSteps) {
+            val arbitrated = outcome.values.firstOrNull { it.value != null }
+            val source = arbitrated?.source
+            val raw = arbitrated?.value
+            if (raw != null && source != null) {
+                currentSteps = sessionRelativeSteps(source, raw).toInt()
+            }
+        }
+    }
+
+    /**
+     * 可累加量（步数）的**会话增量**：扣掉本源在本场开始时的基准。
+     *
+     * ⚠ **手机计步链本身已是本场增量**（级①/②/③ 都以记录开始为基准 —— 既有链的契约）⇒ 原样用；
+     *   **设备上报的是累计值**（如「今日步数」）⇒ 必须扣掉会话起点的那个值，
+     *   否则行程步数会把开机以来的步数全算进去（一个荒谬的数字）。
+     */
+    private fun sessionRelativeSteps(source: DataSourceRef, raw: Double): Double {
+        if (source.kind == SourceKind.PHONE_SENSOR) return raw
+        val base = stepBaselines.getOrPut(source.id.wire) { raw }
+        return raw - base
+    }
+
+    /**
+     * 行程的**步数来源** wire 值。
+     *
+     * ⚠ 仲裁选中了**设备**的步数 ⇒ 写 `WEARABLE`（**不是**手机计步链的级别 —— 那会谎报来源）；
+     *   手机赢了 ⇒ 照旧写手机链自己的级别（SENSOR_COUNTER / SENSOR_DETECTOR / ACCEL_ALGORITHM / UNAVAILABLE）。
+     */
+    private fun effectiveStepSourceWire(): String {
+        val source = arbitration.activeSource(MetricClass.STEPS)
+        return if (source != null && source.kind == SourceKind.WEARABLE) {
+            HealthStepSourceWire.WEARABLE
+        } else {
+            stepSource?.wire ?: StepWire.UNAVAILABLE
+        }
+    }
+
     /**
      * 记录期健康采集（可穿戴健康设备落到「运动记录」；DEV §9.3 D-83 / WEARABLE §8.3）。
      *
      * 两个开关是**两个维度**（D-82），不是同一个：
      * - `wearCollectEnabled`（主开关）：连不连设备、采不采 ⇒ 关 ⇒ **不连、不采**；
-     * - `wearSaveEnabled`（从属开关）：采到的数据写不写进行程 ⇒ 关 ⇒ **不采集、不缓冲**，
-     *   但**连接保留** —— 记录页的实时指标卡仍要显示当前值。
+     * - `wearSaveEnabled`（从属开关）：采到的数据写不写进行程 ⇒ 关 ⇒ **不落库**，
+     *   但**采集与选源照旧**（设备步数仍要参与行程步数的仲裁，否则会出现第三个口径）。
      *
      * ⚠ 连接失败**静默降级**：健康设备是加分项，绝不能因此打断记录
      * （徒步中连不上戒指是常态，用户仍要能记轨迹）。
@@ -1030,20 +1278,17 @@ class RecordingSession @Inject constructor(
             val settings = settingsRepository.settings.first()
             if (!settings.wearCollectEnabled) {
                 Timber.i("健康采集关闭（wearCollectEnabled=false），不连设备")
+                // 没有设备 ⇒ 手机计步链随时参选（不必让位）
+                phoneStepEligibleAtMs = 0L
                 return@launch
             }
-            if (settings.wearSaveEnabled) {
-                // 原始样本 → 降采样缓冲（**不直接落库**：记录期还没有 trip 行，外键会拒绝）
-                launch {
-                    healthRepository.samples.collect { sample ->
-                        healthBuffer.offer(
-                            capability = sample.capability,
-                            value = sample.value,
-                            measuredAtMs = sample.measuredAtMs,
-                            receivedAtMs = sample.receivedAtMs,
-                        )
-                    }
-                }
+            // ⚠ **设备可能在报步数** ⇒ 手机计步链先让位（可累加量一旦选源就锁定 ⇒ 先到者赢）
+            phoneStepEligibleAtMs = Long.MAX_VALUE
+            // 设备样本 → 候选源 → 仲裁 → 缓冲（落库开关）/ 行程统计。
+            // ⚠ **不直接落库**：记录期还没有 trip 行，外键会拒绝（FOREIGN KEY constraint failed）。
+            healthPersistEnabled = settings.wearSaveEnabled
+            launch {
+                healthRepository.samples.collect { sample -> onDeviceSample(sample) }
             }
             // ⚠ 不用 `boundDevice.value` 预判「有没有绑定」：它是异步填充的 StateFlow，
             // 冷启动紧接着开始记录时可能还没发出 ⇒ 整段行程静默不采（正是本轮要消灭的那类沉默失败）。
@@ -1058,6 +1303,11 @@ class RecordingSession @Inject constructor(
             if (result is HealthResult.Failure) {
                 // 静默降级：不打断记录（健康设备只是加分项，不是记录的前提）
                 Timber.w("健康设备连接失败 reason=%s，本次记录不采健康数据", result.reason)
+                // 没有设备 ⇒ 手机计步链立即参选（不必再等宽限期）
+                phoneStepEligibleAtMs = 0L
+            } else {
+                // 连上了 ⇒ 给设备一个「先报步数」的机会（宽限期过后手机链参选）
+                phoneStepEligibleAtMs = System.currentTimeMillis() + STEP_SOURCE_GRACE_MS
             }
         }
     }
@@ -1071,6 +1321,8 @@ class RecordingSession @Inject constructor(
             override fun onSensorChanged(event: android.hardware.SensorEvent) {
                 val hpa = event.values.firstOrNull()?.toDouble() ?: return
                 altitudeFuser?.onPressure(hpa)
+                // 气压 → 候选源（**只选源、不重算**：读数就是传感器给的，公式在海拔链里）
+                phoneBarometerSource?.let { submitPhone(MetricClass.PRESSURE, it, hpa) }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -1141,6 +1393,14 @@ class RecordingSession @Inject constructor(
             while (true) {
                 delay(1_000)
                 val now = System.currentTimeMillis()
+                // 让位窗口到了 ⇒ 把手机计步链的读数补交给仲裁（设备没报步数时由手机接管）
+                if (now >= phoneStepEligibleAtMs) {
+                    val pending = pendingPhoneSteps
+                    if (pending != null) {
+                        pendingPhoneSteps = null
+                        submitPhoneSteps(pending, now)
+                    }
+                }
                 if (now - lastFlushAtMs >= 5_000) flushBuffer(force = true) // 每 5 秒（PRD 6.3.7）
                 if (now - lastStatePersistAtMs >= 10_000) persistSessionState() // 每 10 秒（F-REC-09）
                 bumpStateTick()
@@ -1204,6 +1464,11 @@ class RecordingSession @Inject constructor(
             statAccumulator.accept(altitude)
             if (maxAltitudeM == null || altitude > maxAltitudeM!!) maxAltitudeM = altitude
             if (minAltitudeM == null || altitude < minAltitudeM!!) minAltitudeM = altitude
+            // 海拔 / 爬升 → 候选源（派生量**继承输入源**，不另立第二套口径；PRD F-WEAR-29）
+            phoneAltitudeSource?.let { src ->
+                submitPhone(MetricClass.ALTITUDE, src, altitude, receivedAtMs = fix.timestampMs)
+                submitPhone(MetricClass.ASCENT, src, statAccumulator.ascent, receivedAtMs = fix.timestampMs)
+            }
         }
         // 提醒引擎（DEV §4.9）：仅有效点参与；打点 + 播报（voiceEnabled 裁剪，F-ALERT-06）。
         // F-ALERT-04 总开关：关闭时连 onSample 都不调用（不打点、不播报）；
@@ -1278,6 +1543,16 @@ class RecordingSession @Inject constructor(
             } else {
                 movingSecBySegment.values.sum()
             }
+            // 速度 / 配速 → 候选源（GPS 链；与轨迹 / 海拔同一坐标系 ⇒ 手机优先，PRD F-WEAR-33）
+            phoneGpsSource?.let { gps ->
+                submitPhone(MetricClass.SPEED, gps, currentSpeed, receivedAtMs = fix.timestampMs)
+                submitPhone(
+                    MetricClass.PACE,
+                    gps,
+                    RecordingRules.avgPaceSecPerKm(distanceM, movingDurationSec),
+                    receivedAtMs = fix.timestampMs,
+                )
+            }
             _state.value = s.copy(
                 distanceM = distanceM,
                 ascentM = statAccumulator.ascent,
@@ -1290,7 +1565,7 @@ class RecordingSession @Inject constructor(
                 // 4.5 个独立样本（实测噪声放大约 1.34×）。直接复用已算好的 altitude。
                 currentAltitudeM = if (sample.quality == 0) altitude else s.currentAltitudeM,
                 stepCount = currentSteps,
-                stepWire = stepSource?.wire ?: StepWire.UNAVAILABLE,
+                stepWire = effectiveStepSourceWire(),
                 remainingDistanceM = remaining,
                 relativeBearingDeg = relative,
                 absoluteBearingDeg = absoluteBearing,
@@ -1500,7 +1775,7 @@ class RecordingSession @Inject constructor(
                     lastAscentMarkM = alertBaselines.second,
                     lastDescentMarkM = alertBaselines.third,
                     stepAtStart = -1, // 级①基准由 SensorCounterStepSource 内部维护，会话级恢复用不到
-                    stepSourceUsed = stepSource?.wire ?: StepWire.UNAVAILABLE,
+                    stepSourceUsed = effectiveStepSourceWire(),
                     hasBarometer = hasBarometer,
                     altitudeRefM = altitudeFuser?.refSnapshot()?.first,
                     pressureRefHpa = altitudeFuser?.refSnapshot()?.second,
@@ -1559,5 +1834,15 @@ class RecordingSession @Inject constructor(
 
         /** 定位精度优于该值时按实际精度收紧阈值（米） */
         const val BLIND_ARRIVE_MIN_RADIUS_M = 10.0f
+
+        /**
+         * **步数让位窗口**：设备连接**有结果之后**，手机计步链再等这么久才参选步数仲裁。
+         *
+         * ⚠ 为什么需要它（PRD `F-WEAR-33`「缺省：设备 > 手机」）：
+         *   可累加量的源在**第一次拿到有效值时就被锁定**（整个记录期不换源）⇒
+         *   若手机链在 t=0 就报 0 步，它会永远锁死 —— 哪怕设备随后也报步数，也轮不到设备。
+         * ⇒ 给设备一个「先报」的机会：设备报了 ⇒ **设备赢**；设备不报 / 报不了 ⇒ 手机赢（延后提交）。
+         */
+        const val STEP_SOURCE_GRACE_MS = 10_000L
     }
 }

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 7,
-    "identityHash": "019955fcd645d478be8e1669b16e408e",
+    "identityHash": "7851ddcf3cca1fc2c43ee0d999019010",
     "entities": [
       {
         "tableName": "trip",
@@ -1181,7 +1181,7 @@
       },
       {
         "tableName": "health_sample",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `tripId` TEXT NOT NULL, `capability` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `tripId` TEXT, `capability` TEXT NOT NULL, `timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, `sourceId` TEXT NOT NULL DEFAULT 'unknown', `sourceName` TEXT, FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -1193,7 +1193,7 @@
             "fieldPath": "tripId",
             "columnName": "tripId",
             "affinity": "TEXT",
-            "notNull": true
+            "notNull": false
           },
           {
             "fieldPath": "capability",
@@ -1212,6 +1212,19 @@
             "columnName": "value",
             "affinity": "REAL",
             "notNull": true
+          },
+          {
+            "fieldPath": "sourceId",
+            "columnName": "sourceId",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'unknown'"
+          },
+          {
+            "fieldPath": "sourceName",
+            "columnName": "sourceName",
+            "affinity": "TEXT",
+            "notNull": false
           }
         ],
         "primaryKey": {
@@ -1239,6 +1252,17 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_timestamp` ON `${TABLE_NAME}` (`tripId`, `timestamp`)"
+          },
+          {
+            "name": "index_health_sample_tripId_capability_sourceId",
+            "unique": false,
+            "columnNames": [
+              "tripId",
+              "capability",
+              "sourceId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_capability_sourceId` ON `${TABLE_NAME}` (`tripId`, `capability`, `sourceId`)"
           }
         ],
         "foreignKeys": [
@@ -1259,7 +1283,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '019955fcd645d478be8e1669b16e408e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7851ddcf3cca1fc2c43ee0d999019010')"
     ]
   }
 }

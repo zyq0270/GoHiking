@@ -6,6 +6,7 @@ import com.gohiking.core.database.entity.TrackPointEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.database.entity.UNNAMED_ROUTE_PLACEHOLDER
 import com.gohiking.core.location.crs.CoordinateConverter
+import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
@@ -417,6 +418,8 @@ class ImportEngine(private val sink: ImportSink) {
         }
         // 健康样本（可穿戴健康设备落到运动记录；D-78）：
         // 时间轴与坐标系无关，原样搬运；样本值在库里就是非空的（导出端已保证）。
+        // ⭐ 数据来源（PRD F-WEAR-25）：sourceId 缺省 / 空白 ⇒ "unknown"（老备份没这两个字段也能导入）；
+        //   sourceName 是显示名**快照**，原样搬运（解绑 / 改名不影响历史，F-WEAR-19）。
         val health = t.health?.samples.orEmpty().map { s ->
             com.gohiking.core.database.entity.HealthSampleEntity(
                 id = 0, // 自增主键由 Room 生成
@@ -424,6 +427,8 @@ class ImportEngine(private val sink: ImportSink) {
                 capability = s.capability,
                 timestamp = s.t,
                 value = s.v,
+                sourceId = s.sourceId?.takeIf { it.isNotBlank() } ?: UNKNOWN_SOURCE_ID,
+                sourceName = s.sourceName?.takeIf { it.isNotBlank() },
             )
         }
 

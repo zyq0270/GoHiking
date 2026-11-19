@@ -17,6 +17,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        // 单测用真实的 preferences DataStore（临时文件）验「长期密钥的读写 / 解绑清理」；
+        // DataStore 内部会碰到 android.util.Log ⇒ 不加这个默认会抛「not mocked」。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -48,4 +54,6 @@ dependencies {
     implementation(libs.timber)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+    // 单测要造真实的 preferences DataStore（验长期密钥的读写 / 解绑清理）
+    testImplementation(libs.androidx.datastore.preferences)
 }

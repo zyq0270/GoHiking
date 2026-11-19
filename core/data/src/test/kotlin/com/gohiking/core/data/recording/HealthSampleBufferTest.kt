@@ -3,6 +3,7 @@ package com.gohiking.core.data.recording
 import com.gohiking.core.wearable.domain.HealthCapability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,7 +12,7 @@ import org.junit.Test
  *
  * 这层是**纯逻辑**（不依赖 Android）：落库白名单（只心率 / 血氧）、值可信度闸门、
  * 采样降采样（每 10 秒一条，**基准用手机时钟**）、时间轴回退（设备无时钟 ⇒ 用手机接收时间），
- * 以及落库形态（wire 值 + tripId）。
+ * 以及落库形态（wire 值 + tripId + **数据来源两列**，PRD F-WEAR-25）。
  */
 class HealthSampleBufferTest {
 
@@ -311,5 +312,117 @@ class HealthSampleBufferTest {
         )
         val timestamps = buffer.toEntities(tripId = "t1").map { it.timestamp }
         assertEquals(listOf(base, base + 20_000L), timestamps)
+    }
+
+    // —— 数据来源（PRD F-WEAR-25）——
+
+    @Test
+    fun `没给来源时落库实体来源为unknown且显示名为null`() {
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+        )
+        val entity = buffer.toEntities(tripId = "t1").single()
+        assertEquals("unknown", entity.sourceId)
+        assertNull(entity.sourceName)
+    }
+
+    @Test
+    fun `来源标识与显示名随样本落库`() {
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+            sourceId = "WEARABLE|jring|ring-1|heart-rate",
+            sourceName = "指环 3 Pro",
+        )
+        val entity = buffer.toEntities(tripId = "t1").single()
+        assertEquals("WEARABLE|jring|ring-1|heart-rate", entity.sourceId)
+        assertEquals("指环 3 Pro", entity.sourceName)
+    }
+
+    @Test
+    fun `空白来源标识归一成unknown`() {
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+            sourceId = "  ",
+            sourceName = "  ",
+        )
+        val entity = buffer.toEntities(tripId = "t1").single()
+        assertEquals("unknown", entity.sourceId)
+        assertNull(entity.sourceName)
+    }
+
+    @Test
+    fun `不同来源各自独立降采样`() {
+        // 手机的心率刚落了一条 ⇒ 戒指的心率**不能**被当成「间隔不足 10 秒」丢掉
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+            sourceId = "PHONE_SENSOR|phone||heart-rate",
+        )
+        val ring = buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 74.0,
+            measuredAtMs = base + 1_000L,
+            receivedAtMs = base + 1_000L,
+            sourceId = "WEARABLE|jring|ring-1|heart-rate",
+        )
+        assertTrue(ring)
+        assertEquals(2, buffer.size)
+    }
+
+    @Test
+    fun `同一来源的相邻样本仍按十秒降采样`() {
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+            sourceId = "WEARABLE|jring|ring-1|heart-rate",
+        )
+        val second = buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 74.0,
+            measuredAtMs = base + 1_000L,
+            receivedAtMs = base + 1_000L,
+            sourceId = "WEARABLE|jring|ring-1|heart-rate",
+        )
+        assertFalse(second)
+    }
+
+    @Test
+    fun `多来源样本各自保留自己的来源`() {
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 72.0,
+            measuredAtMs = base,
+            receivedAtMs = base,
+            sourceId = "PHONE_SENSOR|phone||heart-rate",
+            sourceName = "本机心率",
+        )
+        buffer.offer(
+            capability = HealthCapability.HEART_RATE,
+            value = 74.0,
+            measuredAtMs = base + 20_000L,
+            receivedAtMs = base + 20_000L,
+            sourceId = "WEARABLE|jring|ring-1|heart-rate",
+            sourceName = "指环 3 Pro",
+        )
+        val entities = buffer.toEntities(tripId = "t1")
+        assertEquals(2, entities.size)
+        assertEquals(
+            listOf("PHONE_SENSOR|phone||heart-rate", "WEARABLE|jring|ring-1|heart-rate"),
+            entities.map { it.sourceId },
+        )
+        assertEquals(listOf("本机心率", "指环 3 Pro"), entities.map { it.sourceName })
     }
 }

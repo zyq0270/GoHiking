@@ -2,6 +2,7 @@ package com.gohiking.core.data.recording
 
 import com.gohiking.core.database.entity.HealthSampleEntity
 import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import com.gohiking.core.wearable.session.HealthSamplingPolicy
 
 /**
@@ -23,32 +24,50 @@ import com.gohiking.core.wearable.session.HealthSamplingPolicy
  *
  * ## 口径
  *
- * - **只收运动指标**（白名单，见 [PERSISTABLE_CAPABILITIES]）：心率 / 血氧。
+ * - **只收健康指标**（白名单，见 [PERSISTABLE_CAPABILITIES]）：心率 / 血氧 / 体温 / 压力 / 睡眠 / 步数。
  *   电量、型号等**设备状态**不落库（记录页的设备卡片实时显示即可，F-WEAR-09）——
- *   健康样本表的语义收敛为「运动指标」，否则导出的 health 段会出现用户看不到、也不解释的行。
+ *   健康样本表的语义收敛为「健康指标」，否则导出的 health 段会出现用户看不到、也不解释的行。
  * - **值不可信不收**：null = 设备没上报（≠ 值是 0，WEARABLE §2 教训 6）、NaN / ±Inf 一律不收；
  * - **两个钟各司其职**（关键）：
  *   - **降采样基准用手机时钟**（`receivedAtMs`）—— 降采样管的是「写频率」，那是**真实流逝时间**的事，
  *     不能受设备时钟偏差 / 回拨影响（设备时钟回拨会让 `now - last` 变负 ⇒ 该能力被一直丢弃）；
  *   - **落库时间戳用设备时间轴**（`measuredAtMs`，无设备时钟时退回 `receivedAtMs`）——
  *     设备时间轴用于**展示与排序**（§6.1 时钟同步）。
+ * - ⭐ **每条样本带数据来源**（PRD F-WEAR-25）：同一个量（心率 / 血氧…）可能同时来自
+ *   手机传感器链和某台设备 ⇒ 缓冲里必须把 `sourceId` / `sourceName` **一起带下来**，
+ *   否则落库后无法按来源分组统计（多源并存时汇总会**混算** ⇒ 伪数据）。
+ *   ⭐ 降采样基准也**按 (能力, 来源) 各算各的** —— 否则 A 源刚落了一条，B 源的样本会被
+ *   当成「间隔不足 10 秒」被丢掉（等于把 B 源静默吞掉）。
  *
  * 纯逻辑（不依赖 Android）⇒ 可 JVM 单测。
  */
 class HealthSampleBuffer {
 
-    /** 一条已缓冲的样本（落库前形态：能力 + 时间戳 + 数值） */
-    private data class BufferedSample(val timestamp: Long, val value: Double)
-
-    /** 缓冲的样本：按能力分组（各能力的降采样基准互不影响） */
-    private val samples = mutableMapOf<HealthCapability, MutableList<BufferedSample>>()
+    /** 一条已缓冲的样本（落库前形态：能力 + 时间戳 + 数值 + 来源） */
+    private data class BufferedSample(
+        val timestamp: Long,
+        val value: Double,
+        val sourceId: String,
+        val sourceName: String?,
+    )
 
     /**
-     * 每个能力**上一次落库**的时刻（**手机时钟** `receivedAtMs`；降采样基准）。
+     * 降采样 / 分组的键：**能力 + 来源**。
+     *
+     * ⚠ 必须带 sourceId：手机的心率与戒指的心率是**两个源**（PRD F-WEAR-25），
+     * 各自按 10 秒一条降采样，互不吞样本。
+     */
+    private data class SampleKey(val capability: HealthCapability, val sourceId: String)
+
+    /** 缓冲的样本：按（能力 + 来源）分组（各组各能力的降采样基准互不影响） */
+    private val samples = mutableMapOf<SampleKey, MutableList<BufferedSample>>()
+
+    /**
+     * 每个（能力 + 来源）**上一次落库**的时刻（**手机时钟** `receivedAtMs`；降采样基准）。
      *
      * ⚠ 必须是手机时钟：设备时钟回拨会让间隔变负 ⇒ 该能力被一直丢弃（静默吞样本）。
      */
-    private val lastPersistedAtMs = mutableMapOf<HealthCapability, Long>()
+    private val lastPersistedAtMs = mutableMapOf<SampleKey, Long>()
 
     /**
      * 缓冲锁：采集协程（后台线程写）与保存协程（IO 线程读）可能并发 ⇒ 统一在这里串行化。
@@ -63,6 +82,8 @@ class HealthSampleBuffer {
      * @param value 数值；null（设备没上报）或非有限 ⇒ 不收。
      * @param measuredAtMs 设备侧时间（已同步）；null = 设备无时钟 ⇒ 落库时间戳用 [receivedAtMs]。
      * @param receivedAtMs 手机侧接收时间；**降采样基准用它**（不受设备时钟偏差影响）。
+     * @param sourceId 数据来源的**稳定标识**（PRD F-WEAR-25）；缺省 = "unknown"（无来源）。
+     * @param sourceName 来源显示名的**快照**（可空）：解绑 / 改名不影响已写入的样本（F-WEAR-19）。
      * @return 是否真的收了（能力不在白名单 / 值不可信 / 间隔不足丢弃时返回 false）。
      */
     fun offer(
@@ -70,6 +91,8 @@ class HealthSampleBuffer {
         value: Double?,
         measuredAtMs: Long?,
         receivedAtMs: Long,
+        sourceId: String = UNKNOWN_SOURCE_ID,
+        sourceName: String? = null,
     ): Boolean {
         // 白名单（唯一一处定义）：只有心率 / 血氧是「运动指标」⇒ 落库。
         // 电量 / 设备信息是**设备状态**（记录页实时显示即可，F-WEAR-09），UNKNOWN 无可解释口径 ⇒ 都不收。
@@ -80,16 +103,25 @@ class HealthSampleBuffer {
         val v = value ?: return false
         // 落库时间戳 = 设备时间轴（设备无时钟时退回手机接收时间）
         val timestamp = measuredAtMs ?: receivedAtMs
+        // 来源标识不能为空串（空串会被误当成「某个匿名来源」）⇒ 空白一律归一成 "unknown"
+        val source = sourceId.takeIf { it.isNotBlank() } ?: UNKNOWN_SOURCE_ID
+        val key = SampleKey(capability, source)
         synchronized(lock) {
-            val last = lastPersistedAtMs[capability]
-            // 降采样：同一能力相邻两条不足 10 秒 ⇒ 丢弃（间隔判据统一走 HealthSamplingPolicy）。
+            val last = lastPersistedAtMs[key]
+            // 降采样：同一（能力 + 来源）相邻两条不足 10 秒 ⇒ 丢弃（间隔判据统一走 HealthSamplingPolicy）。
             // ⚠ 间隔用**手机时钟**（receivedAtMs）算：降采样管的是「写频率」= 真实流逝时间，
             //   用设备时钟会在时钟回拨时把该能力一直丢弃（静默吞样本）。
+            // ⚠ 基准**按来源各算各的**：A 源的样本不能把 B 源的样本挤掉（多源并存，PRD F-WEAR-25）。
             if (!HealthSamplingPolicy.shouldPersist(lastPersistedAtMs = last, nowMs = receivedAtMs)) {
                 return false
             }
-            samples.getOrPut(capability) { mutableListOf() } += BufferedSample(timestamp, v)
-            lastPersistedAtMs[capability] = receivedAtMs
+            samples.getOrPut(key) { mutableListOf() } += BufferedSample(
+                timestamp = timestamp,
+                value = v,
+                sourceId = source,
+                sourceName = sourceName?.takeIf { it.isNotBlank() },
+            )
+            lastPersistedAtMs[key] = receivedAtMs
             return true
         }
     }
@@ -97,19 +129,24 @@ class HealthSampleBuffer {
     /**
      * 导出成可落库的实体（[HealthSampleEntity]）。
      *
-     * @param tripId 归属行程 id（外键指向 `trip(id)` ⇒ 必须先有 trip 行）。
+     * @param tripId 归属行程 id（外键指向 `trip(id)` ⇒ 必须先有 trip 行）；
+     *   **null = 常态采集样本**（不挂行程；PRD `F-WEAR-35`「采到就存」）——
+     *   可空列**不参与外键检查** ⇒ 删行程不会动到它。
      * @return 按时间戳升序的实体列表；缓冲为空时返回空列表。
      */
-    fun toEntities(tripId: String): List<HealthSampleEntity> = synchronized(lock) {
+    fun toEntities(tripId: String?): List<HealthSampleEntity> = synchronized(lock) {
         samples.entries
-            .flatMap { (capability, list) ->
+            .flatMap { (key, list) ->
                 list.map { s ->
                     HealthSampleEntity(
                         id = 0, // 自增主键由 Room 生成
                         tripId = tripId,
-                        capability = capability.wire(), // 枚举即协议：落库存 wire 值
+                        capability = key.capability.wire(), // 枚举即协议：落库存 wire 值
                         timestamp = s.timestamp,
                         value = s.value,
+                        // ⭐ 数据来源随样本一起落库（PRD F-WEAR-25）：多源并存时才能按来源分组统计
+                        sourceId = s.sourceId,
+                        sourceName = s.sourceName,
                     )
                 }
             }
@@ -131,16 +168,25 @@ class HealthSampleBuffer {
         /**
          * **落库白名单**（唯一一处定义；避免出现第二份口径，D-37）。
          *
-         * 只有「运动指标」进 `health_sample`：
-         * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2]：记录详情页「健康数据」区块
-         *   展示的就是这两项（PRD F-WEAR-16），导出的 health 段与详情页对得上；
+         * 进 `health_sample` 的是**健康指标**（PRD `F-WEAR-25` / `F-WEAR-35`「采到就存」）：
+         * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2] / [HealthCapability.TEMPERATURE] /
+         *   [HealthCapability.STRESS] / [HealthCapability.SLEEP] / [HealthCapability.STEPS]
+         *   —— 记录详情页「健康数据」区块与后续的「健康」板块要展示的就是这些；
          * - [HealthCapability.BATTERY] / [HealthCapability.DEVICE_INFO] 是**设备状态**，
          *   不是行程数据 ⇒ **不落库**（电量仍由记录页的设备卡片实时显示，F-WEAR-09）；
          * - [HealthCapability.UNKNOWN]：无可解释口径 ⇒ 不落库。
+         *
+         * ⚠ 手机侧派生量（气压 / 海拔 / 爬升 / 配速 / 速度）**不在这里**：
+         *   它们没有对应的 `HealthCapability`，且各有既有的权威落点（轨迹点 / 行程统计）⇒
+         *   不另立第二份口径（D-37）。
          */
         val PERSISTABLE_CAPABILITIES: Set<HealthCapability> = setOf(
             HealthCapability.HEART_RATE,
             HealthCapability.SPO2,
+            HealthCapability.TEMPERATURE,
+            HealthCapability.STRESS,
+            HealthCapability.SLEEP,
+            HealthCapability.STEPS,
         )
     }
 }

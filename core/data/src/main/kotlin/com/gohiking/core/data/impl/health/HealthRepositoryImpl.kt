@@ -1,12 +1,21 @@
 package com.gohiking.core.data.impl.health
 
+import com.gohiking.core.data.arbitration.deviceHealthSource
 import com.gohiking.core.data.repository.BoundHealthDevice
+import com.gohiking.core.data.repository.HealthAmbientSample
 import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.HealthResult
 import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.data.repository.HealthSourceStat
+import com.gohiking.core.data.repository.HealthSummaryBySource
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
+import com.gohiking.core.wearable.arbitration.SampleSource
+import com.gohiking.core.wearable.arbitration.dataSourceRefOf
+import com.gohiking.core.wearable.arbitration.deviceChannel
+import com.gohiking.core.wearable.arbitration.toMetricClass
+import com.gohiking.core.wearable.arbitration.toSampleSource
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
@@ -16,6 +25,7 @@ import com.gohiking.core.wearable.domain.HealthPoint
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
 import com.gohiking.core.wearable.domain.MetricSummary
+import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import com.gohiking.core.wearable.driver.DeviceConnectionException
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
@@ -197,6 +207,10 @@ class HealthRepositoryImpl @Inject constructor(
                 name = opened.device.modelName,
                 identity = encodeIdentity(opened.device.identity),
             )
+            // ⚠⚠ **持久化本次新签发的长期密钥**（华为 authCode）
+            //   —— **只在首配（op=0x01）之后才有**；重连时为 null（用的就是旧凭据）。
+            //   ⚠ 必须在登记写完之后：凭据要挂在「登记里的那台设备」名下。
+            persistIssuedCredential(opened)
             _boundDevice.value = BoundHealthDevice(
                 deviceId = opened.device.deviceId,
                 vendorId = opened.vendorId,
@@ -238,23 +252,34 @@ class HealthRepositoryImpl @Inject constructor(
         HealthResult.Success
     }
 
+    /**
+     * 某次行程的**健康数据汇总**（「按能力」的扁平视图）。
+     *
+     * ⚠ **委托给 [healthSummaryBySource]**（唯一口径），且**绝不混算**（PRD F-WEAR-25）：
+     *   同一能力有多个来源 ⇒ 取**最近仍在报的那个来源**（当前生效源）的统计，
+     *   心率曲线也只画**同一个来源**的样本（曲线与统计同源）。
+     * ⚠ 单来源时与旧口径**完全相同**。
+     */
     override suspend fun healthSummary(tripId: String): HealthSummary? = withContext(Dispatchers.IO) {
+        val grouped = healthSummaryBySource(tripId)
+        if (grouped.isEmpty()) return@withContext null
         val samples = db.healthSampleDao().byTripId(tripId)
-        if (samples.isEmpty()) return@withContext null
 
-        val byCapability = samples.groupBy { HealthCapability.fromWire(it.capability) }
-
-        fun summaryOf(capability: HealthCapability): MetricSummary? {
-            val values = byCapability[capability]?.map { it.value } ?: return null
-            if (values.isEmpty()) return null
-            return MetricSummary(
-                average = values.average(),
-                max = values.max(),
-                min = values.min(),
-                count = values.size,
-            )
+        /** 该能力下「当前生效源」的统计（最近在报的那个；**不混算**）。 */
+        fun effectiveStat(capability: HealthCapability): HealthSourceStat? {
+            val group = grouped.firstOrNull { it.capability == capability } ?: return null
+            return group.sources.maxByOrNull { it.lastAtMs ?: Long.MIN_VALUE }
         }
 
+        fun summaryOf(capability: HealthCapability): MetricSummary? {
+            val stat = effectiveStat(capability) ?: return null
+            val avg = stat.average ?: return null
+            val max = stat.max ?: return null
+            val min = stat.min ?: return null
+            return MetricSummary(average = avg, max = max, min = min, count = stat.count)
+        }
+
+        val hrSource = effectiveStat(HealthCapability.HEART_RATE)
         HealthSummary(
             // 来源设备名从**登记**解析（设备已解绑 ⇒ null，样本与统计照常返回；D-82）
             deviceName = _boundDevice.value?.displayName,
@@ -262,9 +287,38 @@ class HealthRepositoryImpl @Inject constructor(
             spo2 = summaryOf(HealthCapability.SPO2),
             series = samples
                 .filter { HealthCapability.fromWire(it.capability) == HealthCapability.HEART_RATE }
+                // ⚠ 曲线只画**生效源**的样本（多源混在一张图上会自相矛盾）
+                .filter { hrSource == null || it.sourceId == hrSource.sourceId }
                 .map { HealthPoint(tripId, HealthCapability.HEART_RATE, it.timestamp, it.value) },
         )
     }
+
+    /**
+     * 某次行程的**按来源分组**摘要（PRD F-WEAR-25）。
+     *
+     * ⚠ **多源不混算**：分组键 = `capability + sourceId` ⇒ 同一个量两个来源 ⇒ 两个组，
+     *   各自的 avg/max/min 独立。
+     */
+    override suspend fun healthSummaryBySource(tripId: String): List<HealthSummaryBySource> =
+        withContext(Dispatchers.IO) {
+            db.healthSampleDao().summaryBySource(tripId).toHealthSummaryBySource()
+        }
+
+    /**
+     * **常态采集**样本（不挂行程）按时间范围查（PRD F-WEAR-35）。
+     */
+    override suspend fun ambientHealthSamples(fromMs: Long, toMs: Long): List<HealthAmbientSample> =
+        withContext(Dispatchers.IO) {
+            db.healthSampleDao().ambientBetween(fromMs, toMs).map { s ->
+                HealthAmbientSample(
+                    capability = HealthCapability.fromWire(s.capability),
+                    timestampMs = s.timestamp,
+                    value = s.value,
+                    sourceId = s.sourceId,
+                    sourceName = s.sourceName,
+                )
+            }
+        }
 
     // —— 内部 ——
 
@@ -403,6 +457,10 @@ class HealthRepositoryImpl @Inject constructor(
                 }
                 Timber.i("健康设备重连成功（第 %d 次尝试）", attempt + 1)
                 bindSession(opened, epoch)
+                // ⚠⚠ **重连时若跑过首配（此前没有凭据）⇒ 把新签发的 authCode 存下来**
+                //   —— 否则下一次重连又会去跑 op=0x01 ⇒ 表侧回「peer device already exists
+                //   in the group」⇒ **第二次首配必被拒**。
+                persistIssuedCredential(opened)
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -431,21 +489,42 @@ class HealthRepositoryImpl @Inject constructor(
         val value = sample.value
         // 未上报（null）⇒ **不更新**，UI 继续显示「—」（绝不显示 0 冒充，PRD F-WEAR-11）
         if (value == null) return
+        // ⭐ 来源（PRD F-WEAR-34「界面要能显示数据来源」）⇒ 与落库口径**同源**
+        val source = sourceOf(sample)
         when (sample.capability) {
             HealthCapability.HEART_RATE -> {
                 lastHeartRate = sample
-                _snapshot.value = _snapshot.value.copy(heartRateBpm = value)
+                _snapshot.value = _snapshot.value.copy(heartRateBpm = value, heartRateSource = source)
             }
             HealthCapability.SPO2 -> {
                 lastSpo2 = sample
-                _snapshot.value = _snapshot.value.copy(spo2Percent = value)
+                _snapshot.value = _snapshot.value.copy(spo2Percent = value, spo2Source = source)
             }
             HealthCapability.BATTERY -> {
                 lastBattery = sample
-                _snapshot.value = _snapshot.value.copy(batteryPercent = value.toInt())
+                _snapshot.value = _snapshot.value.copy(batteryPercent = value.toInt(), batterySource = source)
             }
             else -> Unit // DEVICE_INFO / UNKNOWN 不是数值指标
         }
+    }
+
+    /**
+     * 样本的**来源**（界面显示用；PRD F-WEAR-34）。
+     *
+     * ⚠ **优先用样本自带的 wire 串** ⇒ 与落库 / 分组统计里的来源**逐字相同**
+     *   （界面显示的来源与详情页统计里的来源对得上）。
+     * ⚠ 老驱动还没写来源 ⇒ 回退到**设备登记**（设备名 / 稳定 id）⇒ **绝不编一个假来源**；
+     *   连登记也没有 ⇒ `unknown`（界面不显示来源那一行）。
+     */
+    private fun sourceOf(sample: HealthSample): SampleSource {
+        dataSourceRefOf(sample.sourceId, sample.sourceName)?.let { return it.toSampleSource() }
+        val bound = _boundDevice.value ?: return SampleSource(sourceId = UNKNOWN_SOURCE_ID, sourceName = null)
+        return deviceHealthSource(
+            vendorId = bound.vendorId,
+            deviceId = bound.deviceId,
+            displayName = bound.displayName,
+            channel = sample.capability.toMetricClass()?.deviceChannel,
+        ).toSampleSource()
     }
 
     /**
@@ -504,6 +583,38 @@ class HealthRepositoryImpl @Inject constructor(
         reconnectJob = null
         stopSession()
         connectedDevice = null
+    }
+
+    /**
+     * **持久化本次连接新签发的长期凭据**（华为 HiChain3 的 **authCode**）。
+     *
+     * ## 为什么在编排层写（而不是驱动里写）
+     *
+     * ⚠ **驱动不能依赖 datastore**（依赖方向是 `core:data → core:wearable`）
+     *   ⇒ 驱动只把「刚签发的凭据」挂在会话上（[DeviceSession.issuedCredential]），
+     *   **由本层落盘**。
+     *
+     * ## 保密口径
+     *
+     * ⚠⚠ **这是长期密钥（可解密该设备的会话）**：**只存本机、不导出、不上传**
+     *   （PRD F-WEAR-18；备份导出是**显式白名单** ⇒ 这个键不在其中 ⇒ 不进 settings.json / ZIP）。
+     * ⚠ **换设备 / 解绑 ⇒ 一并清掉**（见 `SettingsRepository.clearWearDevice`）。
+     */
+    private suspend fun persistIssuedCredential(opened: DeviceSession) {
+        val credential = opened.issuedCredential ?: return
+        // ⚠ **写盘失败不许拖垮连接** —— 会话已经建好了（能用），
+        //   为一个「存密钥」失败把整条连接判成失败更糟 ⇒ 只记一条日志。
+        try {
+            settings.setWearDeviceAuthCode(
+                deviceId = credential.deviceId,
+                authCodeHex = credential.secret.toHexLower(),
+            )
+        } catch (e: CancellationException) {
+            throw e // ⚠ 取消要照传（不能被「存密钥」的兜底吞掉）
+        } catch (e: Exception) {
+            // ⚠ **不打密钥的值**（只打设备 id 与原因）
+            Timber.w("长期密钥写入失败（deviceId=%s）：%s", credential.deviceId, e.message)
+        }
     }
 
     /** 身份标识编码成单串存登记（**本地留存、不导出**）。 */

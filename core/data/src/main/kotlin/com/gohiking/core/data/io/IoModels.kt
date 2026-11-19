@@ -194,12 +194,19 @@ data class HealthJson(
  * - [capability]：wire 值（HEART_RATE / SPO2…），枚举即协议，未知值原样保留（解析端不崩）；
  * - [t]：**设备时间轴**（已同步，epoch 毫秒）—— 与坐标系无关，原样搬运；
  * - [v]：数值（非空：设备没上报的样本不进库）。
+ * - [sourceId] ⭐ **数据来源的稳定标识**（PRD F-WEAR-25）：**可选** ⇒ 老备份没有这一项也能导入
+ *   （导入时填 "unknown"）；值 = 仲裁层 `DataSourceId` 的 wire 串（不含 MAC / 序列号）。
+ * - [sourceName] ⭐ **来源显示名的快照**（可空）：写样本那一刻的名字；解绑 / 改名不影响历史（F-WEAR-19）。
  */
 @Serializable
 data class HealthSampleJson(
     val capability: String,
     val t: Long,
     val v: Double,
+    /** 数据来源的稳定标识（可选 ⇒ 老备份没它也能导入，缺省填 "unknown"） */
+    val sourceId: String? = null,
+    /** 数据来源显示名的快照（可空） */
+    val sourceName: String? = null,
 )
 
 /** splits 为计算型字段透传（F-IO-09 默认全含；导入不落库，冻结决策 14） */
