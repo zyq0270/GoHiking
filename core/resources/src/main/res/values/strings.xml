@@ -25,6 +25,7 @@
     <string name="common_tab_map">Map</string>
     <string name="common_tab_plan">Plan</string>
     <string name="common_tab_history">History</string>
+    <string name="common_tab_health">Health</string>
     <string name="common_tab_me">Me</string>
 
     <!-- 隐私同意（DEV §1.5：高德 SDK 必须在用户同意后才初始化） -->
@@ -802,6 +803,30 @@
     <string name="wear_detail_health_spo2_avg">Avg blood oxygen</string>
     <string name="wear_detail_health_spo2_min">Min blood oxygen</string>
     <string name="wear_detail_health_chart">Heart rate over time</string>
+    <!-- 指标全集与「数据来源」（PRD §6.11.6 / F-WEAR-34） -->
+    <string name="wear_metric_temperature">Temperature</string>
+    <string name="wear_metric_stress">Stress</string>
+    <string name="wear_metric_sleep">Sleep</string>
+    <string name="wear_metric_pressure">Air pressure</string>
+    <string name="wear_metric_group_physiology">Physiological</string>
+    <string name="wear_metric_group_sleep">Sleep</string>
+    <string name="wear_metric_group_device">Device properties</string>
+    <string name="wear_metric_group_environment">Environment</string>
+    <string name="wear_metric_group_derived">Derived</string>
+    <string name="wear_unit_celsius">°C</string>
+    <string name="wear_unit_hpa">hPa</string>
+    <string name="wear_unit_steps">steps</string>
+    <string name="wear_source_phone_barometer">Phone barometer</string>
+    <string name="wear_source_phone_step_counter">Phone step counter</string>
+    <string name="wear_source_phone_gps">Phone GPS</string>
+    <string name="wear_source_phone_heart_rate">Phone heart-rate sensor</string>
+    <string name="wear_source_manual">Manual entry</string>
+    <string name="wear_detail_health_stat_avg">Avg %1$s</string>
+    <string name="wear_detail_health_stat_max">Max %1$s</string>
+    <string name="wear_detail_health_stat_min">Min %1$s</string>
+    <string name="wear_metric_fold_no_data">%1$d metrics with no data</string>
+    <string name="wear_metric_fold_expand_cd">Show the %1$d metrics with no data</string>
+    <string name="wear_metric_fold_collapse_cd">Hide the %1$d metrics with no data</string>
     <!-- 隐私（§9.6）：两个开关是两个维度 -->
     <string name="wear_privacy_group">Privacy</string>
     <string name="wear_privacy_collect">Collect health data</string>

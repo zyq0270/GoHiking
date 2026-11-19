@@ -1,0 +1,240 @@
+package com.gohiking.core.designsystem.component.wear
+
+import androidx.annotation.StringRes
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.arbitration.DataSourceId
+import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.arbitration.SourceKind
+
+/**
+ * **指标全集**（PRD §6.11.6 / `F-WEAR-34`）在 UI 层的**唯一映射表**。
+ *
+ * ## 为什么清单本身不在这里
+ *
+ * ⚠ **「有哪些指标」只有一份口径** = 仲裁层的 [MetricClass]（13 项，已实现）。
+ * 本文件**不另写一份清单**，只给每个指标补上「界面怎么显示」的元数据：
+ * 显示名 / 单位 / 图标 / 分类。
+ * ⇒ 想知道界面会列出哪些指标，遍历 `MetricClass.entries` 即可（顺序 = 声明顺序 = PRD 表格顺序）。
+ *
+ * ## ⚠ 设备能力 vs 指标全集（两件事，别混）
+ *
+ * - [com.gohiking.core.wearable.domain.HealthCapability] =「**这台设备**声称能报什么」；
+ * - [MetricClass] =「界面**可能**显示什么」。
+ *
+ * ⇒ 界面按全集列；某项采集不到就显示「—」（**不是不列**）。
+ *
+ * ## 为什么映射落在设计系统
+ *
+ * 同 [WearLabels] 的理由：`:core:wearable` 是纯领域层（不放面向用户的文案），
+ * 而记录页与记录详情页必须显示**同一个名字、同一个单位**（一份口径，D-37）⇒ 映射只有一份。
+ */
+
+/**
+ * 指标分类（PRD §6.11.6 指标全集表的类别）。
+ *
+ * 只用于**分节标题**（让 13 项指标在长列表里可扫读），不改变指标的顺序。
+ */
+enum class WearMetricGroup {
+    /** 生理量：心率 / 血氧 / 体温 / 压力。 */
+    PHYSIOLOGY,
+
+    /** 睡眠。 */
+    SLEEP,
+
+    /** 设备属性：电量 / 设备信息。 */
+    DEVICE_PROPERTY,
+
+    /** 环境量（手机侧）：气压。 */
+    ENVIRONMENT,
+
+    /** 派生量：海拔 / 爬升 / 步数 / 配速 / 速度。 */
+    DERIVED,
+}
+
+/** 该指标属于哪一类（PRD §6.11.6 表格）。 */
+val MetricClass.group: WearMetricGroup
+    get() = when (this) {
+        MetricClass.HEART_RATE,
+        MetricClass.SPO2,
+        MetricClass.TEMPERATURE,
+        MetricClass.STRESS,
+        -> WearMetricGroup.PHYSIOLOGY
+
+        MetricClass.SLEEP -> WearMetricGroup.SLEEP
+        MetricClass.BATTERY, MetricClass.DEVICE_INFO -> WearMetricGroup.DEVICE_PROPERTY
+        MetricClass.PRESSURE -> WearMetricGroup.ENVIRONMENT
+        MetricClass.ALTITUDE,
+        MetricClass.ASCENT,
+        MetricClass.STEPS,
+        MetricClass.PACE,
+        MetricClass.SPEED,
+        -> WearMetricGroup.DERIVED
+    }
+
+/** 分类的分节标题。 */
+@StringRes
+fun WearMetricGroup.titleRes(): Int = when (this) {
+    WearMetricGroup.PHYSIOLOGY -> CoreR.string.wear_metric_group_physiology
+    WearMetricGroup.SLEEP -> CoreR.string.wear_metric_group_sleep
+    WearMetricGroup.DEVICE_PROPERTY -> CoreR.string.wear_metric_group_device
+    WearMetricGroup.ENVIRONMENT -> CoreR.string.wear_metric_group_environment
+    WearMetricGroup.DERIVED -> CoreR.string.wear_metric_group_derived
+}
+
+/**
+ * 指标的**显示名**。
+ *
+ * ⚠ 海拔 / 爬升 / 步数 / 配速 / 速度**复用记录页既有的 `rec_stat_*`**（同一概念一个名字，
+ * 不造第二份「步数」文案）。
+ */
+@StringRes
+fun MetricClass.labelRes(): Int = when (this) {
+    MetricClass.HEART_RATE -> CoreR.string.wear_metric_heart_rate
+    MetricClass.SPO2 -> CoreR.string.wear_metric_spo2
+    MetricClass.TEMPERATURE -> CoreR.string.wear_metric_temperature
+    MetricClass.STRESS -> CoreR.string.wear_metric_stress
+    MetricClass.SLEEP -> CoreR.string.wear_metric_sleep
+    MetricClass.BATTERY -> CoreR.string.wear_metric_battery
+    MetricClass.DEVICE_INFO -> CoreR.string.wear_device_info_section
+    MetricClass.PRESSURE -> CoreR.string.wear_metric_pressure
+    MetricClass.ALTITUDE -> CoreR.string.rec_stat_altitude
+    MetricClass.ASCENT -> CoreR.string.rec_stat_climb
+    MetricClass.STEPS -> CoreR.string.rec_stat_steps
+    MetricClass.PACE -> CoreR.string.rec_stat_pace
+    MetricClass.SPEED -> CoreR.string.rec_stat_speed
+}
+
+/**
+ * 指标的**单位**（null = 无单位）。
+ *
+ * ⚠ **只在「调用方给的是裸数值」时用这个**：海拔 / 爬升 / 配速 / 速度的取值走
+ * `Formatters`（它按设置里的公制 / 英制切换拼单位，海拔会变成 ft）⇒ 这几项的单位
+ * **已经在数值里**了，调用方应传 `unit = null`，否则会重复拼单位。
+ */
+@StringRes
+fun MetricClass.unitRes(): Int? = when (this) {
+    MetricClass.HEART_RATE -> CoreR.string.wear_unit_bpm
+    MetricClass.SPO2, MetricClass.BATTERY -> CoreR.string.wear_unit_percent
+    MetricClass.TEMPERATURE -> CoreR.string.wear_unit_celsius
+    MetricClass.PRESSURE -> CoreR.string.wear_unit_hpa
+    MetricClass.STEPS -> CoreR.string.wear_unit_steps
+    MetricClass.STRESS,
+    MetricClass.SLEEP,
+    MetricClass.DEVICE_INFO,
+    MetricClass.ALTITUDE,
+    MetricClass.ASCENT,
+    MetricClass.PACE,
+    MetricClass.SPEED,
+    -> null
+}
+
+/** 指标的图标（装饰性；信息由旁边的文字承担）。 */
+fun MetricClass.metricIcon(): ImageVector = when (this) {
+    MetricClass.HEART_RATE -> Icons.Filled.MonitorHeart
+    MetricClass.SPO2 -> Icons.Filled.Air
+    MetricClass.TEMPERATURE -> Icons.Filled.Thermostat
+    MetricClass.STRESS -> Icons.Filled.SelfImprovement
+    MetricClass.SLEEP -> Icons.Filled.Bedtime
+    MetricClass.BATTERY -> Icons.Filled.BatteryFull
+    MetricClass.DEVICE_INFO -> Icons.Filled.Info
+    MetricClass.PRESSURE -> Icons.Filled.Air
+    MetricClass.ALTITUDE -> Icons.Filled.Landscape
+    MetricClass.ASCENT -> Icons.AutoMirrored.Filled.TrendingUp
+    MetricClass.STEPS -> Icons.AutoMirrored.Filled.DirectionsWalk
+    MetricClass.PACE -> Icons.Filled.Timer
+    MetricClass.SPEED -> Icons.Filled.Speed
+}
+
+// ——— 数据来源 ————————————————————————————————————————————————————————————
+
+/**
+ * 手机传感器链的**通道标识**（= 仲裁层 `DataSourceId.channel` 的取值）。
+ *
+ * ⚠ 与仲裁层 `DataSourceRef.channel` 同口径（"barometer" / "step-counter" / "gps" …）。
+ * ⚠ **wire 协议值**：必须与 `core/data` 的 `PhoneHealthSources.CHANNEL_*` 同值
+ * （那边是数据层拼来源标识的地方；`PhoneHealthSources.VENDOR_ID` = "phone" 同理）。
+ * ⚠ **设备侧**的通道不用这里 —— 用仲裁层的 `MetricClass.deviceChannel`（唯一出处）。
+ */
+object WearPhoneChannel {
+    /** 手机气压计。 */
+    const val BAROMETER = "barometer"
+
+    /** 手机计步器。 */
+    const val STEP_COUNTER = "step-counter"
+
+    /** 手机 GPS。 */
+    const val GPS = "gps"
+
+    /** 手机心率传感器（少数机型 / 第三方 App 链路）。 */
+    const val HEART_RATE = "heart-rate"
+
+    /** 手动录入（步数等由用户手填的量）。 */
+    const val MANUAL = "manual"
+}
+
+/**
+ * 手机侧的**来源标识**（wire 串）。
+ *
+ * 走仲裁层的 [DataSourceId] 拼装（`KIND|vendorId|deviceId|channel`）⇒
+ * 与落库 / 导出用的 `sourceId` **同一个口径**，UI 显示的名字能对上数据层存的那一列。
+ *
+ * ⚠ `vendorId` = "phone" = `core/data` 的 `PhoneHealthSources.VENDOR_ID`（wire 协议，同值）。
+ */
+fun wearPhoneSourceId(channel: String): String =
+    DataSourceId(kind = SourceKind.PHONE_SENSOR, vendorId = PHONE_VENDOR_ID, deviceId = null, channel = channel).wire
+
+/** 手机侧的厂商标识（wire 协议；与 `PhoneHealthSources.VENDOR_ID` 同值）。 */
+private const val PHONE_VENDOR_ID = "phone"
+
+/**
+ * **手机传感器链 → 本地化显示名**的唯一映射表。
+ *
+ * ⚠ 这一层**必须本地化**：来源名会显示给用户看，不能是硬编码的中文。
+ */
+@StringRes
+private fun phoneChannelRes(channel: String?): Int? = when (channel) {
+    WearPhoneChannel.BAROMETER -> CoreR.string.wear_source_phone_barometer
+    WearPhoneChannel.STEP_COUNTER -> CoreR.string.wear_source_phone_step_counter
+    WearPhoneChannel.GPS -> CoreR.string.wear_source_phone_gps
+    WearPhoneChannel.HEART_RATE -> CoreR.string.wear_source_phone_heart_rate
+    WearPhoneChannel.MANUAL -> CoreR.string.wear_source_manual
+    else -> null
+}
+
+/**
+ * **来源显示名**（已本地化）。
+ *
+ * 规则（PRD §6.11.6 ③「单项」粒度）：
+ * 1. `sourceId` 是**手机传感器链**且通道已知 ⇒ 用**当前语言**的本地化名（"本机气压计"）；
+ * 2. 否则用**来源名快照**（设备名 "HUAWEI WATCH GT 3 Pro" —— 设备自述名，**不翻译**，原样显示）；
+ * 3. 都拿不到 ⇒ **null** ⇒ 界面**不显示来源那一行**。
+ *
+ * ⚠ **绝不返回「未知来源」这种断言**：拿不到来源就是拿不到，不是一句「来源未知」。
+ * ⚠ 快照优先于「回头去查设备登记」—— 解绑 / 改名不影响已写入的数据（`F-WEAR-19`）。
+ */
+@Composable
+fun wearSourceLabel(sourceId: String?, sourceName: String?): String? {
+    val parsed = remember(sourceId) { DataSourceId.fromWire(sourceId) }
+    if (parsed != null && parsed.kind == SourceKind.PHONE_SENSOR) {
+        val res = phoneChannelRes(parsed.channel)
+        if (res != null) return stringResource(res)
+    }
+    return sourceName?.takeIf { it.isNotBlank() }
+}

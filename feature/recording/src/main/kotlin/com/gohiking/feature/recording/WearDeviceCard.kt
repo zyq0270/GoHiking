@@ -16,6 +16,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -24,21 +29,59 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthSnapshot
-import com.gohiking.core.designsystem.component.wear.WearMetricBlock
+import com.gohiking.core.designsystem.component.wear.WearMetricEntry
+import com.gohiking.core.designsystem.component.wear.WearMetricFoldRow
+import com.gohiking.core.designsystem.component.wear.WearMetricTile
 import com.gohiking.core.designsystem.component.wear.WearStatusLine
+import com.gohiking.core.designsystem.component.wear.pickEffectiveEntry
 import com.gohiking.core.designsystem.component.wear.statusIcon
-import com.gohiking.core.designsystem.component.wear.unitText
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.DeviceConnectionState
-import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.domain.HealthSample
 
 /**
- * 记录页 · 设备指标卡（docs/WEARABLE-HEALTH-DEVICE.md §9.1）。
+ * 记录页 · 设备指标卡（docs/WEARABLE-HEALTH-DEVICE.md §9.1 / PRD `F-WEAR-34`）。
  *
- * 硬约束：
- * - **没有设备 / 采集开关关闭 ⇒ 整张卡不画**（调用方负责判定，这里只负责画）；
- * - 非 `READY` ⇒ 三个指标**全部显示「—」**（不显示冻结值，§9.0.4）；
- * - 状态行**永远存在**（避免用户看到三个破折号却不知道为什么）。
+ * ## 列什么：**指标全集**，不是「这台设备声称能报什么」
+ *
+ * - 清单 = 仲裁层 `MetricClass`（13 项，**唯一口径**）⇒ 本卡逐项列出；
+ * - **每一项标注当前来源**（设备名 /「本机气压计」…）⇒ 谁报的这个数，一眼看见。
+ *
+ * ## 怎么显示（所有者 2026-11-18 定的口径）
+ *
+ * ① **有数据的项 ⇒ 直接显示**（数值 + 来源）；
+ * ② **没有数据的项 ⇒ 默认收起**（折叠行「N 项无数据」，**可手动展开**；展开后逐项写明「无数据」），
+ *    —— 不是不列，只是默认不占版面；
+ * ③ **只有「整个健康链路不可用」才让整卡不出现**：无设备 / 未采集 ⇒ 调用方不画这张卡；
+ *    未连接时卡片仍在（状态行说明为什么没数 —— §9.1「状态行永远存在」）。
+ *    ⇒ 「某几项没数据」**不构成**整卡消失的理由。
+ *
+ * ## 为什么手机侧那几项不重复列（所有者 2026-11-19 定的口径）
+ *
+ * 记录页下方「本次记录数据」（recstats）已经把 气压 / 海拔 / 爬升 / 步数 / 配速 / 速度
+ * 逐项展示过一遍；指标卡再列一次就是同一屏两份同样的数 —— 白占版面，还让人怀疑以哪份为准。
+ * ⇒ 这六项里的 **气压 / 海拔 / 爬升 / 配速 / 速度** 由调用方通过 [hiddenMetrics] 声明
+ *   「别处已经展示」，本卡**不渲染**它们（连「N 项无数据」的计数里也不算它们）。
+ *
+ * ⚠ **候选不能跟着删**：步数必须「设备优先、手机降级为候选」——
+ *   手机没随身带时，手表有步数也要能显示；手机在旁边时，手机步数也是候选之一。
+ *   删掉手机候选 ⇒ 表没报步数时就会退化成「无数据」，那是错的。
+ *   ⇒ [phoneCandidates]（**参与仲裁**）与「要渲染哪些项」是两件事，后者由 [hiddenMetrics] 再筛一层。
+ *
+ * ## 硬约束
+ *
+ * - 非 `READY` ⇒ 设备侧的值**全部不可信** ⇒ 显示「无数据」，**绝不显示冻结值**（§9.0.4）。
+ *
+ * @param phoneCandidates **手机侧**的指标条目（气压 / 海拔 / 爬升 / 步数 / 配速 / 速度）。
+ *   来源名已由调用方本地化（"本机气压计"…）。
+ *   ⚠ 它们是**仲裁候选**，不等于「卡片要渲染的项」—— 后者见 [hiddenMetrics]。
+ * @param deviceStepSample 设备侧的**最新步数样本**（可空）。有它 ⇒ 步数由设备提供
+ *   （「手机没随身带，但手表一直戴着」的场景）⇒ 与手机步数一起进仲裁，
+ *   **显示生效源的那一个**（`MetricClass.STEPS` = 设备优先）。
+ * @param hiddenMetrics 由页面**其他区块负责展示**、本卡不渲染的指标（记录页 => recstats 那五项）。
+ *   ⚠ 只影响**渲染**，不影响**仲裁**：这些项的手机候选照旧参与选源，
+ *   否则步数会在「表没报步数」时凭空变成「无数据」。默认空集 ⇒ 老调用点行为不变。
  */
 @Composable
 fun WearDeviceCard(
@@ -46,13 +89,24 @@ fun WearDeviceCard(
     snapshot: HealthSnapshot,
     deviceName: String,
     modifier: Modifier = Modifier,
+    phoneCandidates: List<WearMetricEntry> = emptyList(),
+    deviceStepSample: HealthSample? = null,
+    hiddenMetrics: Set<MetricClass> = emptySet(),
 ) {
     val state = connection.state
     // 非 READY 时，所有值都不可信（断链 / 时钟未同步 ⇒ 立即过期，§9.0.4）
     val trusted = state == DeviceConnectionState.READY
-    val heartRate = if (trusted) snapshot.heartRateBpm?.let { formatNumber(it) } else null
-    val spo2 = if (trusted) snapshot.spo2Percent?.let { formatNumber(it) } else null
-    val battery = if (trusted) snapshot.batteryPercent?.toString() else null
+    val deviceEntries = deviceMetricEntries(snapshot, deviceName, trusted, deviceStepSample)
+    // 逐项按「指标全集」列出：设备侧与手机侧都是候选源 ⇒ 按仲裁缺省优先级选出生效的那一条，
+    // 再把「别处已展示」的项摘掉（先选源、后筛显示，候选一个不少）。
+    val entries = remember(deviceEntries, phoneCandidates, hiddenMetrics) {
+        resolveCardEntries(deviceEntries, phoneCandidates, hiddenMetrics)
+    }
+    // 口径（所有者 2026-11-18 定）：**有数据的项直接显示；没有数据的项默认收起**（可手动展开）。
+    val (withData, withoutData) = entries.partition { it.hasData }
+    var showNoData by rememberSaveable { mutableStateOf(false) }
+    // 展开后的空项要写明「无数据」，而不是画一个「—」（所有者 2026-11-19 定）
+    val noDataText = stringResource(CoreR.string.wear_metric_no_data)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -82,30 +136,17 @@ fun WearDeviceCard(
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                WearMetricBlock(
-                    label = stringResource(CoreR.string.wear_metric_heart_rate),
-                    value = heartRate,
-                    unit = HealthCapability.HEART_RATE.unitText(),
-                    emphasized = true,
-                    modifier = Modifier.weight(1f),
-                )
-                WearMetricBlock(
-                    label = stringResource(CoreR.string.wear_metric_spo2),
-                    value = spo2,
-                    unit = HealthCapability.SPO2.unitText(),
-                    modifier = Modifier.weight(1f),
-                )
-                WearMetricBlock(
-                    label = stringResource(CoreR.string.wear_metric_battery),
-                    value = battery,
-                    unit = HealthCapability.BATTERY.unitText(),
-                    modifier = Modifier.weight(1f),
-                )
+            // 指标全集：**有数据的项直接显示**（值 + 来源）；**没有数据的项收进折叠行**（可展开）
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                MetricTileGrid(withData)
+                if (withoutData.isNotEmpty()) {
+                    WearMetricFoldRow(
+                        count = withoutData.size,
+                        expanded = showNoData,
+                        onToggle = { showNoData = !showNoData },
+                    )
+                    if (showNoData) MetricTileGrid(withoutData, emptyText = noDataText)
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
             WearStatusLine(
@@ -135,6 +176,132 @@ fun WearDeviceCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * 指标全集 → 卡片要渲染的条目（**先选源、后筛显示**）。
+ *
+ * 步骤：
+ * 1. 逐项把「设备侧 + 手机侧」的条目并成候选，交给 [pickEffectiveEntry] 按仲裁缺省优先级选出生效的那一条；
+ *    都没有数据 ⇒ 造一个空条目（空态 ⇒ 折叠行 / 展开后「无数据」）。
+ * 2. 再摘掉 [hiddenMetrics] 里的项 —— 它们在页面别处已展示（记录页 = recstats），
+ *    本卡不再重复列；**这一步放在选源之后**，因为候选必须完整，
+ *    否则步数会在「表没报步数」时凭空变成「无数据」。
+ *
+ * ⚠ 纯函数（不含 Composable 调用）⇒ 选源 + 隐藏的判定可以直接单元测试。
+ */
+internal fun resolveCardEntries(
+    deviceEntries: List<WearMetricEntry>,
+    phoneCandidates: List<WearMetricEntry>,
+    hiddenMetrics: Set<MetricClass>,
+): List<WearMetricEntry> =
+    MetricClass.entries
+        .filterNot { it in hiddenMetrics }
+        .map { metric ->
+            val candidates = deviceEntries.filter { it.metric == metric } +
+                phoneCandidates.filter { it.metric == metric }
+            pickEffectiveEntry(candidates, metric) ?: WearMetricEntry(metric = metric, value = null)
+        }
+
+/** 指标格两列排布。 */
+@Composable
+private fun MetricTileGrid(
+    entries: List<WearMetricEntry>,
+    emptyText: String? = null,
+) {
+    entries.chunked(2).forEach { row ->
+        Row(modifier = Modifier.fillMaxWidth()) {
+            row.forEach { entry ->
+                WearMetricTile(
+                    entry = entry,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = if (row.size == 2) 8.dp else 0.dp),
+                    emptyText = emptyText,
+                )
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/**
+ * 设备侧的指标条目（实时快照）。
+ *
+ * ⚠ 快照里**没有**的项（体温 / 压力 / 睡眠 / 设备信息）⇒ **没有数据** ⇒ 收进折叠行，展开后写明「无数据」。
+ * 数据层把 `HealthSnapshot` 扩项之后，这里自然就会显示真值（UI 不用改）。
+ *
+ * ⚠ `sourceId` 暂缺：设备侧条目的来源**显示名**就是设备名（`deviceName`），
+ * 而选源只需要区分「手机侧 / 设备侧」，故这里留 null（等价于「设备侧」）。
+ * 数据层接入仲裁输出后，这里改用仲裁给出的 `sourceId`。
+ */
+@Composable
+private fun deviceMetricEntries(
+    snapshot: HealthSnapshot,
+    deviceName: String,
+    trusted: Boolean,
+    deviceStepSample: HealthSample?,
+): List<WearMetricEntry> {
+    val source = deviceName.takeIf { it.isNotBlank() }
+    val hrUnit = stringResource(CoreR.string.wear_unit_bpm)
+    val percentUnit = stringResource(CoreR.string.wear_unit_percent)
+    val celsiusUnit = stringResource(CoreR.string.wear_unit_celsius)
+    val stepsUnit = stringResource(CoreR.string.wear_unit_steps)
+    // 设备侧步数：样本自带来源（设备自述名 + wire 标识）⇒ 与手机步数一起进仲裁
+    // ⚠ 非 READY（断链 / 过期）⇒ 设备侧的值一律不可信 ⇒ 不显示（绝不显示冻结值，§9.0.4）
+    val deviceSteps = if (trusted) deviceStepSample?.value else null
+    val deviceStepsSource = deviceStepSample?.sourceName?.takeIf { it.isNotBlank() } ?: source
+    return remember(snapshot, trusted, source, hrUnit, percentUnit, celsiusUnit, stepsUnit, deviceSteps, deviceStepsSource) {
+        listOf(
+            WearMetricEntry(
+                metric = MetricClass.HEART_RATE,
+                value = if (trusted) snapshot.heartRateBpm?.let { formatNumber(it) } else null,
+                unit = hrUnit,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.SPO2,
+                value = if (trusted) snapshot.spo2Percent?.let { formatNumber(it) } else null,
+                unit = percentUnit,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.TEMPERATURE,
+                value = null,
+                unit = celsiusUnit,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.STRESS,
+                value = null,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.SLEEP,
+                value = null,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.BATTERY,
+                value = if (trusted) snapshot.batteryPercent?.toString() else null,
+                unit = percentUnit,
+                source = source,
+            ),
+            WearMetricEntry(
+                metric = MetricClass.DEVICE_INFO,
+                value = null,
+                source = source,
+            ),
+            // 步数：设备侧候选（「手机没随身带、手表一直戴着」⇒ 设备报步数）
+            WearMetricEntry(
+                metric = MetricClass.STEPS,
+                value = deviceSteps?.let { formatNumber(it) },
+                unit = stepsUnit,
+                source = deviceStepsSource,
+                sourceId = deviceStepSample?.sourceId,
+            ),
+        )
     }
 }
 

@@ -24,6 +24,7 @@
     <string name="common_tab_map">地图</string>
     <string name="common_tab_plan">计划</string>
     <string name="common_tab_history">记录</string>
+    <string name="common_tab_health">健康</string>
     <string name="common_tab_me">我的</string>
 
     <!-- 隐私同意（DEV §1.5：高德 SDK 必须在用户同意后才初始化） -->
@@ -801,6 +802,30 @@
     <string name="wear_detail_health_spo2_avg">平均血氧</string>
     <string name="wear_detail_health_spo2_min">最低血氧</string>
     <string name="wear_detail_health_chart">心率变化</string>
+    <!-- 指标全集与「数据来源」（PRD §6.11.6 / F-WEAR-34） -->
+    <string name="wear_metric_temperature">体温</string>
+    <string name="wear_metric_stress">压力</string>
+    <string name="wear_metric_sleep">睡眠</string>
+    <string name="wear_metric_pressure">气压</string>
+    <string name="wear_metric_group_physiology">生理量</string>
+    <string name="wear_metric_group_sleep">睡眠</string>
+    <string name="wear_metric_group_device">设备属性</string>
+    <string name="wear_metric_group_environment">环境量</string>
+    <string name="wear_metric_group_derived">派生量</string>
+    <string name="wear_unit_celsius">°C</string>
+    <string name="wear_unit_hpa">hPa</string>
+    <string name="wear_unit_steps">步</string>
+    <string name="wear_source_phone_barometer">本机气压计</string>
+    <string name="wear_source_phone_step_counter">本机计步器</string>
+    <string name="wear_source_phone_gps">本机 GPS</string>
+    <string name="wear_source_phone_heart_rate">本机心率传感器</string>
+    <string name="wear_source_manual">手动输入</string>
+    <string name="wear_detail_health_stat_avg">平均 %1$s</string>
+    <string name="wear_detail_health_stat_max">最高 %1$s</string>
+    <string name="wear_detail_health_stat_min">最低 %1$s</string>
+    <string name="wear_metric_fold_no_data">%1$d 项无数据</string>
+    <string name="wear_metric_fold_expand_cd">展开这 %1$d 项无数据的指标</string>
+    <string name="wear_metric_fold_collapse_cd">收起这 %1$d 项无数据的指标</string>
     <!-- 隐私（§9.6）：两个开关是两个维度 -->
     <string name="wear_privacy_group">隐私</string>
     <string name="wear_privacy_collect">采集健康数据</string>

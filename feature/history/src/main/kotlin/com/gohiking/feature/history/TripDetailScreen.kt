@@ -286,9 +286,10 @@ private fun TripDetailContent(
                 DetailTab.OVERVIEW -> {
                     // F-HIS-22 概览 12 项 + F-HIS-26 上山/下山（原型 ov 含去程/返程）
                     item { OverviewGrid(trip) }
-                    // 健康数据（WEARABLE §9.5）：**没有样本 ⇒ 整块不出现**（不留空壳、不显示「—」）
+                    // 健康数据（WEARABLE §9.5 / F-WEAR-34）：**没有样本 ⇒ 整块不出现**（不留空壳、不显示「—」）
+                    // 区块内按「指标全集」逐项列出（缺项显示「—」），每项标注来源。
                     state.healthSummary?.let { summary ->
-                        item { HealthDataBlock(summary) }
+                        item { HealthDataBlock(summary, trip = trip) }
                     }
                     // 关联计划 / 盲步目标（v0.7）：两者都没有时不占空 item
                     if (state.plannedRouteName != null || state.hasBlindWalk) {

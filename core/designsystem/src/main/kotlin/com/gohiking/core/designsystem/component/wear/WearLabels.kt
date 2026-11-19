@@ -70,13 +70,22 @@ fun DeviceReason.reasonFixRes(): Int = when (this) {
     DeviceReason.UNKNOWN -> CoreR.string.wear_reason_unknown_fix
 }
 
-/** 健康能力的名称。 */
+/**
+ * 健康能力的名称。
+ *
+ * ⚠ 与「指标全集」的映射表（[MetricClass.labelRes]）**共用同一批字符串键**
+ * ⇒ 同一个概念在设备详情页与指标列表里**永远是同一个名字**（一份口径，D-37）。
+ */
 @StringRes
 fun HealthCapability.labelRes(): Int = when (this) {
     HealthCapability.HEART_RATE -> CoreR.string.wear_metric_heart_rate
     HealthCapability.SPO2 -> CoreR.string.wear_metric_spo2
     HealthCapability.BATTERY -> CoreR.string.wear_metric_battery
     HealthCapability.DEVICE_INFO -> CoreR.string.wear_device_info_section
+    HealthCapability.SLEEP -> CoreR.string.wear_metric_sleep
+    HealthCapability.STRESS -> CoreR.string.wear_metric_stress
+    HealthCapability.TEMPERATURE -> CoreR.string.wear_metric_temperature
+    HealthCapability.STEPS -> CoreR.string.rec_stat_steps
     HealthCapability.UNKNOWN -> CoreR.string.wear_metric_placeholder
 }
 
@@ -86,7 +95,11 @@ fun HealthCapability.unitRes(): Int? = when (this) {
     HealthCapability.HEART_RATE -> CoreR.string.wear_unit_bpm
     HealthCapability.SPO2 -> CoreR.string.wear_unit_percent
     HealthCapability.BATTERY -> CoreR.string.wear_unit_percent
+    HealthCapability.TEMPERATURE -> CoreR.string.wear_unit_celsius
+    HealthCapability.STEPS -> CoreR.string.wear_unit_steps
     HealthCapability.DEVICE_INFO -> null
+    HealthCapability.SLEEP -> null
+    HealthCapability.STRESS -> null
     HealthCapability.UNKNOWN -> null
 }
 

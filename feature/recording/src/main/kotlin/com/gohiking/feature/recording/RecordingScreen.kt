@@ -109,6 +109,7 @@ import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.location.device.DeviceStatus
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -130,6 +131,25 @@ private const val BATTERY_PREFS = "gh_rec_prefs"
 /** F-PLAN-45：偏离计划阈值（PRD 6.2.6 原文 200 m，超出即高亮） */
 private const val PLAN_OFF_ROUTE_M = 200.0
 private const val KEY_BATTERY_PROMPT_DONE = "battery_prompt_done"
+
+/**
+ * recstats（「本次记录数据」区块）已经展示过的手机侧指标 ⇒ 指标卡**只把它们当候选、不再重复列**。
+ *
+ * 口径来自所有者 2026-11-19：记录页同一屏里，这两处都来自**手机**，
+ * 两份同样的数只会让人怀疑以哪份为准，白占版面。
+ *
+ * ⚠ 故意**不含** `STEPS`：步数要在卡里标出**生效源**（设备名 /「本机计步器」）——
+ * 「手机没随身带、手表也有步数」这条链路全靠它看得见；而且它必须继续当候选参与仲裁。
+ *
+ * ⚠ 别把它改成 `private`：`WearDeviceCardEntriesTest` 用它保证「改口径时测试跟着变」。
+ */
+internal val RECSTAT_METRICS: Set<MetricClass> = setOf(
+    MetricClass.PRESSURE,
+    MetricClass.ALTITUDE,
+    MetricClass.ASCENT,
+    MetricClass.PACE,
+    MetricClass.SPEED,
+)
 
 @Composable
 fun RecordingScreen(
@@ -193,6 +213,8 @@ fun RecordingScreen(
     }.collectAsStateWithLifecycle(initialValue = wearSettingsInitial)
     val showWearCard = wearBound != null && wearSettings.wearCollectEnabled
     val wearDeviceName = wearConnection.deviceName ?: wearBound?.displayName
+    // 设备侧的步数（PRD F-WEAR-33：手机没随身带时，步数可能来自手表 / 戒指）
+    val deviceStepSample = rememberDeviceStepSample(wearHealth)
 
     // F-REC-15 主指标轮换（rememberSaveable：旋转后仍记住主位与「提示已读」）。
     var primaryOrdinal by rememberSaveable { mutableStateOf(0) }
@@ -584,12 +606,18 @@ fun RecordingScreen(
                 }
             }
 
-            // ---- 设备指标卡（健康设备 §9.1）：没有设备 / 采集关闭 ⇒ 整块不画 ----
+            // ---- 设备指标卡（健康设备 §9.1 / F-WEAR-34）：没有设备 / 采集关闭 ⇒ 整块不画 ----
             if (showWearCard && wearDeviceName != null) {
                 WearDeviceCard(
                     connection = wearConnection,
                     snapshot = wearSnapshot,
                     deviceName = wearDeviceName,
+                    // 手机侧六项进卡**只为当仲裁候选**（尤其步数：设备优先、手机降级为候选），
+                    // 其中五项由下方 recstats 展示 ⇒ 交给 hiddenMetrics 挡掉，避免同一屏两份同样的数
+                    phoneCandidates = phoneMetricEntries(active, session.hasBarometerSensor()),
+                    // 设备侧的步数（可空）：与手机步数一起进仲裁 ⇒ 显示生效源的那一个
+                    deviceStepSample = deviceStepSample,
+                    hiddenMetrics = RECSTAT_METRICS,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }

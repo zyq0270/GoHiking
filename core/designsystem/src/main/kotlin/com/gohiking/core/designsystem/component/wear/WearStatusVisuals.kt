@@ -2,10 +2,12 @@ package com.gohiking.core.designsystem.component.wear
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothDisabled
@@ -19,7 +21,9 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.gohiking.core.wearable.domain.DeviceConnectionState
@@ -61,6 +65,10 @@ fun HealthCapability.capabilityIcon(): ImageVector = when (this) {
     HealthCapability.SPO2 -> Icons.Filled.Air
     HealthCapability.BATTERY -> Icons.Filled.BatteryFull
     HealthCapability.DEVICE_INFO -> Icons.Filled.Info
+    HealthCapability.SLEEP -> Icons.Filled.Bedtime
+    HealthCapability.STRESS -> Icons.Filled.SelfImprovement
+    HealthCapability.TEMPERATURE -> Icons.Filled.Thermostat
+    HealthCapability.STEPS -> Icons.AutoMirrored.Filled.DirectionsWalk
     HealthCapability.UNKNOWN -> Icons.Filled.Info
 }
 
