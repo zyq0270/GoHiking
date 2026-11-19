@@ -4,7 +4,6 @@ import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.SampleOrigin
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -105,23 +104,22 @@ class HealthDayGroupsTest {
             live = emptyMap(),
         )
 
-        val entries = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = true)
+        val entries = buildDayEntries(group = groups[0], display = MetricDisplay())
         val heartRate = entries.first { it.metric.name == "HEART_RATE" }
 
         assertEquals("80", heartRate.value)
     }
 
     @Test
-    fun `今天未连接时不给值 历史天照给`() {
+    fun `今天这一页照样给值 不看设备连没连`() {
         val groups = buildDayGroups(
             stored = mapOf(HealthCapability.HEART_RATE to listOf(sample(todayStart, 70.0))),
             live = emptyMap(),
         )
 
-        val blocked = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = false)
-        assertNull("未连接时不该给值（不显示冻结值）", blocked.first { it.metric.name == "HEART_RATE" }.value)
+        // ⚠⚠ **没有连接状态这个入参**（PRD `F-WEAR-44` ⑥）：已落库的读数与连没连无关
+        val entries = buildDayEntries(group = groups[0], display = MetricDisplay())
 
-        val allowed = buildDayEntries(group = groups[0], display = MetricDisplay(), allowValues = true)
-        assertEquals("70", allowed.first { it.metric.name == "HEART_RATE" }.value)
+        assertEquals("70", entries.first { it.metric.name == "HEART_RATE" }.value)
     }
 }

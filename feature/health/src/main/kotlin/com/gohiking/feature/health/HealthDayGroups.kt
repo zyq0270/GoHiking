@@ -1,5 +1,6 @@
 package com.gohiking.feature.health
 
+import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
 import java.time.Instant
@@ -62,3 +63,20 @@ fun buildDayGroups(
 /** 毫秒时刻 → 本地日期（手机时区）。 */
 internal fun Long.toLocalDate(): LocalDate =
     Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+
+/**
+ * 该天某项能力**最后一条样本**自带的**来源**（wire 串 + 显示名快照）。
+ *
+ * ## ⚠ 为什么来源要跟着「那一条样本」走（PRD `F-WEAR-44` ⑥）
+ *
+ * - 这一页显示的是「**那一天落下来的数据**」⇒ 来源必须与那一行**同源**
+ *   （否则会出现「值是手表测的、来源却写本机计步器」这种自相矛盾）；
+ * - ⚠⚠ **不能用「实时快照」的来源**：设备没连上时快照是空的 ⇒ 来源也会跟着空
+ *   ⇒ 就会出现「**有值却没来源**」（违反「有值 ⇒ 显示来源」这条红线）。
+ *
+ * @return 来源；该天该项**没有样本** ⇒ null（⇒ 界面不显示来源那一行）。
+ */
+fun sourceOfLastSample(group: HealthDayGroup, capability: HealthCapability): SampleSource? {
+    val sample = group.lastSampleOf(capability) ?: return null
+    return SampleSource(sourceId = sample.sourceId, sourceName = sample.sourceName)
+}

@@ -11,6 +11,7 @@ import com.gohiking.core.wearable.domain.HealthSample
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -89,19 +90,35 @@ class HealthViewModel(
     /**
      * **从数据库读历史**（跨重启还在）。
      *
-     * ⚠ 读**最近 24 小时** —— 覆盖「今天」+ 昨夜尾巴（华为的块是 48 分钟一块，
-     * 一天 15 块；曲线跨天时横轴会带日期）。
+     * ⚠ 读**最近 7 天** —— 覆盖「今天」+ 昨夜 + 前几天（手表的分钟块是环形缓冲）。
+     *
+     * ⚠⚠ **什么时候重读**（PRD `F-WEAR-44` ⑦）：
+     * - **进页面**（init）⇒ 先把库里**已有的**行显示出来（**设备没连上也有东西看**）；
+     * - **连接就绪** ⇒ 尽快重读一次（库里已有的行先显示出来）；
+     * - ⚠⚠ **落库完成**（[HealthRepository.ambientPersisted]）⇒ **这才是「连上后自动更新」的那一下**
+     *   —— 连接就绪发生在**取数之前** ⇒ 只靠它重读 ⇒ 读到的还是**写库之前**的库。
      */
     private val storedHistory = MutableStateFlow<Map<HealthCapability, List<HealthSample>>>(emptyMap())
 
     init {
         // ⚠ 读库是 suspend ⇒ 放进协程（不能直接在 init 里调）
         viewModelScope.launch { reloadStoredHistory() }
-        // ⚠ 连接状态变成 READY ⇒ 又有一批数据落库了 ⇒ 重读一次（曲线立刻跟上）
+        // ⚠ 连接状态变成 READY ⇒ **先**重读一次（把库里**已有的**行显示出来，别等下一轮取数）
         viewModelScope.launch {
             repo.connection.map { it.state }.distinctUntilChanged().collect { state ->
                 if (state == DeviceConnectionState.READY) reloadStoredHistory()
             }
+        }
+        // ⚠⚠ **落库完成后重读**（PRD `F-WEAR-44` ⑦；所有者裁定 2026-11-19）
+        //
+        // ⚠ **为什么上面那条不够**：连接就绪发生在**取数之前**
+        //   （取数 → 聚合 → 写库都在就绪**之后**）⇒ 靠它重读 ⇒ 读到的还是**写库之前**的库
+        //   ⇒ 页面永远停在旧数据 ⇒「连上后自动更新最新数据」这条做不到。
+        // ⇒ 必须等「**这一轮取数已经落库**」的信号（数据层在**写库真正完成之后**才发）。
+        //
+        // ⚠ `collectLatest`：信号来了就把上一次没读完的重读**取消** ⇒ 不会越攒越多。
+        viewModelScope.launch {
+            repo.ambientPersisted.collectLatest { reloadStoredHistory() }
         }
     }
 

@@ -54,7 +54,6 @@ import com.gohiking.core.designsystem.component.wear.unitRes
 import com.gohiking.core.designsystem.component.wear.wearSourceLabel
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.toMetricClass
-import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.resources.R as CoreR
 import kotlinx.coroutines.launch
@@ -119,6 +118,9 @@ private fun HealthContent(
 
     // ⚠ 单位与来源名**只能在这里取**（`stringResource` 需要 Compose 环境），
     // 组装逻辑本身是纯函数 ⇒ 见 buildDayEntries 的 KDoc。
+    // ⚠⚠ 这里的来源是「**实时**来源」（快照 / 样本流）⇒ 只当**兜底**用：
+    //   页面真正显示的来源跟着「**该天那一条样本**」走（见 [DayPage]）
+    //   —— 设备没连上时快照是空的 ⇒ 从快照取来源 ⇒ 会出现「有值却没来源」。
     val heartRateSource = state.snapshot.heartRateSource
     val spo2Source = state.snapshot.spo2Source
     val batterySource = state.snapshot.batterySource
@@ -174,8 +176,6 @@ private fun HealthContent(
             ) { page ->
                 DayPage(
                     group = days[page],
-                    isToday = days[page].day == LocalDate.now(),
-                    trusted = state.connection.state == DeviceConnectionState.READY,
                     display = display,
                     contentPadding = PaddingValues(bottom = 12.dp),
                 )
@@ -203,8 +203,9 @@ private fun HealthHeader(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(10.dp))
-        // 连接状态**装在卡片里**：它是本页所有数值的「可信度前提」
-        // （非 READY 时今天的值一个都不给），不该看起来像一行脚注。
+        // 连接状态**装在卡片里**：它是本页的**设备侧状态**（跨屏同一句同一图标）。
+        // ⚠ 它**不再**是「本页所有数值的可信度前提」—— 已落库的读数与连没连无关
+        //   （PRD `F-WEAR-44` ⑥）⇒ 设备没连上时**照样显示已存储的值**。
         Surface(
             tonalElevation = 2.dp,
             shape = RoundedCornerShape(12.dp),
@@ -286,30 +287,59 @@ private fun dayLabelSpokenOf(day: LocalDate): String =
 
 /**
  * **某一天**的页面内容（该天的指标 + 该天的曲线 + 无数据折叠）。
+ *
+ * ## ⚠⚠ **设备没连上，这一页照样给值**（PRD `F-WEAR-44` ⑥；所有者裁定 2026-11-19）
+ *
+ * 「设备没有连接也应该显示已存储的数据，不用等连接完成」⇒
+ * **今天这一页不再有「非 `READY` 就不给值」的闸门**（曾经有：非 `READY` ⇒ 整页「无数据」
+ * ⇒ **库里 554 行、页面全空**，真机实测）。
+ *
+ * - 库里存着的行**是已经测出来的读数** ⇒ 断链**不会**让它们失效；
+ * - 「不假装是此刻的」由**测量时刻标注**兜住（见 [measuredAtText]）⇒ 用户看到的是
+ *   「心率 73（测于 13:34）」；
+ * - ⚠ **连接状态照样显示**（页头的 [WearStatusLine]）—— 「设备连没连」与「数据新不新鲜」
+ *   是**两件事**，不能因为没连就把数据清空。
  */
 @Composable
 private fun DayPage(
     group: HealthDayGroup,
-    isToday: Boolean,
-    trusted: Boolean,
     display: MetricDisplay,
     contentPadding: PaddingValues,
 ) {
-    // ⚠ **今天**这一页在设备未连接时不给值（不显示冻结值，PRD §9.0.4）；
-    //   **历史天**照给 —— 那些值已经测好了，断链不会让它们失效。
-    val allowValues = !isToday || trusted
     // ⚠ 每项的**测量时刻**用「该天的最后一条」⇒ 历史页显示的是那天测的时刻，不是今天的
     //   ⚠ `measuredAtText` 是 @Composable ⇒ **不能**写在 `let` 里（lambda 不是组合上下文）
     val heartRateAtMs = group.lastSampleOf(HealthCapability.HEART_RATE)?.measuredAtMs
     val spo2AtMs = group.lastSampleOf(HealthCapability.SPO2)?.measuredAtMs
     val stepsAtMs = group.lastSampleOf(HealthCapability.STEPS)?.measuredAtMs
+    // ⚠ 活动距离 / 活动卡路里**同样要标测量时刻**（PRD `F-WEAR-44` ⑤）⇒ 与心率 / 血氧 / 步数同款
+    val distanceAtMs = group.lastSampleOf(HealthCapability.DISTANCE)?.measuredAtMs
+    val caloriesAtMs = group.lastSampleOf(HealthCapability.CALORIES)?.measuredAtMs
+    // ⚠ **来源跟着「该天那一条样本」走**（PRD `F-WEAR-44` ⑥「有值 ⇒ 显示来源」）：
+    //   设备没连上时快照是空的 ⇒ 从快照取来源 ⇒ 会出现「有值却没来源」。
+    //   ⚠ 取不到（该天没样本）⇒ 退回「实时来源」⇒ 再取不到 ⇒ 不显示来源（没有值就没有来源）。
+    val heartRateSrc = sourceOfLastSample(group, HealthCapability.HEART_RATE)
+    val spo2Src = sourceOfLastSample(group, HealthCapability.SPO2)
+    val stepsSrc = sourceOfLastSample(group, HealthCapability.STEPS)
+    val distanceSrc = sourceOfLastSample(group, HealthCapability.DISTANCE)
+    val caloriesSrc = sourceOfLastSample(group, HealthCapability.CALORIES)
     val dayDisplay = display.copy(
+        heartRateSource = wearSourceLabel(heartRateSrc?.sourceId, heartRateSrc?.sourceName)
+            ?: display.heartRateSource,
+        spo2Source = wearSourceLabel(spo2Src?.sourceId, spo2Src?.sourceName) ?: display.spo2Source,
+        stepsSource = wearSourceLabel(stepsSrc?.sourceId, stepsSrc?.sourceName) ?: display.stepsSource,
+        distanceSource = wearSourceLabel(distanceSrc?.sourceId, distanceSrc?.sourceName)
+            ?: display.distanceSource,
+        caloriesSource = wearSourceLabel(caloriesSrc?.sourceId, caloriesSrc?.sourceName)
+            ?: display.caloriesSource,
         heartRateDetail = if (heartRateAtMs != null) measuredAtText(heartRateAtMs) else null,
         spo2Detail = if (spo2AtMs != null) measuredAtText(spo2AtMs) else null,
         stepsDetail = if (stepsAtMs != null) measuredAtText(stepsAtMs) else null,
+        // ⚠ 活动距离 / 活动卡路里**同款**（此前这两项漏了 ⇒ 行上没有「测于 HH:mm」）
+        distanceDetail = if (distanceAtMs != null) measuredAtText(distanceAtMs) else null,
+        caloriesDetail = if (caloriesAtMs != null) measuredAtText(caloriesAtMs) else null,
     )
-    val entries = remember(group, dayDisplay, allowValues) {
-        buildDayEntries(group = group, display = dayDisplay, allowValues = allowValues)
+    val entries = remember(group, dayDisplay) {
+        buildDayEntries(group = group, display = dayDisplay)
     }
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。

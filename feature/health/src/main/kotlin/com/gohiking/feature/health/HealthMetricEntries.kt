@@ -18,23 +18,29 @@ import kotlin.math.roundToInt
  * **今天的数据会被压成最右边一条细线**（用户反馈「没有今天的数据」）
  * ⇒ ⇒ 页面**按天分页**：每页 = 某天的指标 + 那天的曲线（可左右滑动切换）。
  *
+ * ## ⚠⚠ 不看「设备连没连」（PRD `F-WEAR-44` ⑥；所有者裁定 2026-11-19）
+ *
+ * 「设备没有连接也应该显示已存储的数据，不用等连接完成」⇒
+ * **本函数没有连接状态这一入参**（曾经有 `allowValues`：非 `READY` 就不给值）。
+ *
+ * ⚠ **为什么撤销那条闸门**：它把「**不显示冻结值**」（PRD §9.0.4，针对*实时快照*）
+ *   错用到了「**已经落库的读数**」上 ⇒ 设备没连上时整页「无数据」
+ *   ⇒ **库里明明有几百行、页面却是空的**（2026-11-19 真机实测：库里 554 行、页面全空）。
+ *   ⇒ 库里存着的行**是已经测出来的读数** ⇒ 断链**不会**让它们失效。
+ *
+ * ⚠ 「不假装是此刻的」由**测量时刻标注**兜住（`HealthScreen` 的 `measuredAtText`）——
+ *   用户看到的是「心率 73（测于 13:34）」，而不是假装这就是此刻的值。
+ *
  * @param group 该天的数据（[HealthDayGroup]）。
- * @param display 单位与已本地化来源名（**取最新值的口径**；同一台设备下历史各天来源相同）。
- * @param allowValues **今天**这一页在设备未连接时 ⇒ **不给值**（不显示冻结值，PRD §9.0.4）；
- *   **历史天**不受影响 —— 那些值**已经测好了**，断链不会让它们失效。
+ * @param display 单位与已本地化来源名（**来源跟着该天那一条样本走**；见 [sourceOfLastSample]）。
  * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
  */
 fun buildDayEntries(
     group: HealthDayGroup,
     display: MetricDisplay,
-    allowValues: Boolean,
 ): List<WearMetricEntry> {
     fun lastValue(capability: HealthCapability): Double? =
-        if (!allowValues) {
-            null
-        } else {
-            group.lastSampleOf(capability)?.value?.takeIf { it.isFinite() }
-        }
+        group.lastSampleOf(capability)?.value?.takeIf { it.isFinite() }
 
     /**
      * **活动量的当天合计**（步数 / 活动距离 / 活动卡路里）。
@@ -47,7 +53,6 @@ fun buildDayEntries(
      * ⇒ 最后一条是「从会话开始到此刻的累计」，不是今天走了多少）⇒ **完全错**。
      */
     fun dayTotal(capability: HealthCapability): Double? {
-        if (!allowValues) return null
         // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 先剔掉再求和
         val values = group.samples[capability].orEmpty().mapNotNull { it.value }.filter { it.isFinite() }
         if (values.isEmpty()) return null
