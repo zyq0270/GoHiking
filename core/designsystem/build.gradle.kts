@@ -39,4 +39,7 @@ dependencies {
     api(project(":core:wearable"))
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    // 指标行 / 指标格的**渲染口径**纯函数 JVM 单测（例：「有值才显示单位」）。
+    testImplementation(libs.junit4)
 }

@@ -45,19 +45,10 @@ fun buildDayEntries(
     /**
      * **活动量的当天合计**（步数 / 活动距离 / 活动卡路里）。
      *
-     * ⚠ **必须求和，不能取最后一条** —— 落库的行是**窗口增量**
-     * （PRD `F-WEAR-42`「只存聚合行」+ `F-WEAR-40`「可累加类取增量之和」）
-     * ⇒ 当天的总量 = 当天所有窗口增量**相加**。
-     *
-     * ⚠ 取「最后一条」会把**累计值**当当天总量显示（设备报的是累加后的数
-     * ⇒ 最后一条是「从会话开始到此刻的累计」，不是今天走了多少）⇒ **完全错**。
+     * ⚠ **只认窗口行**（口径见 [dayTotalOf]）⇒ 原始行（会话累计值）**一律不参与**。
      */
-    fun dayTotal(capability: HealthCapability): Double? {
-        // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 先剔掉再求和
-        val values = group.samples[capability].orEmpty().mapNotNull { it.value }.filter { it.isFinite() }
-        if (values.isEmpty()) return null
-        return values.sum()
-    }
+    fun dayTotal(capability: HealthCapability): Double? =
+        dayTotalOf(group.samples[capability].orEmpty())
 
     val heartRate = lastValue(HealthCapability.HEART_RATE)
     val spo2 = lastValue(HealthCapability.SPO2)
@@ -111,6 +102,36 @@ fun buildDayEntries(
             else -> WearMetricEntry(metric = metric, value = null, source = null)
         }
     }
+}
+
+/**
+ * **可累加量（步数 / 活动距离 / 活动卡路里）的当天合计**（纯函数 ⇒ 可 JVM 单测）。
+ *
+ * ## 口径（PRD `F-WEAR-44` ⑨；所有者 2026-11-19 真机验收反馈修正）
+ *
+ * - **参与**：**窗口行**（`windowStartMs` / `windowEndMs` 非空）⇒ 它的 `value` 是
+ *   **窗口增量**（`SUM_DELTA` 的增量之和）⇒ 当天总量 = 当天所有窗口增量**相加**；
+ * - ⚠⚠ **不参与**：**原始行**（窗口列为 NULL）⇒ 它的 `value` 是**会话累计值**
+ *   （驱动层把表侧的每分钟增量累加成累计 ⇒ 每一行都在往上爬）
+ *   ⇒ 把两者一起求和 = 「**累计值之和**」⇒ **完全错**
+ *   （所有者真机反馈：「数值不对，像是把整库数据算进来了」）；
+ * - ⚠ **一个窗口行都没有 ⇒ `null`**（界面显示「无数据」）
+ *   ⇒ **宁可空白，也不显示一个错的数**（绝不把累计值当增量显示）。
+ *
+ * ## ⚠ 为什么**必须求和、不能取最后一条**
+ *
+ * 最后一条 = 「从会话开始到此刻的累计」⇒ 不是今天走了多少（取它 = 用户看到的又是那个错数）。
+ *
+ * ⚠ 不读系统时钟、不碰 Compose ⇒ 可被 JVM 单测直接覆盖。
+ *
+ * @param samples 该天该指标的样本（任意顺序）。
+ * @return 当天合计；**没有可用的窗口增量** ⇒ `null`。
+ */
+fun dayTotalOf(samples: List<HealthSample>): Double? {
+    // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 先剔掉再求和
+    val deltas = windowRowsOf(samples).mapNotNull { it.value }.filter { it.isFinite() }
+    if (deltas.isEmpty()) return null
+    return deltas.sum()
 }
 
 /**

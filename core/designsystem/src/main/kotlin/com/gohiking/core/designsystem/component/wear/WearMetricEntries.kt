@@ -74,6 +74,23 @@ data class WearMetricEntry(
 }
 
 /**
+ * **这一项要显示的单位**（`null` = 不显示）。
+ *
+ * ## ⚠⚠ **有值才显示单位**（PRD `F-WEAR-36` ⑤）
+ *
+ * - **有值 ⇒ 必须显示单位**（心率 `bpm` / 步数 `步` / 活动距离 `米` / 活动卡路里 `千卡` …）
+ *   —— 单位**只能取资源里那一份**（`MetricClass.unitRes()`）⇒ **不许**在界面里硬编码；
+ * - ⚠ **没值 ⇒ 单位也不显示**（「无数据 bpm」是鬼话；说明文字后面也不该缀单位）。
+ *
+ * ⚠ 只作用于**渲染**：读屏文案（`spoken`）里的单位由调用方自己拼（见 [WearMetricTile] / [WearMetricRow]）。
+ *
+ * @param entry 指标条目。
+ * @return 要显示的单位；没有值 / 单位为空 ⇒ `null`。
+ */
+internal fun unitOf(entry: WearMetricEntry): String? =
+    entry.unit?.takeIf { entry.value != null && it.isNotEmpty() }
+
+/**
  * 在**多个候选源**里选出该项指标**生效**的那一条。
  *
  * ⚠ 选源口径**直接引用仲裁层的缺省规则表**（[DefaultArbitrationRules]），
@@ -172,10 +189,12 @@ fun WearMetricTile(
                 maxLines = 1,
                 modifier = Modifier.alignByBaseline(),
             )
-            if (entry.value != null && !entry.unit.isNullOrEmpty()) {
+            // ⚠ **有值才显示单位**（PRD `F-WEAR-36` ⑤）—— 口径只有这一份（见 [unitOf]）
+            val unit = unitOf(entry)
+            if (unit != null) {
                 Spacer(Modifier.width(2.dp))
                 Text(
-                    text = entry.unit,
+                    text = unit,
                     fontSize = 9.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -216,8 +235,12 @@ fun WearMetricTile(
  *
  * 形态：
  * - 第一行：指标名（左，粗）+ **来源**（右，次要色；拿不到来源 ⇒ 整段不画）；
- * - 第二行：取值（粗）；无数据 ⇒ 「—」（传 `emptyText` ⇒ 改为「无数据」这类说明文字）；
+ * - 第二行：取值（粗）+ **单位**（小号、**基线对齐**；⚠ **没值 ⇒ 不显示单位**）；
+ *   无数据 ⇒ 「—」（传 `emptyText` ⇒ 改为「无数据」这类说明文字）；
  * - 第三行：副信息（统计：最高 / 最低），可空。
+ *
+ * ⚠ **有值 ⇒ 必须显示单位**（PRD `F-WEAR-36` ⑤）—— 单位**只从 `MetricClass.unitRes()` 取**
+ *   ⇒ **一处口径**；调用方传了 `unit` 就渲染，没传就不渲染（绝不硬编码单位）。
  *
  * ⚠ 统计**不混算**：多源并存时由数据层按来源分组给出，本组件**只渲染调用方给的那一组**
  * （绝不自己把不同来源的样本平均到一起）。
@@ -290,19 +313,37 @@ fun WearMetricRow(
                 )
             }
         }
-        Text(
-            text = entry.value ?: emptyLabel ?: placeholder,
-            // ⚠ 同 WearMetricTile：说明文字弱一档（正常字重 / 小一号 / 次要色），
-            // 读作「没有数据」而不是「数值是 —」；不用警示色（没数据是正常状态）。
-            fontSize = if (emptyLabel != null) 12.sp else 14.sp,
-            fontWeight = if (emptyLabel != null) FontWeight.Normal else FontWeight.SemiBold,
-            color = if (hasValue) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-        )
+        // ⚠⚠ **取值 + 单位同一行**（PRD `F-WEAR-36` ⑤「有值 ⇒ 必须显示单位」）
+        //   形态照 [WearMetricTile]：值（粗）+ 单位（小号、**基线对齐**）⇒ 读起来是「73 bpm」而不是「73bpm」。
+        //   ⚠ **没值 ⇒ 单位也不显示**（说明文字后面不缀单位）—— 口径只有这一份（见 [unitOf]）。
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                text = entry.value ?: emptyLabel ?: placeholder,
+                // ⚠ 同 WearMetricTile：说明文字弱一档（正常字重 / 小一号 / 次要色），
+                // 读作「没有数据」而不是「数值是 —」；不用警示色（没数据是正常状态）。
+                fontSize = if (emptyLabel != null) 12.sp else 14.sp,
+                fontWeight = if (emptyLabel != null) FontWeight.Normal else FontWeight.SemiBold,
+                color = if (hasValue) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                modifier = Modifier.alignByBaseline(),
+            )
+            val unit = unitOf(entry)
+            if (unit != null) {
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    text = unit,
+                    // ⚠ 单位**小一号 + 次要色** ⇒ 数值仍是主角（与紧凑指标格 [WearMetricTile] 同款）
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline(),
+                )
+            }
+        }
         if (entry.detail != null) {
             Text(
                 text = entry.detail,

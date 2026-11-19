@@ -440,7 +440,12 @@ private fun DayPage(
                 // ⚠ **步长 = 该指标的生效颗粒度**（从落库行自带的窗口长度推导 ⇒ **与落库同一份口径**）
                 //   ⚠ **不能写死 1 分钟**：库里落的是 30 分钟窗口的聚合行 ⇒ 1 分钟网格上每个窗口行
                 //     都被 29 个 null 隔开 ⇒ 连不成线 ⇒ 用户看着就是「没图」（见 [chartStepMsOf]）。
-                metric to buildChartSeries(samples, chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS)
+                val stepMs = chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS
+                // ⚠⚠ **只喂同一份口径的行**（PRD `F-WEAR-44` ⑨）：
+                //   有窗口行 ⇒ 只用**与步长同长度**的那一组；一个窗口行都没有 ⇒ 才回退原始行。
+                //   ⇒ **两种粒度的行不许混在一张图里**（混了：每格取到的最后一个是分钟级原始值
+                //     ⇒ 与库里的窗口值对不上；派生量还会因此**凑不满 3 个点 ⇒ 画不出曲线**）。
+                metric to buildChartSeries(chartRowsOf(samples, stepMs), stepMs)
             }
         }.toMap()
     }
