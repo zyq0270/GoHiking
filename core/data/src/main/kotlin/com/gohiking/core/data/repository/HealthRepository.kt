@@ -88,6 +88,45 @@ interface HealthRepository {
     val history: StateFlow<Map<HealthCapability, List<HealthSample>>>
         get() = EMPTY_HISTORY
 
+    /**
+     * **记录进行中**（记录页开始采集时置 true，保存 / 丢弃后置 false）。
+     *
+     * ## 为什么需要它（防「同一条样本落库两次」）
+     *
+     * | 场景 | 谁落库 | 落成什么 |
+     * |---|---|---|
+     * | **记录期间** | 记录页的内存缓冲 | `tripId` = 该行程（**与行程同事务**） |
+     * | **不在记录**（常态采集） | **本层**直接写 | `tripId` = null（不挂行程，PRD `F-WEAR-35`） |
+     *
+     * ⚠ **记录期间**不能同时写常态行 —— 行程行此刻**还不存在**（`RecordingSession.save()`
+     * 停止时才 `insert(trip)`）⇒ 外键会失败，这正是缓冲存在的理由；
+     * 但若常态行照写 ⇒ **同一条样本落库两次**（一份挂行程、一份挂空）
+     * ⇒ 记录详情的统计会**重复计数**（伪数据）。
+     *
+     * ⇒ 用这个开关告诉本层「**现在有记录在进行 ⇒ 别另写常态行**」。
+     *
+     * @param active true = 记录进行中（本层**不写**常态行）；false = 恢复常态落库。
+     */
+    fun setRecordingActive(active: Boolean) {}
+
+    /**
+     * **从数据库读**某项能力的历史序列（健康页画曲线用；PRD `F-WEAR-42`）。
+     *
+     * ⚠ 与 [history]（内存缓冲）的分工：
+     * - [history] = **本次会话内**收到的样本（**实时**，刷新即有）；
+     * - 本方法 = **已落库**的历史（**跨进程 / 跨重启**还在）⇒ 曲线要能画出「上次的数据」。
+     *
+     * @param capability 数据类。
+     * @param fromMs 起始时刻（epoch 毫秒，含）。
+     * @param toMs 结束时刻（epoch 毫秒，含）。
+     * @return 按时间升序的样本；没有 ⇒ 空列表。
+     */
+    suspend fun storedHistory(
+        capability: HealthCapability,
+        fromMs: Long,
+        toMs: Long,
+    ): List<HealthSample> = emptyList()
+
     /** 扫描附近设备；扫不到时**不抛异常**，在结果的 `failure` 里给原因。 */
     suspend fun discover(): DeviceDiscoveryResult
 

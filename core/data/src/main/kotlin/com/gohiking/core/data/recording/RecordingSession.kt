@@ -447,6 +447,8 @@ class RecordingSession @Inject constructor(
         healthBuffer = HealthSampleBuffer()
         healthJob?.cancel()
         healthJob = null
+        // ⚠ 本场尚未开始采健康样本 ⇒ 仓库侧**不写常态行**（见 HealthRepository.setRecordingActive）
+        healthRepository.setRecordingActive(false)
         lastFlushAtMs = System.currentTimeMillis()
         lastStatePersistAtMs = lastFlushAtMs
         sampler = TrackSampler()
@@ -757,6 +759,9 @@ class RecordingSession @Inject constructor(
         // 健康采集停掉，但**缓冲保留** —— 由 save / discard 决定去留（D-83）
         healthJob?.cancel()
         healthJob = null
+        // ⚠ **记录期结束 ⇒ 仓库侧恢复常态落库**（PRD F-WEAR-35「采到就存」）
+        //   ⚠ 缓冲里的样本仍会随行程落库 ⇒ 与常态行**不重复**（本场采集期间仓库侧没写过常态行）
+        healthRepository.setRecordingActive(false)
         stepsCollectJob?.cancel()
         stepsCollectJob = null
         releaseStepSource()
@@ -1284,6 +1289,9 @@ class RecordingSession @Inject constructor(
             }
             // ⚠ **设备可能在报步数** ⇒ 手机计步链先让位（可累加量一旦选源就锁定 ⇒ 先到者赢）
             phoneStepEligibleAtMs = Long.MAX_VALUE
+            // ⚠ **本场开始采健康样本** ⇒ 仓库侧**不写常态行**
+            //   （本场样本由本类的缓冲随行程落库 ⇒ 双写会重复计数）
+            healthRepository.setRecordingActive(true)
             // 设备样本 → 候选源 → 仲裁 → 缓冲（落库开关）/ 行程统计。
             // ⚠ **不直接落库**：记录期还没有 trip 行，外键会拒绝（FOREIGN KEY constraint failed）。
             healthPersistEnabled = settings.wearSaveEnabled

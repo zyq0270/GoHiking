@@ -11,6 +11,7 @@ import com.gohiking.core.data.repository.HealthSourceStat
 import com.gohiking.core.data.repository.HealthSummaryBySource
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
+import com.gohiking.core.database.entity.HealthSampleEntity
 import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
 import com.gohiking.core.wearable.arbitration.deviceChannel
@@ -25,11 +26,13 @@ import com.gohiking.core.wearable.domain.HealthPoint
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
 import com.gohiking.core.wearable.domain.MetricSummary
+import com.gohiking.core.wearable.domain.SampleOrigin
 import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import com.gohiking.core.wearable.driver.DeviceConnectionException
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
 import com.gohiking.core.wearable.driver.HealthDriverRegistry
+import com.gohiking.core.wearable.session.HealthSamplingPolicy
 import com.gohiking.core.wearable.session.FreshnessPolicy
 import com.gohiking.core.wearable.session.MeasurementArmingPolicy
 import com.gohiking.core.wearable.session.ReconnectPolicy
@@ -114,6 +117,95 @@ class HealthRepositoryImpl @Inject constructor(
         _history.value = current + (sample.capability to next)
     }
 
+    // ————————————————————————————————— 常态落库 —————————————————————————————————
+
+    /**
+     * **记录进行中** ⇒ 本层**不写常态行**。
+     *
+     * ⚠ 记录期间样本由**记录页的缓冲**随行程同事务落库（行程行此刻还不存在 ⇒ 外键会失败）；
+     * 若这里照写 ⇒ **同一条样本落库两次**（一份挂行程、一份挂空）⇒ 统计**重复计数**。
+     */
+    @Volatile
+    private var recordingActive: Boolean = false
+
+    override fun setRecordingActive(active: Boolean) {
+        recordingActive = active
+        if (!active) {
+            // ⚠ 记录结束 ⇒ 常态降采样的基准要清（否则新一段的第一条会被误判成「间隔不足」而丢掉）
+            synchronized(ambientLock) { lastAmbientPersistedAtMs.clear() }
+        }
+    }
+
+    /** 常态落库的锁（采集协程写、记录结束清基准 ⇒ 并发）。 */
+    private val ambientLock = Any()
+
+    /** 常态降采样的基准（按「能力 + 来源」各算各的：手机与设备的样本互不挤掉）。 */
+    private val lastAmbientPersistedAtMs = mutableMapOf<String, Long>()
+
+    /**
+     * **常态落库**（PRD `F-WEAR-35`「采到就存，不只运动时才记录」）。
+     *
+     * ⚠ **记录期间不写**（见 [setRecordingActive]）—— 防重复计数。
+     * ⚠ **降采样**沿用 [HealthSamplingPolicy]（10 秒一条，与记录期缓冲同一口径）
+     *   ⇒ 实时推流设备（戒指 1 Hz）不会把库撑爆。
+     * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
+     */
+    private fun persistAmbientSample(sample: HealthSample) {
+        if (recordingActive) return
+        val value = sample.value ?: return
+        if (!HealthSamplingPolicy.isPersistable(value)) return
+        val source = sourceOf(sample)
+        val key = "${sample.capability.wire()}|${source.sourceId}"
+        val now = sample.receivedAtMs
+        synchronized(ambientLock) {
+            if (!HealthSamplingPolicy.shouldPersist(lastPersistedAtMs = lastAmbientPersistedAtMs[key], nowMs = now)) {
+                return
+            }
+            lastAmbientPersistedAtMs[key] = now
+        }
+        val entity = HealthSampleEntity(
+            tripId = null, // 常态样本：不挂行程
+            capability = sample.capability.wire(),
+            timestamp = sample.measuredAtMs ?: sample.receivedAtMs,
+            value = value,
+            sourceId = source.sourceId,
+            sourceName = source.sourceName,
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching { db.healthSampleDao().insert(entity) }
+                .onFailure { Timber.w(it, "健康样本常态落库失败") }
+        }
+    }
+
+    /**
+     * **从数据库读**历史序列（健康页画曲线用；PRD `F-WEAR-42`）。
+     *
+     * ⚠ 曲线要能画出「**上次**的数据」⇒ 必须读库（内存缓冲只活一个进程）。
+     * ⚠ **不按 `tripId` 过滤** ⇒ 记录期间的样本（挂在行程上）也要画进同一张曲线。
+     */
+    override suspend fun storedHistory(
+        capability: HealthCapability,
+        fromMs: Long,
+        toMs: Long,
+    ): List<HealthSample> = withContext(Dispatchers.IO) {
+        val wire = capability.wire()
+        db.healthSampleDao().allBetween(fromMs, toMs)
+            .filter { it.capability == wire }
+            .map { entity ->
+                HealthSample(
+                    capability = capability,
+                    value = entity.value,
+                    // ⚠ 表里只有**测量时刻**（timestamp）⇒ 接收时间退回它
+                    measuredAtMs = entity.timestamp,
+                    receivedAtMs = entity.timestamp,
+                    // ⚠ 表里没存来源类型 ⇒ **保守**取「按需查询」（不声称是实时流）
+                    origin = SampleOrigin.DEVICE_SNAPSHOT,
+                    sourceId = entity.sourceId,
+                    sourceName = entity.sourceName,
+                )
+            }
+    }
+
     /** 当前会话；null = 未连接。 */
     private var session: DeviceSession? = null
     private var collectJob: Job? = null
@@ -139,7 +231,7 @@ class HealthRepositoryImpl @Inject constructor(
     private var lastBattery: HealthSample? = null
 
     init {
-        // 读登记（**不自动连接**：连接由用户显式操作或「开始记录」触发）
+        // 读登记
         scope.launch {
             settings.settings.collectLatest { s ->
                 _boundDevice.value = if (s.wearDeviceId.isEmpty()) {
@@ -153,6 +245,50 @@ class HealthRepositoryImpl @Inject constructor(
                 }
             }
         }
+        // ⚠ **启动后自动连一次**（所有者 2026-11-19 指示：「程序重启后，应该自动连设备，
+        //   连不上就定期再连」）⇒ 见 [autoConnectOnStart]。
+        scope.launch { autoConnectOnStart() }
+    }
+
+    /**
+     * **启动后自动连一次**（所有者 2026-11-19 指示）。
+     *
+     * ## 为什么要有
+     *
+     * 用户装好 App、切到「健康」页就希望**立刻看到数据** ⇒ 让他先手动点一次「连接」
+     * 是**把实现细节甩给用户**。⇒ 启动就自动连上；**连不上 ⇒ 定期再连**（见 [reconnect]）。
+     *
+     * ## ⚠ 隐私闸门（两条，都是硬闸门）
+     *
+     * - **没绑定设备** ⇒ 不连（没有目标）；
+     * - **「采集健康数据」关闭** ⇒ **绝不连**（PRD `F-WEAR-12`「关掉就不连设备」）
+     *   —— 这条是**隐私红线**，连「试一下」都不行。
+     */
+    private suspend fun autoConnectOnStart() {
+        val s = settings.settings.first()
+        if (s.wearDeviceId.isEmpty()) return
+        if (!s.wearCollectEnabled) {
+            Timber.i("健康设备自动连接跳过：采集健康数据已关闭")
+            return
+        }
+        val result = connectBound()
+        if (result is HealthResult.Success) {
+            Timber.i("健康设备自动连接成功")
+            return
+        }
+        // ⚠ 连不上 ⇒ **定期再连**（与断链重连同一套退避 + 慢速兜底）
+        val device = HealthDevice(
+            deviceId = s.wearDeviceId,
+            vendorId = s.wearDeviceVendor,
+            modelName = s.wearDeviceName,
+            identity = decodeIdentity(s.wearDeviceIdentity),
+            firmwareVersion = null,
+            capabilities = emptySet(), // 连接阶段由驱动复核
+            connection = DeviceConnectionState.IDLE,
+        )
+        Timber.w("健康设备自动连接失败 ⇒ 开始定期重连")
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch { reconnect(device, beginEpoch()) }
     }
 
     override suspend fun discover(): DeviceDiscoveryResult = withContext(Dispatchers.IO) {
@@ -382,6 +518,8 @@ class HealthRepositoryImpl @Inject constructor(
                 _samples.emit(sample)
                 // ⚠ **历史缓冲**：页面打开前收到的样本也要能画曲线（热流 replay=0 收不到）
                 appendHistory(sample)
+                // ⚠ **常态落库**（PRD F-WEAR-35「采到就存」）；记录期间由记录页的缓冲负责
+                persistAmbientSample(sample)
                 onSample(sample)
             }
         }
@@ -506,8 +644,48 @@ class HealthRepositoryImpl @Inject constructor(
         if (epoch != sessionEpoch) return
         // 能走到这里说明「刚才是连上过的」⇒ 不可能是「绑在别的手机上」：
         // 最贴近事实的原因是设备不再工作（离开范围 / 没电 / 关机，§6.3）
-        Timber.w("健康设备重连耗尽（%d 次），置为不可用", ReconnectPolicy.MAX_ATTEMPTS)
+        Timber.w(
+            "健康设备快速重连耗尽（%d 次），置为不可用并转入慢速定期重连",
+            ReconnectPolicy.MAX_ATTEMPTS,
+        )
         markUnavailable(device)
+        // ⚠⚠ **慢速定期重连**（所有者 2026-11-19：「连不上就定期再连」）
+        //
+        // 快速退避（10 次 / 约 3 分钟）耗尽**不代表放弃** ⇒ 继续**每 5 分钟**试一次，
+        // 直到：连上 / 用户主动断开或解绑（`disconnectQuietly` 会取消本协程）/ 隐私开关关闭。
+        //
+        // ⚠ 设备可能只是「暂时不在手边」（充电 / 放桌上 / 没电）⇒ 不该因为一次失败就永久放弃。
+        while (epoch == sessionEpoch) {
+            delay(SLOW_RECONNECT_INTERVAL_MS)
+            if (epoch != sessionEpoch) return
+            // ⚠ 隐私闸门：采集开关关了 ⇒ 彻底停止尝试（PRD F-WEAR-12）
+            if (!settings.settings.first().wearCollectEnabled) {
+                Timber.i("慢速重连停止：采集健康数据已关闭")
+                return
+            }
+            val vendorId = connectedDevice?.vendorId ?: device.vendorId
+            val driver = vendorId?.let { registry.driverFor(it) }
+            if (driver == null) {
+                // 厂商驱动不在注册表里 ⇒ 无从重连 ⇒ 彻底放弃
+                Timber.w("慢速重连找不到厂商驱动（vendorId=%s），停止", vendorId)
+                return
+            }
+            try {
+                val opened = driver.connect(device)
+                if (epoch != sessionEpoch) {
+                    runCatching { opened.close() }
+                    return
+                }
+                Timber.i("健康设备慢速重连成功")
+                bindSession(opened, epoch)
+                persistIssuedCredential(opened)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "健康设备慢速重连失败（%d ms 后再试）", SLOW_RECONNECT_INTERVAL_MS)
+            }
+        }
     }
 
     /** 置为不可用（[DeviceReason.DEVICE_NOT_POWERED]）：**重连耗尽 / 驱动缺失共用**这一条失败路径。 */
@@ -742,6 +920,17 @@ class HealthRepositoryImpl @Inject constructor(
          * ⚠ 上限防的是**实时推流设备**长时间跑之后把内存吃光（1 Hz × 1 小时 = 3600 条）。
          */
         const val HISTORY_MAX_PER_CAPABILITY = 2_000
+
+        /**
+         * **慢速定期重连**的间隔（毫秒）= **5 分钟**。
+         *
+         * ⚠ 快速退避（[ReconnectPolicy]，约 3 分钟 / 10 次）耗尽**不等于放弃** ——
+         * 设备可能只是「暂时不在手边」（充电 / 放桌上 / 没电）⇒ 每 5 分钟再试一次。
+         *
+         * ⚠ 5 分钟是折中：太短会白耗手机电量（每次连接都要走 RFCOMM + 握手），
+         * 太长则用户「把手表拿回来」后要等很久才自动连上。
+         */
+        const val SLOW_RECONNECT_INTERVAL_MS = 5 * 60_000L
 
         /**
          * 电量单独一只钟：电量是慢变量，30 秒就闪「—」纯属噪音；

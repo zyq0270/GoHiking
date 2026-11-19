@@ -185,7 +185,34 @@ fun WearMetricChart(
     )
 }
 
-/** 取某个毫秒时刻的**本地日期**（判跨天用）。 */
+/**
+ * 合并「**数据库里的历史**」与「**本次会话的实时缓冲**」。
+ *
+ * ## ⚠ 为什么要去重
+ *
+ * 常态样本会**同时**出现在两边：内存缓冲（本次会话收到的）与数据库（刚落库的）
+ * ⇒ 不去重 ⇒ **同一条测量值在曲线上出现两次**（两个点挤在同一时刻 ⇒ 曲线看着像毛刺）。
+ *
+ * ⇒ 以**测量时刻**为键去重，**后到的覆盖先到的**（实时缓冲更贴近当下的真实值）。
+ *
+ * @param stored 数据库里的历史（跨重启还在）。
+ * @param live 本次会话的实时缓冲。
+ * @return 按测量时刻升序的合并序列。
+ */
+fun mergeHistory(stored: List<HealthSample>, live: List<HealthSample>): List<HealthSample> {
+    val byTime = LinkedHashMap<Long, HealthSample>()
+    for (sample in stored) {
+        byTime[sample.measuredAtMs ?: sample.receivedAtMs] = sample
+    }
+    for (sample in live) {
+        byTime[sample.measuredAtMs ?: sample.receivedAtMs] = sample
+    }
+    return byTime.values.sortedBy { it.measuredAtMs ?: it.receivedAtMs }
+}
+
+/**
+ * 取某个时刻的**本地日期**（判跨天用）。
+ */
 private fun Long.toLocalDate(): java.time.LocalDate =
     Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
 

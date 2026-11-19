@@ -10,9 +10,13 @@ import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * 健康页（P-25 / `F-WEAR-36`）的界面状态。
@@ -27,6 +31,7 @@ import kotlinx.coroutines.flow.stateIn
  * @property latestSamples 每个能力**最新一条**样本（步数等不在快照里的指标靠它）。
  * @property history 每个能力的**历史序列**（画曲线用；所有者 2026-11-19 指示
  *   「各个指标中都应该画图展示历史数据」）。
+ * @property storedHistory 从**数据库**读到的历史（**跨重启还在** ⇒ 曲线能画出「上次的数据」）。
  * @property lastSampleAtMs 最近一条样本的接收时刻（epoch 毫秒）；null = 本次进入页面后还没收到样本。
  */
 data class HealthUiState(
@@ -34,6 +39,7 @@ data class HealthUiState(
     val snapshot: HealthSnapshot = HealthSnapshot(),
     val latestSamples: Map<HealthCapability, HealthSample> = emptyMap(),
     val history: Map<HealthCapability, List<HealthSample>> = emptyMap(),
+    val storedHistory: Map<HealthCapability, List<HealthSample>> = emptyMap(),
     val lastSampleAtMs: Long? = null,
 )
 
@@ -79,19 +85,60 @@ class HealthViewModel(
             )
 
     /**
-     * 界面状态：连接 + 快照 + 最新样本 + **历史序列**，四路合成一帧（避免中间态闪烁）。
+     * **从数据库读历史**（跨重启还在）。
+     *
+     * ⚠ 读**最近 24 小时** —— 覆盖「今天」+ 昨夜尾巴（华为的块是 48 分钟一块，
+     * 一天 15 块；曲线跨天时横轴会带日期）。
+     */
+    private val storedHistory = MutableStateFlow<Map<HealthCapability, List<HealthSample>>>(emptyMap())
+
+    init {
+        // ⚠ 读库是 suspend ⇒ 放进协程（不能直接在 init 里调）
+        viewModelScope.launch { reloadStoredHistory() }
+        // ⚠ 连接状态变成 READY ⇒ 又有一批数据落库了 ⇒ 重读一次（曲线立刻跟上）
+        viewModelScope.launch {
+            repo.connection.map { it.state }.distinctUntilChanged().collect { state ->
+                if (state == DeviceConnectionState.READY) reloadStoredHistory()
+            }
+        }
+    }
+
+    /** 重读数据库里的历史（按能力分桶）。 */
+    private suspend fun reloadStoredHistory() {
+        val now = System.currentTimeMillis()
+        val from = now - HISTORY_WINDOW_MS
+        val loaded = mutableMapOf<HealthCapability, List<HealthSample>>()
+        for (capability in TRACKED_CAPABILITIES) {
+            val rows = repo.storedHistory(capability, from, now)
+            if (rows.isNotEmpty()) loaded[capability] = rows
+        }
+        storedHistory.value = loaded
+    }
+
+    /**
+     * 界面状态：连接 + 快照 + 最新样本 + **历史序列** + **库里的历史**，合成一帧。
      *
      * ⚠ [repo.history] 是**数据层的历史缓冲**（不是本页自己攒的）——
      * 因为华为这类**按需查询**设备是在**连接建立时**一次性把历史分钟块拉回来的
      * ⇒ 那批数据落在「页面还没打开」的时候 ⇒ 本页自己攒（订阅 `samples` 热流）**攒不到**。
+     *
+     * ⚠ [storedHistory] 是**从数据库读的**（跨重启还在）⇒ 曲线要能画出「上次的数据」
+     * （所有者 2026-11-19：「图表中应该读取数据库历史数据，进行展示」）。
      */
     val state: StateFlow<HealthUiState> =
-        combine(repo.connection, repo.snapshot, latestSamples, repo.history) { connection, snapshot, samples, history ->
+        combine(
+            repo.connection,
+            repo.snapshot,
+            latestSamples,
+            repo.history,
+            storedHistory,
+        ) { connection, snapshot, samples, history, stored ->
             HealthUiState(
                 connection = connection,
                 snapshot = snapshot,
                 latestSamples = samples,
                 history = history,
+                storedHistory = stored,
                 lastSampleAtMs = samples.values.maxOfOrNull { it.receivedAtMs },
             )
         }.stateIn(
@@ -106,5 +153,27 @@ class HealthViewModel(
          * 5 s 是 Compose 侧 `WhileSubscribed` 的常规留白，短于它视作「同一次停留」。
          */
         const val STOP_TIMEOUT_MS = 5_000L
+
+        /**
+         * 读库的**时间窗**（毫秒）= **24 小时**。
+         *
+         * ⚠ 覆盖「今天」+ 昨夜尾巴（华为的分钟块是 48 分钟一块，一天约 15 块；
+         * 曲线跨天时横轴会带日期）。
+         */
+        const val HISTORY_WINDOW_MS = 24 * 60 * 60 * 1_000L
+
+        /**
+         * **画曲线的能力**（哪些指标可能有历史）。
+         *
+         * ⚠ 电量 / 设备信息**不入列**：它们是设备状态（PRD `F-WEAR-26`「按设备各自显示」）
+         * ⇒ 不画曲线。
+         */
+        val TRACKED_CAPABILITIES: List<HealthCapability> = listOf(
+            HealthCapability.HEART_RATE,
+            HealthCapability.SPO2,
+            HealthCapability.STEPS,
+            HealthCapability.TEMPERATURE,
+            HealthCapability.STRESS,
+        )
     }
 }

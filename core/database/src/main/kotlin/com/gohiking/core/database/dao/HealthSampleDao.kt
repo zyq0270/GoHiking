@@ -103,6 +103,22 @@ interface HealthSampleDao {
     @Query("SELECT * FROM health_sample WHERE tripId IS NULL ORDER BY timestamp ASC")
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
 
+    /**
+     * **全部**样本（常态样本 + 行程样本都算）按时间范围查（健康页画历史曲线用）。
+     *
+     * ⚠ **不按 `tripId` 过滤**：健康页要的是「这台设备这段时间测过什么」⇒
+     * 记录期间的样本（挂在行程上）**也要**画进同一张曲线
+     * ⇒ 否则用户在「记录中」测的数据在健康页的曲线上会**凭空缺一段**。
+     *
+     * @param fromMs 起始时刻（epoch 毫秒，含）。
+     * @param toMs 结束时刻（epoch 毫秒，含）。
+     */
+    @Query(
+        "SELECT * FROM health_sample WHERE timestamp >= :fromMs AND timestamp <= :toMs " +
+            "ORDER BY timestamp ASC",
+    )
+    suspend fun allBetween(fromMs: Long, toMs: Long): List<HealthSampleEntity>
+
     /** 覆盖导入前先清掉该行程的健康样本 */
     @Query("DELETE FROM health_sample WHERE tripId = :tripId")
     suspend fun deleteOf(tripId: String)

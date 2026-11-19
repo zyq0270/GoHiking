@@ -166,6 +166,9 @@ private fun HealthContent(
      *
      * ⚠ 时间用**测量时刻**（设备时钟；已同步）⇒ 曲线的横轴是「什么时候测的」，
      * **不是**「什么时候收到的」—— 对**按需查询型**设备这两者差几小时。
+     * ⚠ 数据源 = **数据库里的历史** + **本次会话的实时缓冲**（按时刻去重）
+     *   ⇒ 前者跨重启还在（所有者 2026-11-19：「图表中应该读取数据库历史数据」），
+     *   后者保证刚采到的立刻可见。
      * ⚠ 步长 = **1 分钟**（分钟块的原始粒度）；等「按颗粒度落库」接上后，
      * 曲线改读聚合行 ⇒ 步长自动跟随用户的颗粒度设置。
      */
@@ -174,7 +177,11 @@ private fun HealthContent(
         if (capability == null) {
             emptyList()
         } else {
-            buildChartSeries(state.history[capability].orEmpty(), CHART_STEP_MS)
+            val merged = mergeHistory(
+                stored = state.storedHistory[capability].orEmpty(),
+                live = state.history[capability].orEmpty(),
+            )
+            buildChartSeries(merged, CHART_STEP_MS)
         }
     }
 
