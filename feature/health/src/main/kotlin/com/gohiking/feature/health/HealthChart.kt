@@ -1,29 +1,7 @@
 package com.gohiking.feature.health
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
-import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
-import com.patrykandpatrick.vico.compose.cartesian.axis.rememberStart
-import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
-import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
-import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
-import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
-import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
-import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
-import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.HealthSample
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /**
  * 曲线上的一点（时间 + 值）。
@@ -155,24 +133,24 @@ fun chartRowsOf(samples: List<HealthSample>, stepMs: Long): List<HealthSample> {
  * 老版本留下的**原始行**是**会话累计值** ⇒ 把它们累加起来 = 「累计值之和」⇒ **完全错**
  * ⇒ ⇒ 可累加类**没有窗口行就不画曲线**（宁可不画，也不画一个错的）。
  *
+ * ## ⚠⚠⚠ **与画布层共用同一份点**（oracle 复审 2026-11-20 · m3-1）
+ *
+ * ⚠⚠ 此前本函数与画布层的 `chartSourceCumulativePointsOf` **各算一遍**
+ * （同一份 [selectedWindowRowsOf]、同样的累加、同样的铺网格）⇒ **两份实现**
+ * ⇒ ⇒ 将来任何一边改了 ⇒ 界面就会自相矛盾（且**单测测不出来**：两边各自都自洽）。
+ * ⇒ ⇒ 现在**本函数直接复用画布层那一份点** ⇒ **只有一份实现** ⇒ 不可能漂移。
+ * ⚠ **对外的形状一个字都没改**（还是 `List<HealthChartPoint>`、还是同一批行、**逐位不变**）。
+ *
  * @param samples 该指标该天的全部样本（窗口行 + 原始行）。
  * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
  * @return 补齐后的序列（**时间升序**；缺测处 `value = null`）；没有窗口增量 ⇒ 空列表。
  */
-fun cumulativeChartSeriesOf(samples: List<HealthSample>, stepMs: Long): List<HealthChartPoint> {
-    if (stepMs <= 0) return emptyList()
-    // ⚠⚠ **每个窗口只留一行**（最新落库那条赢）⇒ 同一窗口**不双倍**、旧来源行**不丢**
-    val rows = selectedWindowRowsOf(samples)
-    if (rows.isEmpty()) return emptyList()
-    // ⚠ 累计和的**加法顺序**与 [dayTotalOf] 完全一致（同一份 [selectedWindowRowsOf]、同一个顺序）
-    //   ⇒ 最后一点与「当天合计」**逐位相等**（浮点加法不满足结合律 ⇒ 顺序不能差）。
-    var running = 0.0
-    val measured = rows.map { row ->
-        running += row.delta
-        row.atMs to running
-    }
-    return buildGridSeries(measured, stepMs)
-}
+fun cumulativeChartSeriesOf(samples: List<HealthSample>, stepMs: Long): List<HealthChartPoint> =
+    // ⚠⚠⚠ **唯一的一份实现**在画布层（[chartSourceCumulativePointsOf]）
+    //   ⇒ 口径层与画布层**共用同一份点** ⇒ 累加顺序、铺网格口径**不可能**各算各的
+    //   ⇒ ⚠ 行为**逐位不变**（同一批行、同一个「从 0.0 起逐个 +=」、同一套网格）
+    chartSourceCumulativePointsOf(samples, stepMs)
+        .map { HealthChartPoint(timestampMs = it.timestampMs, value = it.value) }
 
 /**
  * **某指标那天的曲线**（含**诊断信息**；真机 logcat 一眼看出「为什么没线」）。
@@ -530,97 +508,6 @@ fun drawableChartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSerie
     chartSeriesOf(points).filter { it.xs.size >= MIN_LINE_POINTS }
 
 /**
- * **指标历史曲线**（Vico 形态）。
- *
- * ⚠ **与记录详情「健康数据」区块的心率曲线同款**（`F-WEAR-09`「不新增视觉语言」）：
- * 同一个 Vico 折线图、同样的横轴时间格式 ⇒ 两处看起来是**一套**东西。
- *
- * ## ⚠ 缺测处**断线**（所有者 2026-11-19 指示：「没有数据就不画线」）
- *
- * 序列里 `value == null` 的点是**缺测** ⇒ 曲线在那里**断开**（见 [splitAtGaps]）
- * ⇒ 一眼看得出「这段时间没测」⇒ **不会**把缺测抹平成一条直线（那等于编数据）。
- *
- * ## ⚠⚠ 断开的每一段都要**画在同一个图层里**（2026-11-19 真机「横轴全塌」的根因）
- *
- * ⚠⚠ 图表只有 `rememberLineCartesianLayer()` **一个图层** ⇒ **所有段必须进同一个 `lineSeries { }`**
- * （每段一次 `series(...)`）⇒ 否则 Vico 只会画第一段（横轴没跨度、线是平的）。
- * ⇒ 详见 [chartSeriesOf] 的 Vico 约束说明。
- *
- * ## ⚠⚠⚠ **只有 1 个点的段被丢掉**（PRD `F-WEAR-44` ⑪ 规则 A）
- *
- * ⚠⚠ **一个点画不出线** ⇒ 留着白喂；⚠ 它还会把 x 轴范围撑开（`getMinX/getMaxX` 取所有序列）
- * ⇒ ⇒ **喂给 Vico 之前就滤掉**（[drawableChartSeriesOf]）。
- * ⇒ **一段都画不出来 ⇒ 整个图表都不渲染**（规则 C：宁可没有图，也不要一个空白的大图框）。
- *
- * ## 为什么每个指标都要有曲线（所有者 2026-11-19 指示）
- *
- * 「**各个指标中都应该画图展示历史数据**」——
- * 对**按需查询型**设备（华为手表）尤其关键：它的健康数据**不走实时流**
- * ⇒ 只能「查计数 → 按块拉分钟数据」⇒ 一次就能拿到**一整段历史**
- * ⇒ 只显示「当前值」等于**把一整天的数据浪费掉**。
- *
- * ⚠ **曲线上的点是历史，不是「当前」** ⇒ 界面上「当前值」那一格必须标注**测量时刻**
- * （见 [HealthMetricEntries] 的 `detail`），否则用户会把最后一个点当成此刻的值。
- */
-@Composable
-fun WearMetricChart(
-    points: List<HealthChartPoint>,
-    modifier: Modifier = Modifier,
-    heightDp: Dp = 160.dp,
-) {
-    // ⚠ 缺测处切段 ⇒ 每段一条线（Vico 2.1.4 不支持空值断线 ⇒ 自己切）
-    //   ⚠⚠ **所有段必须喂进「同一个」图层**（见 [chartSeriesOf] 的 Vico 约束说明）
-    //   ⚠⚠⚠ **只有 1 个点的段丢掉**（PRD `F-WEAR-44` ⑪ 规则 A）⇒ 一个点画不出线
-    val lines = remember(points) { drawableChartSeriesOf(points) }
-    // ⚠ **跨天时横轴要带日期**（2026-11-19 真机实测的反馈）：
-    //   一天的曲线横跨「昨天 23:50 → 今天 11:28」⇒ 只写 HH:mm 会让整段看着像**昨天的数据**
-    //   ⇒ 跨天就显示「MM-dd HH:mm」。
-    val spansDays = remember(points) {
-        points.firstOrNull()?.timestampMs?.toLocalDate() != points.lastOrNull()?.timestampMs?.toLocalDate()
-    }
-    val axisFormat = if (spansDays) DATE_TIME_FORMAT else HM_FORMAT
-    val producer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(lines) {
-        // ⚠⚠ **一段都没有就别开事务**：Vico 的 `LineCartesianLayerModel` 至少要一条序列
-        //   ⇒ 空的 `lineSeries { }` 会抛「At least one series should be added.」
-        if (lines.isEmpty()) return@LaunchedEffect
-        producer.runTransaction {
-            // ⚠⚠⚠ **一个 `lineSeries { }` 里放所有段**（**每段一次 `series(...)`**）
-            //   ⇒ 同一个图层里的多条线 ⇒ 一个图层就能画全 ⇒ 横轴有跨度、线有起伏。
-            // ⚠ **不要**改成「每段一个 `lineSeries { }`」⇒ 那样每段会变成**一个图层模型**，
-            //   而图表只有 `rememberLineCartesianLayer()` 一个图层 ⇒ **只画第一段**（见 [chartSeriesOf]）。
-            lineSeries {
-                lines.forEach { line ->
-                    series(x = line.xs, y = line.ys)
-                }
-            }
-        }
-    }
-    // ⚠⚠ **一段都画不出来 ⇒ 整个图表都不渲染**（PRD `F-WEAR-44` ⑪ 规则 C）
-    //   ⇒ 宁可没有图，**也不留一个画不出东西的空白大图框**（用户看着就是「图坏了」）。
-    //   ⚠ 用 `if` 包住（**不是**提前 `return`）⇒ 组合结构稳定、`remember` 不会错位。
-    if (lines.isNotEmpty()) {
-        CartesianChartHost(
-            chart = rememberCartesianChart(
-                rememberLineCartesianLayer(),
-                startAxis = VerticalAxis.rememberStart(),
-                bottomAxis = HorizontalAxis.rememberBottom(
-                    valueFormatter = CartesianValueFormatter { _, value, _ ->
-                        Instant.ofEpochMilli(value.toLong())
-                            .atZone(ZoneId.systemDefault())
-                            .format(axisFormat)
-                    },
-                ),
-            ),
-            modelProducer = producer,
-            modifier = modifier
-                .fillMaxWidth()
-                .height(heightDp),
-        )
-    }
-}
-
-/**
  * 合并「**数据库里的历史**」与「**本次会话的实时缓冲**」。
  *
  * ## ⚠ 为什么要去重
@@ -666,7 +553,8 @@ fun WearMetricChart(
  *    ⇒ ⇒ 与 [selectedWindowRowsOf] 的 tie-break（同样以列表顺序为准）**完全一致**
  *    ⇒ ⇒ 两处永不打架。
  *
- * @param stored 数据库里的历史（跨重启还在；⚠ 顺序 = `ORDER BY timestamp ASC`）。
+ * @param stored 数据库里的历史（跨重启还在；⚠ 顺序 = `ORDER BY (timestamp ASC, id ASC)`
+ *   ⇒ `id` = 自增主键 = **插入顺序** = **落库顺序** ⇒ **列表里较后的那条 = 较晚落库的那条**）。
  * @param live 本次会话的实时缓冲（⚠ 顺序 = 到达顺序）。
  * @return 按测量时刻升序的合并序列。
  */
@@ -717,9 +605,3 @@ const val MIN_CHART_POINTS: Int = 3
  * - 本常量 = 「**每一段**至少几个点」⇒ 太少 ⇒ **画不出来**（物理上画不出线）。
  */
 const val MIN_LINE_POINTS: Int = 2
-
-/** 横轴时间格式（时:分）。 */
-private val HM_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
-
-/** 横轴时间格式（**跨天**时用：月-日 时:分）。 */
-private val DATE_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)

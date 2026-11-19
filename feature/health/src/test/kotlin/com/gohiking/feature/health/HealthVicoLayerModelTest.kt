@@ -88,7 +88,7 @@ class HealthVicoLayerModelTest {
     @Test
     fun `旧写法 每段一个 lineSeries 会变成多个图层模型 只有一个图层时只画第一段`() {
         val transaction = transactionOf {
-            // ⚠⚠ **旧写法**（0.9.3 / 0.9.4 的 `WearMetricChart` 就是这样）：每段一个 `lineSeries`
+            // ⚠⚠ **旧写法**（0.9.3 / 0.9.4 的 `WearMetricChart`（**已删除**）就是这样）：每段一个 `lineSeries`
             segments.forEach { segment ->
                 lineSeries {
                     series(

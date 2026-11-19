@@ -192,6 +192,14 @@ fun chartSourcePointsOf(
  * - ⚠ **值为 null / 非有限的行剔掉**（null = 设备没上报 ⇒ 不是 0）；
  * - ⚠ 求和顺序**钉死成时间升序**（浮点加法不满足结合律 ⇒ 顺序不能差）。
  *
+ * ## ⚠⚠⚠ **唯一的一份实现**（oracle 复审 2026-11-20 · m3-1）
+ *
+ * ⚠⚠ 此前本函数与口径层的 `cumulativeChartSeriesOf` **各算一遍**
+ * （同一份 [selectedWindowRowsOf]、同样的累加、同样的铺网格）⇒ **两份实现**
+ * ⇒ ⇒ 将来任何一边改了 ⇒ 界面就会自相矛盾（且**单测测不出来**：两边各自都自洽）。
+ * ⇒ ⇒ 现在**口径层直接复用本函数**（见 `cumulativeChartSeriesOf`）
+ * ⇒ ⇒ **只有一份实现** ⇒ 累加顺序 / 铺网格口径**不可能**漂移。
+ *
  * ## ⚠⚠⚠ 为什么这里**跨源累加**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 原话裁定）
  *
  * > 「**已经落盘的数据直接读取就行啊**，**按原来的数据来源画图表就行**，**都可以叫汇总**。」
@@ -208,8 +216,11 @@ fun chartSourcePointsOf(
  *
  * ⇒ ⇒ 画布层按「**来源切换处切段、每段用该来源色**」画（见 [gridOf] + [chartSourceLinesOf]）
  * ⇒ ⇒ 视觉上 = 「**一条累计曲线，在来源切换处变色**」⇒ 图例里**两个来源都在**。
- * ⚠⚠ **切换处相邻两段不共享端点**（前段止于自己的最后一点、后段起于自己的第一点）
- *   ⇒ 中间会**断开一格** ⇒ ⇒ **这是允许的**（PRD ⑰ 原话就是「切段」）
+ * ⚠⚠ **切段处没有连线**（前段止于自己的最后一点、后段起于自己的第一点）
+ *   ⇒ ⚠ 两段在 x 上**相邻**（前一格 = A、后一格 = B），但 y 从 v1 **跳**到 v2
+ *   ⇒ ⇒ 用户看到的是「**曲线突然往上跳了一截**」（**竖直断层**）
+ *   ⇒ ⚠⚠ **不是**「横向缺口」—— 源切换点在两段**之间** ⇒ 谁在前、谁在后由**落库顺序**决定
+ *   ⇒ ⇒ **这是允许的**（PRD ⑰ 原话就是「切段」）
  *   ⇒ ⚠ **不许**为了「连上」而复制端点（那会造出库里没有的点）。
  *
  * ## ⚠ **率值类不走这里**
@@ -308,20 +319,62 @@ private fun gridOf(
  *
  * ⇒ 得到的每一段**只属于一个来源**；同一来源的所有段**归到同一条线**（= 同一个颜色）。
  *
+ * ## ⚠⚠⚠ 「**只贡献 1 个点**」的末位来源：豁免「单点段」规则（oracle 复审 2026-11-20 · M1）
+ *
+ * ⚠⚠ **问题**：
+ * - ⚠ **一个点画不出线**（Vico 2.1.4 的硬事实）⇒ **单点段照旧要丢**
+ *   （[MIN_LINE_POINTS] 的全局语义**一个字都不许改** ⇒ 一个点画不出线）；
+ * - ⚠⚠ 但 PRD `F-WEAR-44` ⑰ 的典型用法就是「**换策略**」⇒ **新来源只覆盖换策略之后的那几个窗口**
+ *   ⇒ 若新来源当天**只有 1 个窗口** ⇒ 它**整段消失**（图上无、**图例里也无**）
+ *   ⇒ ⇒ 若它拥有**最后一个窗口** ⇒ **可见曲线末点 ≠ 当天合计** ⇒ 界面自相矛盾。
+ *
+ * ⇒ ⇒ **豁免**：**拥有「全局最后一个非空点」**、且**整段只贡献这 1 个点**的那个来源
+ *   ⇒ 它的那个单点段**保留** ⇒ ⇒ **图例会列出这个来源**、**曲线末点 = 当天合计**。
+ *
+ * ⚠⚠⚠ **残留限制**（别误解成「那个点被画出来了」）：
+ * - ⚠ **一个点画不出线**（Vico 2.1.4 的硬事实）⇒ 那个单点**不会被描出来**
+ *   （⚠ **不许**为此单独加「画点」的机制 ⇒ 那是另一套机制）；
+ * - ⇒ ⇒ 豁免带来的是：**图例里出现这个来源**、**模型末点 = 合计**
+ *   （⇒ y 轴上界 = 合计、横轴右端 = 最后一个窗口）；
+ * - ⇒ ⚠ 画出来的那条线**仍止于上一段的末点**（= 累计值比合计少那个来源的增量）。
+ *
+ * ⚠ **豁免的范围**（不许放宽）：
+ * - ⚠ **只认「整段只贡献 1 个点」的来源** ⇒ 贡献多个点、但彼此孤立的来源
+ *   ⇒ 那些单点段**照旧被丢**（Vico 画不出线 ⇒ 没有别的办法）；
+ * - ⚠ **别的来源的单点段一律照丢**（⇒ [MIN_LINE_POINTS] 的语义**没被改松**）；
+ * - ⚠ **率值类不开这个豁免**（心率 / 血氧**没有「当天合计」**这个数 ⇒ 不需要
+ *   ⇒ 也不该把一个画不出来的来源塞进图例）⇒ 只有**累计口径**才开（见 [buildChartSourceLines]）。
+ *
  * @param points 带来源的点。
  * @param domainStartMs 域的左端。
  * @param domainEndMs 域的右端。
+ * @param exemptLastSinglePointSource ⚠ **是否**豁免「只贡献 1 个点」的末位来源
+ *   （⚠ **只有累计口径才开** = 那里才有「界面层合计 = 曲线末点」这个不变式）。
  * @return 每个来源一条线（顺序 = 该来源**第一次出现**的先后）。
  */
 fun chartSourceLinesOf(
     points: List<HealthChartSourcePoint>,
     domainStartMs: Long,
     domainEndMs: Long,
+    exemptLastSinglePointSource: Boolean = false,
 ): List<HealthChartSourceLine> {
     // ⚠ 域不合法（右端不晚于左端）⇒ 没有可画的东西 ⇒ 空（**不抛异常**）
     if (domainEndMs <= domainStartMs) return emptyList()
     // ⚠ 裁剪到域内（域外的时间**不许**出现在曲线上）
     val inside = points.filter { it.timestampMs in domainStartMs..domainEndMs }
+    // ⚠⚠⚠ **全局最后一个非空点**（= 界面上那个「曲线末点」；累计口径下 = 「当天合计」那个点）
+    val lastNonNull = inside.filter { it.value != null }.maxByOrNull { it.timestampMs }
+    // ⚠⚠⚠ **豁免对象**：拥有那个末位点的来源，**且整段只贡献这 1 个点**
+    //   ⚠ 两个条件**都要**：
+    //   ① 它拥有「全局最后一个非空点」（⇒ 豁免它 ⇒ 末点 = 合计）；
+    //   ② 它**只贡献这 1 个点**（⇒ 「只贡献 1 个窗口的来源」才豁免
+    //      ⇒ 贡献多个点但彼此孤立的来源**照旧被丢** ⇒ [MIN_LINE_POINTS] 的语义**没被改松**）。
+    val exemptSourceId = lastNonNull
+        ?.sourceId
+        ?.takeIf { sourceId ->
+            exemptLastSinglePointSource &&
+                inside.count { it.sourceId == sourceId && it.value != null } == 1
+        }
     val result = mutableListOf<HealthChartSourceLine>()
     // ⚠⚠⚠ **按来源分组**（每个来源**自己**切段）
     //   ⇒ 两个来源**不会互相打断**（否则 A、B 交替出现时每段都只剩一个点 ⇒ 图全没了）
@@ -343,7 +396,12 @@ fun chartSourceLinesOf(
             current += point
         }
         // ⚠⚠ **一个点画不出线**（Vico 2.1.4 的硬事实）⇒ 单点段丢掉
-        val series = runs.filter { it.size >= MIN_LINE_POINTS }.map { run ->
+        //   ⚠⚠⚠ **唯一的例外** = 「只贡献 1 个点」的末位来源（见 KDoc 的 M1 豁免）
+        //     ⇒ 保留它那个单点段 ⇒ 图例里能列出它、曲线末点 = 当天合计
+        val series = runs.filter { run ->
+            run.size >= MIN_LINE_POINTS ||
+                (exemptSourceId != null && sourceId == exemptSourceId && run.size == 1)
+        }.map { run ->
             HealthChartSeries(
                 xs = run.map { it.timestampMs.toDouble() },
                 // ⚠ 段内**没有 null**（缺测已被切走）⇒ 这里只是防御性兜底
@@ -379,6 +437,15 @@ fun chartSourceLinesOf(
  *   ⇒ ⇒ **图例里两个来源都在**（[chartLegendLinesOf] 从这些线派生 ⇒ 自动就有）。
  * ⇒ 率值类**照旧**每个来源各画一条（**不涉及求和** ⇒ 没有跨源问题）。
  *
+ * ## ⚠⚠⚠ 累计口径：**豁免「只贡献 1 个点」的末位来源**（oracle 复审 2026-11-20 · M1）
+ *
+ * ⚠ 换策略（PRD ⑰ 的典型用法）⇒ 新来源常常**只覆盖换策略之后的那几个窗口**
+ * ⇒ 若它当天**只有 1 个窗口** ⇒ 它**整段消失**（图上没有、图例里也没有）
+ * ⇒ ⇒ 若它拥有**最后一个窗口** ⇒ **可见曲线末点 ≠ 当天合计** ⇒ 界面自相矛盾。
+ * ⇒ ⇒ 累计口径下**开这个豁免**（见 [chartSourceLinesOf] 的 `exemptLastSinglePointSource`）
+ *   ⇒ ⇒ **图例里两个来源都在**、**可见末点 = 当天合计**。
+ * ⚠ **率值类不开**（心率 / 血氧没有「当天合计」⇒ 不需要 ⇒ 也不该塞一个画不出来的来源进图例）。
+ *
  * @param samples 该指标那天的全部样本。
  * @param metric 该指标（决定走哪条口径）。
  * @param stepMs 步长（毫秒）—— 应取自 [chartStepMsOf]。
@@ -399,7 +466,14 @@ fun buildChartSourceLines(
     } else {
         chartSourcePointsOf(chartRowsOf(samples, stepMs), stepMs)
     }
-    return chartSourceLinesOf(points, domainStartMs, domainEndMs)
+    // ⚠⚠⚠ **只有累计口径**才豁免「只贡献 1 个点」的末位来源
+    //   （那里才有「界面层合计 = 曲线末点」这个不变式 ⇒ 率值类不需要、也不该豁免）
+    return chartSourceLinesOf(
+        points = points,
+        domainStartMs = domainStartMs,
+        domainEndMs = domainEndMs,
+        exemptLastSinglePointSource = metric.isCumulative,
+    )
 }
 
 // ————————————————————————————————————————————————————————————————————————————
@@ -756,6 +830,15 @@ const val VICO_DEFAULT_MIN_ZOOM: Float = 1f
  * **我们的最小缩放**（⚠ **允许 < 1** ⇒ 长域也能缩进一屏）。
  *
  * ⚠⚠ **不许改回 1**：那正是本次的根因（Vico 默认的 `minZoom = 1` 会把长域卡在屏幕外）。
+ *
+ * ## ⚠⚠ 为什么留**这么小**（0.001）
+ *
+ * - ⚠ **实际用的缩放 = `Zoom.Content`**（= 屏宽 ÷ 内容宽）⇒ 心率那种长域 ≈ **0.22**
+ *   ⇒ ⇒ **0.001 平时永远用不到**（它只是「下限」⇒ 不生效）；
+ * - ⚠⚠ 但下限必须「**足够小**」⇒ 万一哪天内容宽是屏宽的 **1000 倍**
+ *   ⇒ `Zoom.Content` ≈ 0.001 ⇒ 下限再高一点就会**卡住缩放** ⇒ 又回到「一屏看不全」；
+ * - ⇒ ⇒ **宁小勿大**：下限越小越不会挡住 `Zoom.Content`
+ *   ⇒ 代价只是「理论上能缩得比需要更小」（而用户根本缩不动 = `zoomEnabled = false`）。
  */
 const val CHART_MIN_ZOOM: Float = 0.001f
 
@@ -998,6 +1081,13 @@ const val CHART_HORIZONTAL_PADDING_DP: Int = 36
  * ⇒ Vico 会给它留 `刻度宽 ÷ 2` 的边距 ⇒ 但**缩放 < 1 时那个边距也被一起缩小**
  * （`MutableCartesianLayerDimensionsKt.scale` 把 5 个值全乘一遍）
  * ⇒ ⇒ 末刻度会**探出画布** ⇒ 被切掉（= 所有者 22:35 截图里的「05:0x 被右缘切掉」）。
+ *
+ * ## ⚠⚠ 为什么**左右都**留（而不只是右边）（oracle 复审 2026-11-20 · Q5③）
+ *
+ * ⚠⚠ Vico 的**首刻度**也是**居中**画在域的**左端点**上的 ⇒ 它也有一半会**探出绘图区**
+ * ⇒ 而缩放 < 1 时「刻度宽 ÷ 2」那个边距**和右边那个一起被缩小**
+ * ⇒ ⇒ **两边都会探出** ⇒ 只补右边 ⇒ **首刻度被裁**（= 与末刻度同样的毛病）。
+ * ⇒ ⇒ **左右各留一条同样宽的缝** ⇒ 一共让出 8dp ⇒ 曲线照样铺满整宽（肉眼看不出）。
  *
  * ## ⚠⚠ 为什么只留 **4dp**（而不是「刻度半宽」）
  *
@@ -1305,6 +1395,14 @@ private data class FlatSeries(
  * ⇒ ⚠⚠ **所有段必须画在同一个图层里**（每段一次 `series(...)`）
  * —— 图层只有 `rememberLineCartesianLayer()` **一个** ⇒ 否则 Vico 只画第一段。
  *
+ * ## ⚠⚠⚠ 它**取代**了旧的 `WearMetricChart`（已删除 · oracle 复审 2026-11-20 · m3-3）
+ *
+ * ⚠⚠⚠ 旧的 `WearMetricChart`（`HealthChart.kt`）是**零生产调用点**的**危险死代码**：
+ * - ⚠ 它**没有**下面的「缩放修复」（⑱）⇒ 长域永远塞不进一屏 ⇒ **必须滑动**；
+ * - ⚠ 它**没有**下面的「轴的配色」（⑲）⇒ 轴吃 Vico 的默认主题 ⇒ **浅色页面上白字**；
+ * ⇒ ⇒ **下次有人误用它，就会把这两个 bug 原样带回来** ⇒ ⇒ **已删除**（连带它的私有格式常量）。
+ * ⚠ **本组件才是现在用的那个**（唯一入口 = `HealthScreen.kt`）。
+ *
  * @param lines 每个来源一条线（[buildChartSourceLines] 的产物）。
  * @param domainStartMs **裁剪范围**的左端（**当天 00:00**；⚠ 不再钉横轴）。
  * @param domainEndMs **裁剪范围**的右端（当天 = **当前时刻**；历史天 = **当天 23:59:59.999**）。
@@ -1419,7 +1517,7 @@ fun WearMetricChartCanvas(
     //   ⇒ 探出的那一半落在**画布外** ⇒ 被切掉
     //   （= 所有者 22:35 截图里的「05:0x 被屏幕右缘切掉」⇒ **不能再来一次**）。
     //
-    // ⇒ ⇒ **右边留一条小缝**（[CHART_RIGHT_INSET_DP]）⇒ 末刻度有地方放
+    // ⇒ ⇒ **左右各留一条小缝**（[CHART_RIGHT_INSET_DP]）⇒ 首 / 末刻度都有地方放
     //   ⇒ 曲线照样铺满整宽（缝只有 4dp ⇒ 肉眼看不出来）。
     // ⚠ **图例不在这里画**（Vico 自带的 `Legend` **由图表自己画** ⇒ 画不到图表外面
     //   ⇒ 做不到「**全页只有一个图例**」）⇒ 页面级图例见 [HealthChartLegend]（同一份配色 ⇒ 颜色对得上）。
@@ -1488,9 +1586,11 @@ fun WearMetricChartCanvas(
             modifier = modifier
                 .fillMaxWidth()
                 .height(heightDp)
-                // ⚠⚠ **右边留一条小缝**（装探出绘图区的那个末刻度 ⇒ 缩放 < 1 时才需要）
+                // ⚠⚠ **左右各留一条小缝**（装探出绘图区的首 / 末刻度 ⇒ 缩放 < 1 时才需要）
+                //   ⚠⚠ Vico 给首 / 末刻度各留「刻度宽 ÷ 2」的边距 ⇒ 缩放 < 1 时**两个边距一起被缩小**
+                //   ⇒ ⇒ **两边都会探出** ⇒ 只补右边 ⇒ **首刻度仍会被裁**
                 //   ⚠ 缝只有 4dp ⇒ 曲线照样铺满整宽（见 [CHART_RIGHT_INSET_DP]）
-                .padding(end = CHART_RIGHT_INSET_DP.dp),
+                .padding(start = CHART_RIGHT_INSET_DP.dp, end = CHART_RIGHT_INSET_DP.dp),
         )
     }
 }

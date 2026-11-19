@@ -68,8 +68,8 @@ data class SelectedWindowRow(
  * |---|---|---|
  * | `receivedAtMs` | ⚠ **= 窗口起点**（仲裁出口 `toOutputValue`：`receivedAtMs = windowStartMs`；<br>库里 `receivedAtMs = entity.timestamp`，而 `timestamp = windowStart`） | ❌ **不能**（它恒等于窗口起点） |
  * | `measuredAtMs` | 窗口起点（同上） | ❌ **不能**（与 `receivedAtMs` 恒等） |
- * | 库里有没有 `id`（插入序号） | ⚠ **有**（`HealthSampleEntity.id`，自增主键）但 **领域模型 `HealthSample` 不带它** | ❌ 取不到（`core:wearable` 不依赖 `core:database`） |
- * | **列表顺序** | 库的取数顺序 = `ORDER BY timestamp ASC`（并列时 SQLite 实际按 `rowid`（= 插入顺序）返回）<br>⇒ **同窗口并列 = 后落库的那条在后面** | ✅ **就是它** |
+ * | 库里有没有 `id`（插入序号） | ⚠ **有**（`HealthSampleEntity.id`，自增主键）但 **领域模型 `HealthSample` 不带它**<br>⇒ ⚠ **但 DAO 已经用它当第二排序键** ⇒ 取数顺序**完全确定** | ❌ 取不到（`core:wearable` 不依赖 `core:database`） |
+ * | **列表顺序** | 库的取数顺序 = `(timestamp ASC, id ASC)`（`id` = 自增主键 = **插入顺序** = **落库顺序**）<br>⇒ **同窗口并列 = 后落库的那条在后面** ⇒ **列表里较后的那条 = 较晚落库的那条** | ✅ **就是它** |
  *
  * ⇒ ⇒ **口径 = 「列表里较后的那条赢」**（= 后落库的那条赢）
  * ⇒ ⇒ 这与 [mergeHistory] 的「**后到的覆盖先到的**」是**同一套规则** ⇒ 两处永不打架。

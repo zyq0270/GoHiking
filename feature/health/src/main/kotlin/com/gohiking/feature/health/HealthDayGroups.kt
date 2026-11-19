@@ -91,6 +91,12 @@ internal fun Long.toLocalDate(): LocalDate =
  * - 整批行都取不到 ⇒ **null** ⇒ 界面**不显示来源那一行**
  *   （⚠ 绝不返回「未知来源」这种断言 —— 见 `wearSourceLabel` 的 KDoc）。
  *
+ * ## ⚠⚠ **已无生产调用点**（oracle 复审 2026-11-20 · m3-3）
+ *
+ * ⚠ 健康页的指标行**不再**逐项显示来源（所有者 2026-11-19 裁定 ⇒ 改成**页级图例**）
+ * ⇒ ⇒ 本函数在**生产代码里零调用点** ⇒ **保留**（有单测、且改动面大 ⇒ 不动它）
+ * ⇒ ⇒ 只作「**数据口径**」的参考（它回答的是「这个值依据的是哪批行」）。
+ *
  * @return 来源；该天该项没有样本 / 样本全都没有来源 ⇒ `null`（⇒ 界面不显示来源那一行）。
  */
 fun sourceOfDayValue(group: HealthDayGroup, capability: HealthCapability): SampleSource? {
