@@ -36,6 +36,35 @@ data class HealthChartPoint(
 )
 
 /**
+ * **该能力的曲线步长**（毫秒）= **落库窗口的长度**（= 生效颗粒度）。
+ *
+ * ## ⚠⚠ 为什么不能写死 1 分钟（2026-11-19 真机「曲线画不出来」的根因）
+ *
+ * 库里落的是**聚合行**（PRD `F-WEAR-42`「只存聚合行」；默认 **30 分钟**窗口）⇒
+ * 曲线若按 **1 分钟**的网格补齐时间轴 ⇒ 每个窗口行只占 1 个点、其余 29 分钟全是 `null`
+ * ⇒ [splitAtGaps] 把它切成一堆**孤立点** ⇒ Vico 连不成线 ⇒ **用户看着就是「没图」**。
+ *
+ * ## 步长从**数据本身**推导（与落库同一份口径）
+ *
+ * ⚠ 聚合行**自带窗口长度**（`windowEndMs - windowStartMs`）⇒ 直接用它
+ *   ⇒ 曲线步长**恒等于**落库窗口 ⇒ 界面与库里**同一口径**（D-37）。
+ * ⚠ **用户改了颗粒度 ⇒ 下一批落库行的窗口就变了 ⇒ 步长自动跟着变**（不用另配一份设置）。
+ * ⚠ 取**最新**那一行的窗口（历史行可能是旧颗粒度留下的）。
+ *
+ * @return 步长（毫秒）；**样本里没有窗口信息**（老版本落的原始行 / 实时缓冲里的原始样本）
+ *   ⇒ `null` ⇒ 由调用方兜底（那类数据本身就是分钟级 ⇒ 兜底 1 分钟）。
+ */
+fun chartStepMsOf(samples: List<HealthSample>): Long? {
+    val newest = samples
+        .filter { it.windowStartMs != null && it.windowEndMs != null }
+        .maxByOrNull { it.windowStartMs!! }
+        ?: return null
+    val start = newest.windowStartMs!!
+    val end = newest.windowEndMs!!
+    return (end - start).takeIf { it > 0 }
+}
+
+/**
  * 把「有数据的样本」变成「**时间轴上完整**的曲线序列」（缺测处为 `null` ⇒ 断线）。
  *
  * ## ⚠ 为什么不能直接把样本连成线

@@ -317,7 +317,10 @@ private fun DayPage(
     val seriesByMetric = remember(group) {
         group.samples.mapNotNull { (capability, samples) ->
             capability.toMetricClass()?.let { metric ->
-                metric to buildChartSeries(samples, CHART_STEP_MS)
+                // ⚠ **步长 = 该指标的生效颗粒度**（从落库行自带的窗口长度推导 ⇒ **与落库同一份口径**）
+                //   ⚠ **不能写死 1 分钟**：库里落的是 30 分钟窗口的聚合行 ⇒ 1 分钟网格上每个窗口行
+                //     都被 29 个 null 隔开 ⇒ 连不成线 ⇒ 用户看着就是「没图」（见 [chartStepMsOf]）。
+                metric to buildChartSeries(samples, chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS)
             }
         }.toMap()
     }
@@ -459,7 +462,17 @@ private fun HealthUnavailable(modifier: Modifier = Modifier) {
  * ⚠ 等「按颗粒度落库」（`F-WEAR-40` / `F-WEAR-42`）接上后，曲线改读**聚合行**
  * ⇒ 步长自动跟随用户在「数据仲裁」页设的颗粒度 ⇒ 这个常量就退役了。
  */
-private const val CHART_STEP_MS: Long = 60_000L
+/**
+ * **曲线步长的兜底值**（毫秒 = 1 分钟）。
+ *
+ * ⚠ **只用于「没有窗口信息」的样本**（老版本落下的原始行 / 实时缓冲里的原始样本）
+ *   —— 它们本身就是分钟级 ⇒ 1 分钟网格才对得上。
+ *
+ * ⚠⚠ **不能把它当成通用步长**：库里落的是**聚合行**（默认 **30 分钟**窗口）
+ *   ⇒ 用 1 分钟网格会把每个窗口行孤立成单点 ⇒ 连不成线（用户看着就是「没图」）
+ *   ⇒ 实际步长走 [chartStepMsOf]（**从落库行自带的窗口长度推导** ⇒ 与落库同一份口径）。
+ */
+private const val FALLBACK_CHART_STEP_MS: Long = 60_000L
 
 /** 「最近采集时间」的格式：时:分（数字中立格式，M4 i18n 校对）。 */
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

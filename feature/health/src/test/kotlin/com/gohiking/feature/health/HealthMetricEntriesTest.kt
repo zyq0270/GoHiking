@@ -73,7 +73,8 @@ class HealthMetricEntriesTest {
             display = display,
         )
 
-        assertEquals("必须覆盖指标全集 13 项", 13, entries.size)
+        // ⚠ 指标全集 **15 项**（D-118：新增「活动距离 / 活动卡路里」⇒ 13 → 15）
+        assertEquals("必须覆盖指标全集 15 项", MetricClass.entries.size, entries.size)
         assertEquals(MetricClass.entries.size, entries.size)
         assertEquals(
             "条目顺序必须与 MetricClass.entries（= PRD 表格顺序）一致",
