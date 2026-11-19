@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * **华为会话**（[DeviceSession] 实现）。
@@ -56,11 +57,35 @@ class HuaweiSession(
     override val linkLost: Flow<Unit> = emptyFlow()
 
     /**
-     * 样本流：持续读帧 → **解密**（加密容器）→ 解析业务命令 → 产出样本。
+     * 样本流：先发**连接阶段主动拉到的**样本，再持续读帧 → **解密** → 产出样本。
+     *
+     * ## ⚠ 为什么必须主动拉
+     *
+     * 华为手表的健康数据（心率 / 血氧 / 步数）**没有实时推送**：
+     * 官方 App 是「**先查计数（`0x070A`）→ 再按块拉分钟数据（`0x070B`）**」。
+     * ⇒ 只读帧永远等不到心率 ⇒ 连接成功了但界面全是「无数据」。
+     *
+     * ## ⚠ 拉取**不在**这个流里做
+     *
+     * 取数要**独占通道**（发命令 → 等回包）⇒ 若放在流的开头，它会**抢走**
+     * 表侧主动推上来的帧（也可能抢走别的命令的响应）⇒
+     * ⇒ 取数在**连接阶段**（[HuaweiHealthDriver.connect]）做，结果放进
+     * [pendingSamples] 缓冲，**订阅时先一次性发出去**。
      *
      * ⚠ **未知命令 ⇒ 只记日志、不产出样本**（不猜语义、不编造数据）。
      */
     override fun samples(): Flow<HealthSample> = flow {
+        // ① 连接阶段主动拉到的样本（缓冲里有的先发出去）
+        if (pendingSamples.isNotEmpty()) {
+            val buffered = pendingSamples.toList()
+            pendingSamples.clear()
+            Timber.i("wearable.huawei.fetch 先发缓冲样本 n=%d", buffered.size)
+            for (sample in buffered) {
+                emit(sample)
+            }
+        }
+
+        // ② 再进实时读帧循环（表侧若推送别的命令，从这里出来）
         while (true) {
             val frame = try {
                 channel.readFrame()
@@ -81,6 +106,178 @@ class HuaweiSession(
                 emit(sample)
             }
         }
+    }
+
+    /**
+     * **连接阶段主动拉到的样本缓冲**（等订阅时一次性发出）。
+     *
+     * ⚠ 用 [CopyOnWriteArrayList]：取数（连接线程）与订阅（仓库线程）可能不同线程。
+     */
+    private val pendingSamples: MutableList<HealthSample> = CopyOnWriteArrayList()
+
+    /**
+     * 把**主动拉到的**样本放进缓冲（连接阶段调用；订阅时先发出去）。
+     *
+     * ⚠ 这是「华为健康数据不走实时流」的补偿：表侧不推 ⇒ 我们主动拉 ⇒ 拉到的先缓存着。
+     */
+    fun offerFetchedSamples(samples: List<HealthSample>) {
+        if (samples.isEmpty()) return
+        pendingSamples.addAll(samples)
+        Timber.i("wearable.huawei.fetch 缓冲样本 n=%d", samples.size)
+    }
+
+    /**
+     * **拉一次分钟数据**（`0x070A` 查块数 → `0x070B` 按块取）⇒ 产出样本。
+     *
+     * ## 取**末尾**几块（不是开头）
+     *
+     * 块号与时间的对应关系（哪一头是最新）**尚未真机确证** ⇒ 这里取**末尾**的
+     * [maxBlocks] 块，并把**每块的起始秒**打进日志 ⇒ 真机跑一轮就能看出方向
+     * （末尾块起始秒 ≈ 现在 ⇒ 块号越大越新）。
+     *
+     * ## ⚠ 单位未确证的量**不产出样本**
+     *
+     * 分钟块里还有步数 / 卡路里 / 距离 —— 它们的**单位与语义未确证**
+     * （是累计值还是增量？距离是米还是厘米？）⇒ **只打日志、不产出样本**
+     * （PRD 红线：宁可「无数据」，不可显示一个错的数）。心率（bpm）与血氧（%）
+     * 的单位无歧义 ⇒ 只产出这两项。
+     *
+     * @param startUnixSeconds 时间窗起点（unix 秒）。
+     * @param endUnixSeconds 时间窗终点（unix 秒）。
+     * @param maxBlocks 最多取几块（避免一次拉几百块把连接拖死）。
+     * @param responseTimeoutMs 单步等回包的超时。
+     * @return 样本列表（**可能为空** —— 表侧没有数据 / 不认这个命令）。
+     */
+    suspend fun fetchMinuteSamples(        startUnixSeconds: Long,
+        endUnixSeconds: Long,
+        maxBlocks: Int = MAX_FETCH_BLOCKS,
+        responseTimeoutMs: Long = FETCH_RESPONSE_TIMEOUT_MS,
+    ): List<HealthSample> {
+        // ① 查块数
+        try {
+            sendCommand(
+                HuaweiBusinessCommand.COMMAND_MINUTE_COUNT,
+                HuaweiBusinessCommand.minuteCountPayload(startUnixSeconds, endUnixSeconds),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("wearable.huawei.fetch count 发送失败：%s", e.message)
+            return emptyList()
+        }
+        val countPayload = awaitResponseOrNull(
+            HuaweiBusinessCommand.COMMAND_MINUTE_COUNT,
+            responseTimeoutMs,
+            logTag = "fetch",
+        )
+        if (countPayload == null) {
+            Timber.w("wearable.huawei.fetch count 无响应")
+            return emptyList()
+        }
+        val count = HuaweiBusinessCommand.parseMinuteBlockCount(countPayload)
+        Timber.i("wearable.huawei.fetch count=%s", count?.toString() ?: "null")
+        if (count == null || count <= 0) return emptyList()
+
+        // ② 按块取（取末尾几块 ⇒ 最新的数据）
+        val first = (count - maxBlocks).coerceAtLeast(0)
+        val samples = mutableListOf<HealthSample>()
+        for (index in first until count) {
+            val records = fetchMinuteBlock(index, responseTimeoutMs)
+            val nowMs = System.currentTimeMillis()
+            for (record in records) {
+                samples += record.toHealthSamples(nowMs)
+            }
+        }
+        Timber.i(
+            "wearable.huawei.fetch done blocks=%d samples=%d",
+            (count - first).coerceAtLeast(0),
+            samples.size,
+        )
+        return samples
+    }
+
+    /**
+     * **拉「今天」的分钟数据**（连接阶段调用；结果由调用方放进缓冲）。
+     *
+     * ⚠ 时间窗 = **手机本地时区**的今天 00:00 → 现在 ⇒ 与用户理解的「今天」一致。
+     * ⚠ 手表的时钟在关联收尾里被我们对过（`0x0105`）⇒ 两边时间轴可对齐。
+     */
+    suspend fun fetchTodaySamples(maxBlocks: Int = MAX_FETCH_BLOCKS): List<HealthSample> {
+        val now = System.currentTimeMillis() / 1000
+        return fetchMinuteSamples(
+            startUnixSeconds = todayStartSeconds(now),
+            endUnixSeconds = now,
+            maxBlocks = maxBlocks,
+        )
+    }
+
+    /**
+     * 取**一块**分钟数据（`0x070B`）。
+     *
+     * ⚠ **把响应的原始字节打进日志** —— 分钟块的嵌套层级（`0x81` → `0x84` → `{5,6}`）
+     * 目前**只有手工构造的向量**、**没有真机数据** ⇒ 首次真机跑必须用原始字节校准解析器。
+     * 日志只打**业务明文**（不含任何密钥）⇒ 安全。
+     */
+    private suspend fun fetchMinuteBlock(index: Int, timeoutMs: Long): List<HuaweiMinuteRecord> {
+        try {
+            sendCommand(
+                HuaweiBusinessCommand.COMMAND_MINUTE_BLOCK,
+                HuaweiBusinessCommand.minuteBlockPayload(index),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("wearable.huawei.fetch block=%d 发送失败：%s", index, e.message)
+            return emptyList()
+        }
+        val payload = awaitResponseOrNull(
+            HuaweiBusinessCommand.COMMAND_MINUTE_BLOCK,
+            timeoutMs,
+            logTag = "fetch",
+        )
+        if (payload == null) {
+            Timber.w("wearable.huawei.fetch block=%d 无响应", index)
+            return emptyList()
+        }
+        // ⚠ 原始字节（首次真机跑用它校准解析器）
+        Timber.i("wearable.huawei.fetch block=%d raw=%s", index, payload.toHex())
+        val records = HuaweiMinuteData.parseBlock(payload)
+        Timber.i(
+            "wearable.huawei.fetch block=%d minutes=%d start=%s",
+            index,
+            records.size,
+            records.firstOrNull()?.timeMs?.toString() ?: "null",
+        )
+        return records
+    }
+
+    /**
+     * 一条分钟记录 → 样本（**只产出单位无歧义的量**）。
+     *
+     * ⚠ **步数 / 卡路里 / 距离不产出**（单位与「累计 vs 增量」未确证 ⇒ 宁可无数据）。
+     */
+    private fun HuaweiMinuteRecord.toHealthSamples(nowMs: Long): List<HealthSample> {
+        val out = mutableListOf<HealthSample>()
+        heartRateBpm?.let { bpm ->
+            if (bpm in 1..250) {
+                out += sample(HealthCapability.HEART_RATE, bpm.toDouble(), nowMs, timeMs)
+            }
+        }
+        spo2Percent?.let { percent ->
+            if (percent in 1..100) {
+                out += sample(HealthCapability.SPO2, percent.toDouble(), nowMs, timeMs)
+            }
+        }
+        if (stepCount != null || calories != null || distance != null) {
+            // ⚠ 只记日志（**不产出样本**）：单位与语义未确证
+            Timber.i(
+                "wearable.huawei.fetch 未确证量 steps=%s calories=%s distance=%s（不产出样本）",
+                stepCount?.toString() ?: "null",
+                calories?.toString() ?: "null",
+                distance?.toString() ?: "null",
+            )
+        }
+        return out
     }
 
     /**
@@ -242,8 +439,14 @@ class HuaweiSession(
      * 等一条**指定命令**的回包（超时 / 读失败 ⇒ `null`，**不抛异常**）。
      *
      * 收到别的心跳 / 推送帧 ⇒ **继续读**（它们不是这一条的响应）。
+     *
+     * @param logTag 日志前缀标签（`tail` = 关联收尾；`fetch` = 取数）—— 两条流程共用同一段读帧逻辑。
      */
-    private suspend fun awaitResponseOrNull(command: Int, timeoutMs: Long): ByteArray? = try {
+    private suspend fun awaitResponseOrNull(
+        command: Int,
+        timeoutMs: Long,
+        logTag: String = "tail",
+    ): ByteArray? = try {
         // ⚠ 用 withTimeoutOrNull 而不是 withTimeout：超时是**预期分支**
         //   （收尾序列不该因为表侧不回包就把整串打断）
         withTimeoutOrNull(timeoutMs) {
@@ -252,7 +455,8 @@ class HuaweiSession(
                 val frame = channel.readFrame()
                 if (frame.command != command) {
                     Timber.i(
-                        "wearable.huawei.tail 跳过非响应帧 cmd=%04x（等 %04x）",
+                        "wearable.huawei.%s 跳过非响应帧 cmd=%04x（等 %04x）",
+                        logTag,
                         frame.command,
                         command,
                     )
@@ -261,7 +465,7 @@ class HuaweiSession(
                 val decrypted = decryptIfNeeded(frame)
                 if (decrypted == null) {
                     // ⚠ 解密失败 = 本步失败 ⇒ 交给调用方记 outcome
-                    Timber.w("wearable.huawei.tail cmd=%04x 解密失败 ⇒ 本步无响应", command)
+                    Timber.w("wearable.huawei.%s cmd=%04x 解密失败 ⇒ 本步无响应", logTag, command)
                     return@withTimeoutOrNull null
                 }
                 result = responsePayload(decrypted, command)
@@ -272,7 +476,7 @@ class HuaweiSession(
         throw e
     } catch (e: Exception) {
         // 通道断开 / 读帧异常 ⇒ 视同「没有响应」（**不阻断收尾**）
-        Timber.w("wearable.huawei.tail cmd=%04x 读帧失败：%s", command, e.message)
+        Timber.w("wearable.huawei.%s cmd=%04x 读帧失败：%s", logTag, command, e.message)
         null
     }
 
@@ -408,6 +612,22 @@ class HuaweiSession(
         const val ASSOCIATION_RESPONSE_TIMEOUT_MS: Long = 3_000
 
         /**
+         * 取数（`0x070A` / `0x070B`）**单步等回包**的默认超时（毫秒）。
+         *
+         * ⚠ 比收尾序列长（3 s）—— 分钟块可能很大（几十个分钟条目）⇒ 回包慢一点很正常。
+         */
+        const val FETCH_RESPONSE_TIMEOUT_MS: Long = 8_000
+
+        /**
+         * 一次拉取**最多取几块**。
+         *
+         * ⚠ 一块里有多少分钟取决于表侧（未确证）⇒ 这里取个**保守值**：
+         * 宁可少拿，也不要一次几百个往返把连接拖到超时。
+         * ⚠ 取的是**末尾**几块 ⇒ 最新的数据（旧的拿不拿无所谓）。
+         */
+        const val MAX_FETCH_BLOCKS: Int = 8
+
+        /**
          * IV 随机源（**进程内共享**；[SecureRandom] 每次新建开销大）。
          *
          * ⚠ **共用随机源 ≠ 共用 IV**：每个 IV 都重新 `nextBytes` ⇒ 不复用。
@@ -415,24 +635,44 @@ class HuaweiSession(
         private val IV_RANDOM: SecureRandom = SecureRandom()
 
         /**
-         * 构造一条样本（**确证语义后**才用；当前没有命令能走到这里）。
+         * 构造一条样本（**确证语义后**才用）。
+         *
+         * @param measuredAtMs **设备侧**时间（epoch 毫秒）；设备没有时钟 ⇒ null。
+         *   ⚠ 分钟块的时间戳来自**手表自己的时钟**（我们在关联收尾里用 `0x0105` 把它对过）
+         *   ⇒ 这里**应当**带上（否则落库时间只能用手机接收时间，会与「表上显示的时刻」对不上）。
          *
          * ⚠ **来源留空 / 未标注**：`sourceId` 取缺省的 `UNKNOWN_SOURCE_ID`、`sourceName` = null
-         * ⇒ 来源列的接线是**仲裁层 A3** 的活（**不是本驱动**）⇒ 这里**不编**来源。
+         * ⇒ 来源列由**数据层**补（它认得当前绑定的设备 ⇒ 设备名 / 稳定 id）
+         * ⇒ **这里不编**来源。
          */
         fun sample(
             capability: HealthCapability,
             value: Double,
             receivedAtMs: Long,
+            measuredAtMs: Long? = null,
         ): HealthSample = HealthSample(
             capability = capability,
             value = value,
-            // ⚠ 标准服务不带设备时钟 ⇒ measuredAtMs 为 null（D-77 ③）
-            measuredAtMs = null,
+            measuredAtMs = measuredAtMs,
             receivedAtMs = receivedAtMs,
             origin = SampleOrigin.DEVICE_STREAM,
         )
     }
+}
+
+/**
+ * **今天 00:00 的 unix 秒**（按手机本地时区）。
+ *
+ * ⚠ 用**手机本地时区**而不是 UTC：用户看的是「今天」⇒ 边界也该是本地的。
+ * ⚠ 手表的时钟在关联收尾里被我们对过（`0x0105`）⇒ 两边的时间轴可对齐。
+ */
+private fun todayStartSeconds(nowUnixSeconds: Long): Long {
+    val zone = java.time.ZoneId.systemDefault()
+    return java.time.Instant.ofEpochSecond(nowUnixSeconds)
+        .atZone(zone)
+        .toLocalDate()
+        .atStartOfDay(zone)
+        .toEpochSecond()
 }
 
 /**

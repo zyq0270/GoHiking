@@ -632,8 +632,10 @@ class HuaweiBusinessCommandTest {
             endUnixSeconds = 1727126400L,
         )
 
-        // 03 04 66 f0 8a 00 | 04 04 66 f1 db 80   （顶层 tag3 / tag4，各 4B 大端）
-        assertArrayEquals(hex("030466f08a00040466f1db80"), payload)
+        // ⚠ 官方 App 的载荷**前面带一个空的 0x81 容器**（反编译 `mdv.e(long,long)`：
+        //   `put(bArr)`，其中 `bArr = {-127, 0}` = `81 00`）⇒ 它是**平级**的两个 TLV。
+        //   逐字节：81 00 | 03 04 66 f0 8a 00 | 04 04 66 f1 db 80
+        assertArrayEquals(hex("8100030466f08a00040466f1db80"), payload)
     }
 
     @Test

@@ -145,6 +145,16 @@ class HuaweiHealthDriver(
                 // ⚠ 超时 / 任意异常都吞掉：连接照常用（链路已通）
                 Timber.w(e, "wearable.huawei.fail 关联收尾失败（不阻断连接）")
             }
+            // ⚠ **主动拉一次分钟数据**：华为健康数据**不走实时流**
+            //   （官方 App 是「查计数 0x070A → 按块拉 0x070B」）⇒ 只读帧永远等不到心率。
+            //   拉到的样本**先放进会话缓冲** ⇒ 上层订阅样本流时立刻能拿到。
+            //   ⚠ **失败绝不阻断连接**（与关联收尾同一口径）。
+            try {
+                val fetched = withTimeout(FETCH_TOTAL_TIMEOUT_MS) { session.fetchTodaySamples() }
+                session.offerFetchedSamples(fetched)
+            } catch (e: Exception) {
+                Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
+            }
             session
         } catch (e: Throwable) {
             // ⚠ **认领失败前必须释放传输层**（否则下一次试别的驱动会连不上）
@@ -172,6 +182,14 @@ class HuaweiHealthDriver(
          * 20 s 用完就放弃收尾，但**连接照常返回**。
          */
         const val ASSOCIATION_TIMEOUT_MS: Long = 20_000
+
+        /**
+         * **取数整轮**的总超时（毫秒）。
+         *
+         * ⚠ 取数 = 1 次查计数 + 最多 8 次拉块 ⇒ 每步都有 8 s 的等回包上限
+         * ⇒ 不封顶的话最坏能拖几十秒（连接界面会一直转）⇒ 这里给 **30 s 硬上限**。
+         */
+        const val FETCH_TOTAL_TIMEOUT_MS: Long = 30_000
     }
 }
 

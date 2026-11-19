@@ -965,11 +965,18 @@ object HuaweiBusinessCommand {
      * **分钟数据计数**（`0x070A`）请求的明文载荷。
      *
      * ```
-     * 03 04 <start 大端 4B>   ← 顶层 tag3
-     * 04 04 <end   大端 4B>   ← 顶层 tag4
+     * 81 00                       ← 空的 0x81 容器（**长度 0**）
+     * 03 04 <start 大端 4B>       ← 顶层 tag3
+     * 04 04 <end   大端 4B>       ← 顶层 tag4
      * ```
      *
-     * ⚠ **顶层就是两个 TLV**（**没有** `0x81` 外壳）。
+     * ⚠ **前面那个 `81 00` 是官方 App 真实发出去的**（不是我们猜的）：
+     * 反编译 `mdv.e(long, long)`（= `FitnessSendCommandUtil` 的
+     * `sendGetSampleFrameCountCmd` 的载荷构造）第一句就是
+     * `byteBufferAllocate.put(bArr)`，其中 `bArr = {-127, 0}` = **`0x81 0x00`**。
+     * ⇒ 它是一个**长度为 0 的 0x81 容器**，后面**平级**跟两个 TLV（**不是**被它包住）。
+     *
+     * ⚠ 此前本载荷**漏了这个前缀** ⇒ 表侧认不出请求格式 ⇒ 查不到块数。
      *
      * @param startUnixSeconds 起始 unix 秒。
      * @param endUnixSeconds 结束 unix 秒。
@@ -977,6 +984,8 @@ object HuaweiBusinessCommand {
     fun minuteCountPayload(startUnixSeconds: Long, endUnixSeconds: Long): ByteArray =
         HuaweiTlvCodec.build(
             listOf(
+                // ⚠ 官方先发一个**空**的 0x81 容器（见上方证据）
+                HuaweiTlv(TAG_CONTAINER, ByteArray(0)),
                 HuaweiTlv(TAG_RANGE_START, uint32BigEndian(startUnixSeconds)),
                 HuaweiTlv(TAG_RANGE_END, uint32BigEndian(endUnixSeconds)),
             ),

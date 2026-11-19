@@ -176,9 +176,9 @@ class HuaweiMinuteDataTest {
 
         assertEquals(2, records.size)
 
-        // ⚠ 规格 §④ 的字面表述是「块起始秒 + 分钟偏移」⇒ 偏移按**秒**相加。
+        // ⚠ 偏移是**分钟序号**（反编译 `meb.c()`：`j2 = i * 60`）⇒ 时间 = 块起始秒 + 偏移 × 60
         assertEquals((1727040000L + 0) * 1000L, records[0].timeMs)
-        assertEquals((1727040000L + 1) * 1000L, records[1].timeMs)
+        assertEquals((1727040000L + 60) * 1000L, records[1].timeMs)
 
         assertEquals(80, records[0].stepCount)
         assertEquals(72, records[0].heartRateBpm)
@@ -199,8 +199,8 @@ class HuaweiMinuteDataTest {
         val records = HuaweiMinuteData.parseBlock(payload)
 
         assertEquals(2, records.size)
-        assertEquals((1727040000L - 1) * 1000L, records[0].timeMs)
-        assertEquals((1727040000L + 3) * 1000L, records[1].timeMs)
+        assertEquals((1727040000L - 60) * 1000L, records[0].timeMs)
+        assertEquals((1727040000L + 180) * 1000L, records[1].timeMs)
     }
 
     @Test
