@@ -156,12 +156,14 @@ class HealthRepositoryImpl @Inject constructor(
         if (!HealthSamplingPolicy.isPersistable(value)) return
         val source = sourceOf(sample)
         val key = "${sample.capability.wire()}|${source.sourceId}"
-        val now = sample.receivedAtMs
+        // ⚠ **降采样用「测量时刻」**（不是接收时间）：批量拉回的样本是**一次性**到的
+        //   （实测 46 条在 2 秒内全到）⇒ 用接收时间判间隔会把它们**几乎全丢掉**。
+        val clock = HealthSamplingPolicy.downsamplingClockOf(sample)
         synchronized(ambientLock) {
-            if (!HealthSamplingPolicy.shouldPersist(lastPersistedAtMs = lastAmbientPersistedAtMs[key], nowMs = now)) {
+            if (!HealthSamplingPolicy.shouldPersistByMeasured(lastPersistedAtMs = lastAmbientPersistedAtMs[key], measuredAtMs = clock)) {
                 return
             }
-            lastAmbientPersistedAtMs[key] = now
+            lastAmbientPersistedAtMs[key] = clock
         }
         val entity = HealthSampleEntity(
             tripId = null, // 常态样本：不挂行程

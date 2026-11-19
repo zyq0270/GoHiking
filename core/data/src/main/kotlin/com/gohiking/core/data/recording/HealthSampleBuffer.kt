@@ -108,11 +108,14 @@ class HealthSampleBuffer {
         val key = SampleKey(capability, source)
         synchronized(lock) {
             val last = lastPersistedAtMs[key]
-            // 降采样：同一（能力 + 来源）相邻两条不足 10 秒 ⇒ 丢弃（间隔判据统一走 HealthSamplingPolicy）。
-            // ⚠ 间隔用**手机时钟**（receivedAtMs）算：降采样管的是「写频率」= 真实流逝时间，
-            //   用设备时钟会在时钟回拨时把该能力一直丢弃（静默吞样本）。
-            // ⚠ 基准**按来源各算各的**：A 源的样本不能把 B 源的样本挤掉（多源并存，PRD F-WEAR-25）。
-            if (!HealthSamplingPolicy.shouldPersist(lastPersistedAtMs = last, nowMs = receivedAtMs)) {
+            // ⚠ **降采样用「测量时刻」**（不是接收时间）：批量拉取的样本是**一次性**到的
+            //   （华为的分钟块实测 46 条在 2 秒内全到）⇒ 用接收时间判间隔 ⇒ 相邻间隔全是 0
+            //   ⇒ 除第一条外**全被丢掉**（实测：46 条只落 2 条）⇒ 拉回来的历史几乎全丢。
+            //   ⚠ 没有设备时钟的实时流设备（戒指 / 心率带）⇒ 退回接收时间（与旧口径一致）。
+            // ⚠ 设备时钟回拨 ⇒ 间隔为负 ⇒ 旧基准作废 ⇒ **落这条并重置基准**
+            //   （`shouldPersistByMeasured` 内部兜住）⇒ 而不是静默吞掉该能力后续的全部样本。
+            val clock = measuredAtMs ?: receivedAtMs
+            if (!HealthSamplingPolicy.shouldPersistByMeasured(lastPersistedAtMs = last, measuredAtMs = clock)) {
                 return false
             }
             samples.getOrPut(key) { mutableListOf() } += BufferedSample(
@@ -121,7 +124,7 @@ class HealthSampleBuffer {
                 sourceId = source,
                 sourceName = sourceName?.takeIf { it.isNotBlank() },
             )
-            lastPersistedAtMs[key] = receivedAtMs
+            lastPersistedAtMs[key] = clock
             return true
         }
     }
