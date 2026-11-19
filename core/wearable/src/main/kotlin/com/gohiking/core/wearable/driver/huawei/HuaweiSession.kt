@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import java.io.File
 import java.security.SecureRandom
 
 /**
@@ -73,6 +74,14 @@ class HuaweiSession(
      * ⚠ **可注入** ⇒ 单测能断言「单轮有界」。
      */
     private val refreshTotalBudgetMs: Long = REFRESH_TOTAL_BUDGET_MS,
+    /**
+     * **文件传输的落盘目录**（睡眠文件等**原始字节**落在这里）。
+     *
+     * ⚠ **null = 不落盘**（只进日志）⇒ 单测默认走这条（**不写用户的磁盘**）。
+     * ⚠ 落的是**原始字节**（**一个字节都不改**）⇒ 要跟官方 App 的
+     *   `CoreSleepLog/sleep_state.bin` **逐字节对拍**（⇒ 不能有任何转换）。
+     */
+    private val fileOutputDir: File? = null,
 ) : DeviceSession {
 
     /**
@@ -743,6 +752,496 @@ class HuaweiSession(
         )
     }
 
+    // ------------------------------------------------------------------ service 10（维护 / 文件传输）
+
+    /**
+     * **从表里下载一个文件**（service 10 的文件传输；**纯表侧**：不碰账号、不碰云）。
+     *
+     * ## ⭐ 这一轮只做「拿到原始字节」
+     *
+     * - 睡眠数据 = `sleep_state.bin`（文件类型 **14**）+ `sleep_data.bin`（文件类型 **15**）；
+     * - ⚠ **不解析私有格式**（格式未确证 ⇒ 官方口径是「格式不明时先落原始字节」）
+     *   ⇒ ⇒ **产出就是原始字节**（落盘 + 日志里的 hex dump）；
+     * - ⚠⚠ **不声明任何睡眠能力** —— 还没拿到**解析出来的**数据 ⇒ 声明就是谎报（PRD 红线）。
+     *
+     * ## 时序（官方 `myo` = `CommonFileRequestManager` 的通用文件流程）
+     *
+     * ```
+     * 0x0A01 取文件 → 0x0A02 取传输参数 → 0x0A03 查文件信息
+     *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
+     * ```
+     *
+     * ## ⚠⚠ 三条纪律
+     *
+     * 1. **必须复用 [HuaweiDeadline]**（自建定时线程那套）——
+     *    ⚠ **绝不用 `withTimeout`** —— 真机实证它会被高德 dex 校验卡住 ⇒ **全 App 超时失效**；
+     * 2. **必须独占帧队列**（与分钟块取数**同一把锁**）⇒ 同一台设备同一时刻只有一轮命令在飞；
+     * 3. **有界**（墙钟预算）⇒ 超了**放弃这一轮**、**返回已取到的部分**（**不编造**）。
+     *
+     * ## ⭐ 三条一眼判据（真机复测用）
+     *
+     * | 判据 | 含义 |
+     * |---|---|
+     * | `rx cmd=0a03 size=…` **> 0** | **表里有这个睡眠文件** |
+     * | `fetch done … bytes=… expect=…` **相等** | 传输**完整** |
+     * | `rx cmd=0a04 code=100000` | 这一块**申请成功** |
+     *
+     * @param fileType 文件类型（14 = `sleep_state.bin` / 15 = `sleep_data.bin`）。
+     * @param responseTimeoutMs 单步等回包的超时。
+     * @param totalBudgetMs **整轮**的墙钟预算（超了 ⇒ 放弃这一轮、返回已取到的部分）。
+     * @return 这一轮的结果（**不完整也是结果**：如实记账，绝不编造）。
+     */
+    suspend fun fetchFileChunks(
+        fileType: Int,
+        responseTimeoutMs: Long = FILE_RESPONSE_TIMEOUT_MS,
+        totalBudgetMs: Long = FILE_FETCH_TOTAL_BUDGET_MS,
+    ): HuaweiFileFetchResult = frameLock.withLock {
+        // ⚠⚠ **整轮独占通道**（发命令 → 等回包 → 收分片，全程不让样本流碰帧）
+        //   ⇒ 回包一定是这一轮自己的（不会被订阅者领走 ⇒ 不会「永远等不到」）。
+        fetchFileRound(
+            fileType = fileType,
+            responseTimeoutMs = responseTimeoutMs,
+            totalBudgetMs = totalBudgetMs,
+        )
+    }
+
+    /** 文件传输的**本体**（**调用方已持有独占锁**）。 */
+    private suspend fun fetchFileRound(
+        fileType: Int,
+        responseTimeoutMs: Long,
+        totalBudgetMs: Long,
+    ): HuaweiFileFetchResult {
+        val fileName = HuaweiFileTransfer.fileNameOf(fileType)
+        if (fileName == null) {
+            // ⚠ **未知的文件类型 ⇒ 整个不发**（不编文件名 ⇒ 不发必错的请求）
+            Timber.w(
+                "wearable.huawei.file 未知文件类型 type=%d ⇒ 不发请求（不编文件名）",
+                fileType,
+            )
+            return emptyFileResult(fileType, null)
+        }
+        // ⚠⚠ **墙钟预算**（**不依赖任何定时器**）—— 截止时间靠定时线程，
+        //   而定时线程也可能被第三方 SDK 卡住 ⇒ 必须再有一条**只读时钟**的兜底。
+        val wallClock = HuaweiWallClockBudget(nowNs, totalBudgetMs)
+
+        // ① 0x0A01 取文件（⚠ 响应形态未确证 ⇒ **只记原始字节**）
+        Timber.i("wearable.huawei.file tx cmd=0a01 type=%d", fileType)
+        val fileReply = requestAndAwait(
+            command = HuaweiFileTransfer.COMMAND_GET_FILE,
+            payload = HuaweiFileTransfer.getFilePayload(fileType),
+            timeoutMs = responseTimeoutMs,
+        )
+        if (fileReply == null) {
+            // ⚠⚠ **不中断这一轮** —— 这一步只是「探路」（表侧可能不认这条命令，
+            //   也可能只是**载荷没对上**）⇒ ⇒ **继续往下走**（`0x0A02` / `0x0A03` 才带关键判据）
+            Timber.w(
+                "wearable.huawei.file cmd=0a01 无响应 ⇒ 不中断（继续试 0a02 / 0a03）type=%d",
+                fileType,
+            )
+        } else {
+            Timber.i("wearable.huawei.file rx cmd=0a01 raw=%s", fileReply.payload.toHex())
+        }
+
+        // ② 0x0A02 取传输参数
+        Timber.i("wearable.huawei.file tx cmd=0a02 type=%d", fileType)
+        val paramReply = requestAndAwait(
+            command = HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
+            payload = HuaweiFileTransfer.transferParamPayload(),
+            timeoutMs = responseTimeoutMs,
+        )
+        val params = paramReply?.payload?.let { HuaweiFileTransfer.parseTransferParams(it) }
+        if (params == null) {
+            Timber.w(
+                "wearable.huawei.file cmd=0a02 无响应 / 解析不出 ⇒ 用默认传输参数（unit=%d）",
+                DEFAULT_FILE_BLOCK_LENGTH,
+            )
+        } else {
+            // ⚠⚠ **协议版本串决定 0x0A04 要不要带 offset / len**（官方 `muw.java:305-312`）
+            //   ⇒ ⇒ **一条日志里把两件事都打出来** ⇒ 真机一眼可核。
+            Timber.i(
+                "wearable.huawei.file rx cmd=0a02 proto=%s 带offset=%s unit=%d max=%d timeout=%d",
+                params.protocolVersion ?: "-",
+                HuaweiFileTransfer.shouldIncludeOffsetAndLength(params.protocolVersion).toString(),
+                params.unitSize ?: DEFAULT_FILE_BLOCK_LENGTH,
+                params.maxApplySize,
+                params.waitTimeoutMs ?: 0L,
+            )
+        }
+        // ⚠⚠ **协议版本串一路透传**到 `0x0A04`（含 "AW" ⇒ 那条命令**不带 offset / len**）
+        val protocolVersion = params?.protocolVersion
+
+        // ③ 0x0A03 查文件信息（⭐ **size > 0 就是「表里有这个文件」的铁证**）
+        Timber.i("wearable.huawei.file tx cmd=0a03 name=%s", fileName)
+        val infoReply = requestAndAwait(
+            command = HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+            payload = HuaweiFileTransfer.fileInfoPayload(fileName),
+            timeoutMs = responseTimeoutMs,
+        )
+        val info = infoReply?.payload?.let { HuaweiFileTransfer.parseFileInfo(it) }
+        if (info == null) {
+            Timber.w(
+                "wearable.huawei.file cmd=0a03 无响应 / 解析不出 ⇒ 表里可能没有 %s",
+                fileName,
+            )
+            return emptyFileResult(fileType, fileName)
+        }
+        Timber.i(
+            "wearable.huawei.file rx cmd=0a03 size=%d crc=%s",
+            info.totalSize,
+            info.crc?.let { "0x%08x".format(it) } ?: "-",
+        )
+        if (info.totalSize <= 0L) {
+            // ⚠ **不是故障**（表里确实没有这个文件）⇒ 如实记账
+            Timber.i(
+                "wearable.huawei.file cmd=0a03 size=0 ⇒ 表里没有 %s（不是故障）",
+                fileName,
+            )
+            return emptyFileResult(fileType, fileName)
+        }
+
+        // ④ 循环 0x0A04（请求块）→ 收 0x0A05（分片）
+        val assembler = HuaweiChunkAssembler()
+        val unitSize = (params?.unitSize ?: DEFAULT_FILE_BLOCK_LENGTH).coerceAtLeast(1)
+        val maxApplySize = params?.maxApplySize
+        var offset = 0L
+        var lastErrorCode: Int? = null
+        var budgetExceeded = false
+        var failed = false
+        while (offset < info.totalSize) {
+            // ⚠⚠ **每一步之前**查墙钟 ⇒ 超了**立刻**放弃这一轮
+            if (wallClock.expired()) {
+                budgetExceeded = true
+                break
+            }
+            val want = minOf(unitSize.toLong(), info.totalSize - offset)
+            val requestLength = if (maxApplySize != null && maxApplySize > 0) {
+                minOf(want, maxApplySize.toLong()).toInt()
+            } else {
+                want.toInt()
+            }
+            Timber.i(
+                "wearable.huawei.file tx cmd=0a04 offset=%d len=%d 带offset=%s proto=%s",
+                offset,
+                requestLength,
+                HuaweiFileTransfer.shouldIncludeOffsetAndLength(protocolVersion).toString(),
+                protocolVersion ?: "-",
+            )
+            try {
+                sendCommand(
+                    HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
+                    HuaweiFileTransfer.blockRequestPayload(
+                        fileName = fileName,
+                        offset = offset,
+                        length = requestLength,
+                        protocolVersion = protocolVersion,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(
+                    "wearable.huawei.file cmd=0a04 offset=%d 发送失败：%s",
+                    offset,
+                    e.message,
+                )
+                failed = true
+                break
+            }
+            // ⚠ 回包有**两种**：`0x0A04`（ack）与 `0x0A05`（分片）⇒ **两种都等**
+            var ack: HuaweiBlockAck? = null
+            var gotChunk = false
+            while (true) {
+                val reply = awaitAnyResponseOrNull(
+                    commands = setOf(
+                        HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
+                        HuaweiFileTransfer.COMMAND_FILE_BLOCK,
+                    ),
+                    timeoutMs = responseTimeoutMs,
+                )
+                if (reply == null) {
+                    // ⚠ 超时 ⇒ 这一块**没拿到数据** ⇒ 放弃这一轮（**已取到的照常保留**）
+                    Timber.w(
+                        "wearable.huawei.file cmd=0a04 offset=%d 等回包超时 ⇒ 放弃这一轮",
+                        offset,
+                    )
+                    break
+                }
+                if (reply.skipped.isNotEmpty()) {
+                    // ⚠ **跳过的非响应帧**（心跳 / 别的命令的回包）⇒ 真机排查用
+                    Timber.i(
+                        "wearable.huawei.file 跳过非响应帧 cmds=%s",
+                        reply.skipped.joinToString(",") { "%04x".format(it) },
+                    )
+                }
+                when (reply.command) {
+                    HuaweiFileTransfer.COMMAND_REQUEST_BLOCK -> {
+                        val parsed = HuaweiFileTransfer.parseBlockAck(reply.payload)
+                        if (parsed == null) {
+                            Timber.w("wearable.huawei.file cmd=0a04 ack 解析不出 ⇒ 放弃这一轮")
+                            failed = true
+                            break
+                        }
+                        ack = parsed
+                        lastErrorCode = parsed.errorCode
+                        Timber.i(
+                            "wearable.huawei.file rx cmd=0a04 code=%d offset=%s",
+                            parsed.errorCode,
+                            parsed.applyOffset?.toString() ?: "-",
+                        )
+                        if (!HuaweiFileTransfer.isSuccess(parsed.errorCode)) {
+                            Timber.w(
+                                "wearable.huawei.file cmd=0a04 失败 code=%d（%s）⇒ 放弃这一轮",
+                                parsed.errorCode,
+                                HuaweiFileTransfer.describeErrorCode(parsed.errorCode),
+                            )
+                            failed = true
+                            break
+                        }
+                    }
+                    HuaweiFileTransfer.COMMAND_FILE_BLOCK -> {
+                        // ⚠⚠⚠ **原始载荷必须打出来** —— 官方 `nbs.java:306-315` 说
+                        //   「index 在**第 3 个字节**（前面有 2 个字节的头）」
+                        //   ⇒ ⇒ 我们这层**到底剥没剥帧头** ⇒ **只能靠真机日志定死**
+                        //   ⇒ ⇒ **前缀 64 字节就够**（和 `0x0A01` 的 `raw=` 同款）。
+                        val rawHex = reply.payload.take(FILE_RAW_HEX_DUMP_BYTES)
+                            .toByteArray()
+                            .toHex()
+                        val chunk = HuaweiFileTransfer.parseChunk(
+                            reply.payload,
+                            expectedDataLength = requestLength,
+                        )
+                        if (chunk == null) {
+                            // ⚠⚠ **宁可解析不出来，也不要崩掉整轮取数** ⇒ 只跳过这一片
+                            Timber.w(
+                                "wearable.huawei.file rx cmd=0a05 raw=%s 解析不出 ⇒ 跳过这一片（不崩整轮）",
+                                rawHex,
+                            )
+                            continue
+                        }
+                        assembler.accept(chunk)
+                        gotChunk = true
+                        Timber.i(
+                            "wearable.huawei.file rx cmd=0a05 raw=%s idx=%d len=%d",
+                            rawHex,
+                            chunk.index,
+                            chunk.data.size,
+                        )
+                    }
+                }
+                if (failed) break
+                // ⚠ **收全了就停**（分片字节数 == 文件总大小）
+                if (assembler.receivedBytes >= info.totalSize) break
+                // ⚠ ack 与分片都拿到了 ⇒ 这一块结束
+                if (ack != null && gotChunk) break
+            }
+            if (failed) break
+            if (!gotChunk) {
+                // ⚠ 这一块**没拿到分片** ⇒ 表侧没给 ⇒ 放弃（**不编造**）
+                break
+            }
+            offset += requestLength
+        }
+        if (budgetExceeded) {
+            // ⚠⚠ **自证日志**：预算耗尽 ⇒ 放弃这一轮（**已取到的照常保留**，不编造、不丢弃）
+            Timber.w(
+                "wearable.huawei.file 墙钟预算耗尽：已用 %d ms（预算 %d ms）⇒ 放弃这一轮（已取 %d 字节）",
+                wallClock.usedMs(),
+                wallClock.budgetMs,
+                assembler.receivedBytes,
+            )
+        }
+
+        // ⑤ 0x0A06 传输结束（⚠ **官方不回包** ⇒ 发了就当成了）
+        Timber.i("wearable.huawei.file tx cmd=0a06")
+        try {
+            sendCommand(
+                HuaweiFileTransfer.COMMAND_TRANSFER_END,
+                HuaweiFileTransfer.transferEndPayload(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("wearable.huawei.file cmd=0a06 发送失败：%s", e.message)
+        }
+
+        // ⑥ 收尾：拼字节 + 落盘 + 日志
+        val bytes = assembler.assemble()
+        val complete = bytes.size.toLong() == info.totalSize && assembler.isContiguous()
+        var result = HuaweiFileFetchResult(
+            fileType = fileType,
+            fileName = fileName,
+            expectedSize = info.totalSize,
+            crc = info.crc,
+            bytes = bytes,
+            complete = complete,
+            errorCode = lastErrorCode,
+            budgetExceeded = budgetExceeded,
+            missingChunks = assembler.missingIndexes(assembler.chunkCount),
+            outputPath = null,
+        )
+        // ⚠⭐ **自证日志**：拼包字节数 vs 表侧报的总大小（相等 ⇒ 传输完整）
+        Timber.i(
+            "wearable.huawei.file fetch done type=%d bytes=%d expect=%d",
+            fileType,
+            bytes.size,
+            info.totalSize,
+        )
+        if (!complete) {
+            Timber.w(
+                "wearable.huawei.file 不完整 type=%d bytes=%d expect=%d 缺片=%s 重复=%d 冲突=%d",
+                fileType,
+                bytes.size,
+                info.totalSize,
+                result.missingChunks.toString(),
+                assembler.duplicateCount,
+                assembler.conflictCount,
+            )
+        }
+        // ⚠ **hex dump 前若干字节**（⚠ 私有格式未知 ⇒ 只能先看字节）
+        Timber.i(
+            "wearable.huawei.file head type=%d hex=%s",
+            fileType,
+            bytes.take(FILE_HEX_DUMP_BYTES).toByteArray().toHex(),
+        )
+        val directory = fileOutputDir
+        if (directory != null) {
+            val path = result.writeTo(directory)
+            result = result.copy(outputPath = path)
+            Timber.i(
+                "wearable.huawei.file saved type=%d path=%s bytes=%d",
+                fileType,
+                path ?: "-",
+                bytes.size,
+            )
+        }
+        return result
+    }
+
+    /**
+     * **空结果**（表侧没给 / 没读到 ⇒ **如实记账**，绝不编造）。
+     *
+     * @param fileType 文件类型。
+     * @param fileName 文件名；**没定下来 ⇒ null**。
+     * @param expectedSize 表侧报的总大小（**`0` = 没查到**）。
+     */
+    private fun emptyFileResult(
+        fileType: Int,
+        fileName: String?,
+        expectedSize: Long = 0L,
+    ): HuaweiFileFetchResult = HuaweiFileFetchResult(
+        fileType = fileType,
+        fileName = fileName,
+        expectedSize = expectedSize,
+        crc = null,
+        bytes = ByteArray(0),
+        complete = false,
+        errorCode = null,
+        budgetExceeded = false,
+        missingChunks = emptyList(),
+        outputPath = null,
+    )
+
+    /**
+     * **发一条命令并等它的回包**（**超时 / 读失败 ⇒ null**）。
+     *
+     * @param command 命令字。
+     * @param payload 明文载荷（**不含命令字**）。
+     * @param timeoutMs 单步等回包的超时。
+     * @return 回包；**没等到 ⇒ null**。
+     */
+    private suspend fun requestAndAwait(
+        command: Int,
+        payload: ByteArray,
+        timeoutMs: Long,
+    ): HuaweiPendingResponse? {
+        try {
+            sendCommand(command, payload)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("wearable.huawei.file cmd=%04x 发送失败：%s", command, e.message)
+            return null
+        }
+        return awaitAnyResponseOrNull(setOf(command), timeoutMs)
+    }
+
+    /**
+     * 等**任意一个**指定命令的回包（**超时 / 读失败 ⇒ null**）。
+     *
+     * ## ⚠ 为什么不用既有的 [awaitResponseOrNull]
+     *
+     * 文件传输的回包有**两种命令**（`0x0A04` 的 ack 与 `0x0A05` 的分片）
+     * ⇒ ⇒ 需要「**等其中之一**」的语义。
+     *
+     * ## ⚠⚠ 日志**不写在 lambda 里**
+     *
+     * `Timber` 的 tag 取自「调用栈里第一个非 timber 帧」⇒ 写在 lambda 里
+     * ⇒ 那一帧是**合成的 lambda 类** ⇒ logcat 的 tag 不是 `HuaweiSession`
+     * ⇒ 用 `adb logcat -s HuaweiSession:V` **根本抓不到**（2026-11-19 真机踩过）
+     * ⇒ ⇒ 这里**一条日志都不打**（要打由调用方在**协程体**里打）。
+     *
+     * @param commands 期望的命令字集合。
+     * @param timeoutMs 单步等回包的超时。
+     * @return 回包；**没等到 ⇒ null**。
+     */
+    private suspend fun awaitAnyResponseOrNull(
+        commands: Set<Int>,
+        timeoutMs: Long,
+    ): HuaweiPendingResponse? = try {
+        // ⚠⚠ 用**自有的截止时间**（不是 `withTimeoutOrNull`）—— 后者挂在全局
+        //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时**超时也会失效**
+        //   （真机实测：20 s 的超时迟了 343.5 s 才触发）。
+        deadline.within(timeoutMs, "file=%s".format(commands.joinToString("|") { "%04x".format(it) })) {
+            var found: HuaweiPendingResponse? = null
+            val skipped = mutableListOf<Int>()
+            while (found == null) {
+                val frame = channel.readFrame()
+                if (frame.command !in commands) {
+                    // ⚠ 心跳 / 别的命令的回包 ⇒ 记下来（**在协程体里打**，这里只收集）
+                    skipped += frame.command
+                    continue
+                }
+                val decrypted = decryptIfNeeded(frame) ?: return@within null
+                // ⚠ 记下「这条命令**真的回过包**」（与既有口径一致）
+                respondedCommands += frame.command
+                found = HuaweiPendingResponse(
+                    command = frame.command,
+                    payload = responsePayload(decrypted, frame.command),
+                    skipped = skipped.toList(),
+                )
+            }
+            found
+        }
+    } catch (e: CancellationException) {
+        // ⚠⚠ **取消必须原样透传**（上层取消 / 整串 deadline 到点）⇒ 绝不当成「超时」
+        throw e
+    } catch (e: Exception) {
+        // 通道断开 / 读帧异常 ⇒ 视同「没有响应」
+        null
+    }
+
+    /**
+     * **表侧走「新睡眠文件协议」还是「老协议」**。
+     *
+     * ## ⭐ 判据（官方 `mrn.java:110` / `:214-224`）
+     *
+     * `0x0131` 回包里 **TLV tag `0x02`** 的值 = 位标志 ⇒ **bit1** 置位
+     * ⇒ `isSupportCoreSleepNewFile` = **true**（**新协议**）。
+     *
+     * ⚠ **位序未二次核验** ⇒ 真机日志里会把**全部位**打出来 ⇒ 一跑就能定死。
+     *
+     * @return `true` = 新协议；`false` = 老协议；**没读到 ⇒ null**（**不猜**）。
+     */
+    fun coreSleepNewFileSupport(): Boolean? =
+        setBitmapResponse?.let { HuaweiFileTransfer.parseCoreSleepNewFileSupport(it) }
+
+    /**
+     * **`0x0131` 的回包**（关联收尾里那条命令的响应）—— 判「新 / 老协议」用。
+     *
+     * ⚠ **null = 没读到**（收尾没跑 / 表侧没回包）⇒ 判读返回 null（**不猜**）。
+     */
+    private var setBitmapResponse: ByteArray? = null
+
     // ------------------------------------------------------------------ 周期刷新（F-WEAR-48 ④）
 
     /**
@@ -1178,6 +1677,12 @@ class HuaweiSession(
                     continue
                 }
 
+                if (step.command == HuaweiBusinessCommand.COMMAND_SET_BITMAP) {
+                    // ⚠ `0x0131` 的回包里有「睡眠文件协议」的标志位（官方 `mrn.java:110`）
+                    //   ⇒ **留原始字节** ⇒ 判「新 / 老协议」时用（**不额外发命令**）。
+                    setBitmapResponse = response
+                }
+
                 val resultCode = HuaweiBusinessCommand.parseResultCode(response)
                 if (step.command == HuaweiBusinessCommand.COMMAND_DEVICE_INFO) {
                     // ⚠ **`0x0107` 的响应就是设备信息**（型号 / 固件版本 / 序列号 / MAC）
@@ -1290,6 +1795,16 @@ class HuaweiSession(
                 }
             }
         }
+        // ⚠⚠ **日志必须打在 lambda 之外** —— `Timber` 的 tag 取自「调用栈里第一个非 timber 帧」
+        //   ⇒ 写在 `deadline.within { }` 的 lambda 里 ⇒ 那一帧是**合成的 lambda 类**
+        //   ⇒ logcat 的 tag 不是 `HuaweiSession` ⇒ `adb logcat -s HuaweiSession:V` **抓不到**
+        //   （2026-11-19 真机踩过）⇒ ⇒ 这里在**协程体**里打。
+        val sleepFlags = setBitmapResponse?.let { HuaweiFileTransfer.parseCoreSleepFlags(it) }
+        Timber.i(
+            "wearable.huawei.file sleepProto flags=%s newFile=%s",
+            sleepFlags?.toHex() ?: "-",
+            coreSleepNewFileSupport()?.toString() ?: "-",
+        )
         return outcomes
     }
 
@@ -1615,6 +2130,48 @@ class HuaweiSession(
         const val REFRESH_TOTAL_BUDGET_MS: Long = 20_000
 
         /**
+         * **文件传输（service 10）单步等回包**的默认超时（毫秒）。
+         *
+         * ⚠ 与取数同口径（**3 s 太少** —— 表侧要读文件 ⇒ 回包慢一点很正常）
+         * ⇒ 给 **8 s**。
+         */
+        const val FILE_RESPONSE_TIMEOUT_MS: Long = 8_000
+
+        /**
+         * **文件传输整轮**的墙钟预算（毫秒）。
+         *
+         * ⚠ **墙钟**预算（**不依赖任何定时器**）⇒ 表息屏时也能按期收手。
+         *
+         * ⚠ 给 **60 s**（与 [FETCH_TOTAL_BUDGET_MS] 同口径）⇒
+         * 睡眠文件（几十 KB）按 2 KB / 块算是几十次往返 ⇒ 60 s 够用；
+         * 超了 ⇒ **放弃这一轮**、**返回已取到的部分**（**不编造**）。
+         */
+        const val FILE_FETCH_TOTAL_BUDGET_MS: Long = 60_000
+
+        /**
+         * **传输参数里没给「单次传输单元大小」时的兜底**（字节）。
+         *
+         * ⚠ **不是**猜的协议值 ⇒ 只是「**我们自己申请多少**」的默认值
+         * ⇒ 表侧若给了（`0x0A02` 的 `0x04`）⇒ **以表侧给的为准**。
+         */
+        const val DEFAULT_FILE_BLOCK_LENGTH: Int = 1024
+
+        /**
+         * **hex dump 打出多少个字节**（日志用）。
+         *
+         * ⚠ 私有格式未确证 ⇒ 先看**头几十个字节**（够认结构 ⇒ 不刷屏）。
+         */
+        const val FILE_HEX_DUMP_BYTES: Int = 32
+
+        /**
+         * **原始载荷（raw）打出多少个字节**（日志用；`0x0A05` 的分片判读用）。
+         *
+         * ⚠⚠ `0x0A05` 的 **index 到底在第几个字节**（官方说前面有 2 个字节的头）
+         * ⇒ ⇒ **只能靠真机的原始字节定死** ⇒ ⇒ **前缀 64 字节就够**（够看出有没有头）。
+         */
+        const val FILE_RAW_HEX_DUMP_BYTES: Int = 64
+
+        /**
          * IV 随机源（**进程内共享**；[SecureRandom] 每次新建开销大）。
          *
          * ⚠ **共用随机源 ≠ 共用 IV**：每个 IV 都重新 `nextBytes` ⇒ 不复用。
@@ -1710,6 +2267,34 @@ object HuaweiHealthCommands {
     fun parse(outerCommand: Int, payload: HuaweiPlainPayload): List<HealthSample> {
         val command = payload.commandWord ?: outerCommand
         return PARSERS[command]?.invoke(payload) ?: emptyList()
+    }
+}
+
+/**
+ * **等到的一条回包**（文件传输用；**等的是「若干命令之一」**）。
+ *
+ * @property command 这条回包的命令字。
+ * @property payload 回包载荷（**命令字之后**的明文；**已解密**）。
+ * @property skipped 等它的时候**跳过**的其它命令字（心跳 / 别的命令的回包）。
+ */
+private data class HuaweiPendingResponse(
+    val command: Int,
+    val payload: ByteArray,
+    val skipped: List<Int>,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is HuaweiPendingResponse) return false
+        return command == other.command &&
+            payload.contentEquals(other.payload) &&
+            skipped == other.skipped
+    }
+
+    override fun hashCode(): Int {
+        var result = command
+        result = 31 * result + payload.contentHashCode()
+        result = 31 * result + skipped.hashCode()
+        return result
     }
 }
 

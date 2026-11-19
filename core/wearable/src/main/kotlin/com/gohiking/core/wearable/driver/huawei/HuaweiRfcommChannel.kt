@@ -31,6 +31,21 @@ class HuaweiRfcommChannel(
     private val frames = Channel<HuaweiFrame>(Channel.UNLIMITED)
     private val collector: Job
 
+    /**
+     * **分片重组器**（control 1=首片 / 2=中片 / 3=末片 → 一个逻辑帧）。
+     *
+     * ⚠⚠ **为什么这里必须有它**（2026-11-19，文件传输那一轮补的）：
+     *
+     * - 5A 帧的 `length` 字段只有 2 字节 ⇒ **大载荷会被表侧切片**；
+     * - ⚠ **分片帧的 payload 首字节是「片序号」，不是命令字** ⇒ 不重组的话
+     *   协议层会把片序号当成命令字 ⇒ **解不开密文 ⇒ 整帧被丢**（静默失败）。
+     * - ⇒ **文件数据块（`0x0A05`）动辄几 KB** ⇒ 必须重组才拿得到。
+     *
+     * ⚠ **单包帧的行为完全不变**（`accept` 对 `SINGLE` 原样返回）⇒
+     * ⇒ 握手 / 取数那条路**零影响**。
+     */
+    private val reassembler = HuaweiFrameReassembler()
+
     init {
         collector = scope.launch {
             try {
@@ -38,16 +53,22 @@ class HuaweiRfcommChannel(
                     for (raw in reader.push(bytes)) {
                         val frame = HuaweiFrameCodec.decode(raw)
                         if (frame != null) {
+                            // ⚠ **分片重组**（单包帧原样通过 ⇒ 行为不变）
+                            val logical = reassembler.accept(frame)
+                            if (logical == null) {
+                                // ⚠ 还在攒分片 ⇒ 这一片**不上交**（等末片）
+                                continue
+                            }
                             // ⚠ 记下**收到的原始帧** —— 协议层出问题时（比如响应结构与预期不符），
                             //   没有原始字节就只能猜；这一行是握手排查的最后依据。
                             Timber.w(
                                 "wearable.huawei.raw cmd=%04x ctl=%d len=%d %s",
-                                frame.command,
-                                frame.control.value,
-                                frame.payload.size,
-                                frame.payload.toHex().take(1800),
+                                logical.command,
+                                logical.control.value,
+                                logical.payload.size,
+                                logical.payload.toHex().take(1800),
                             )
-                            frames.send(frame)
+                            frames.send(logical)
                         } else {
                             // ⚠ CRC / 长度不过 ⇒ 整帧丢弃（不把坏帧交给上层）
                             Timber.w("wearable.huawei.frame crc-bad len=%d %s", raw.size, raw.toHex().take(200))

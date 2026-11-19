@@ -19,6 +19,7 @@ import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import timber.log.Timber
+import java.io.File
 import javax.inject.Inject
 
 /**
@@ -67,6 +68,14 @@ class HuaweiHealthDriver(
      * ⚠ **可注入** ⇒ 单测能换成**虚拟时钟**实现。
      */
     private val deadline: HuaweiDeadline = HuaweiDeadline.Default,
+    /**
+     * **文件传输的落盘目录**（睡眠文件等**原始字节**落在这里）。
+     *
+     * ⚠ **null = 不落盘**（只进日志）⇒ 单测默认走这条。
+     * ⚠ 生产路径给的是 `context.filesDir/wearable-huawei`
+     *   ⇒ **进 App 私有目录**（不用外部存储权限 ⇒ 不用申请权限）。
+     */
+    private val fileOutputDir: File? = null,
 ) : HealthDriver {
 
     /**
@@ -84,6 +93,8 @@ class HuaweiHealthDriver(
         // ⚠ 数据层接线之前**保持无账号**（不编造账号）
         accountIdProvider = { null },
         deviceInfoHub = deviceInfoHub,
+        // ⚠ 睡眠文件等**原始字节**落在 App 私有目录（**不用外部存储权限**）
+        fileOutputDir = File(context.filesDir, FILE_OUTPUT_DIR_NAME),
     )
 
     override val vendorId: String = VENDOR_ID
@@ -149,6 +160,8 @@ class HuaweiHealthDriver(
                 },
                 // ⚠ 同一个截止时间实现 ⇒ 会话层与驱动层**共用**一根定时线程
                 deadline = deadline,
+                // ⚠ 睡眠文件等**原始字节**的落盘目录（**null = 只进日志**）
+                fileOutputDir = fileOutputDir,
             )
             // ⚠ **关联收尾**：握手只完成认证；不发这串命令，手表会一直停在
             //   「打开华为运动健康，扫描手表上的二维码添加设备」的配对界面。
@@ -239,6 +252,48 @@ class HuaweiHealthDriver(
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
             }
+            // ⚠⭐ **睡眠文件探针**（service 10 的「维护 / 文件传输」）——**纯表侧**
+            //   （不碰账号、不碰云）⇒ 从表里下载 `sleep_state.bin` / `sleep_data.bin`。
+            //   ⚠ **只在表侧自述支持时才试**（官方位图的 `10.10` = `configureMaintenanceGetData`
+            //   = 「可取维护数据」）⇒ 表侧不放行就**一条都不发**（不浪费时间、不冒险）。
+            //   ⚠⚠ **本轮只拿到原始字节** ⇒ **绝不**声明睡眠能力（还没解析出来 ⇒ 声明就是谎报）。
+            //   ⚠ 日志**打在 lambda 之外**（`Timber` 的 tag 取自调用栈 ⇒ 写在 lambda 里
+            //   ⇒ tag 变成合成的 lambda 类名 ⇒ `adb logcat -s HuaweiHealthDriver:V` 抓不到）。
+            val supportsMaintenance =
+                official?.caps?.get(HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY) == true
+            if (supportsMaintenance) {
+                for (fileType in SLEEP_FILE_TYPES) {
+                    var fetched: HuaweiFileFetchResult? = null
+                    try {
+                        // ⚠⚠ 用**自有的截止时间**（不是 `withTimeout`）⇒ 不依赖全局定时器线程
+                        fetched = deadline.within(
+                            HuaweiSession.FILE_FETCH_TOTAL_BUDGET_MS + FILE_FETCH_GUARD_MS,
+                            "睡眠文件",
+                        ) {
+                            session.fetchFileChunks(fileType)
+                        }
+                    } catch (e: CancellationException) {
+                        // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "wearable.huawei.fail 睡眠文件传输失败（不阻断连接）")
+                    }
+                    val result = fetched
+                    Timber.i(
+                        "wearable.huawei.file 汇总 type=%d bytes=%d expect=%d complete=%s path=%s",
+                        fileType,
+                        result?.bytes?.size ?: 0,
+                        result?.expectedSize ?: 0L,
+                        result?.complete?.toString() ?: "-",
+                        result?.outputPath ?: "-",
+                    )
+                }
+            } else {
+                Timber.i(
+                    "wearable.huawei.file %s=false ⇒ 跳过文件下载（表侧不放行）",
+                    HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
+                )
+            }
             // ⚠ **发布验证过的能力** ⇒ 界面「可用指标」不再显示「不知道这台设备支持哪些指标」
             //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「**要到了就算支持**」）
             session.publishVerifiedCapabilities()
@@ -307,6 +362,31 @@ class HuaweiHealthDriver(
          * 最坏情况连接多花 [PROBE_COUNT] × 3 s；实测回包是毫秒级 ⇒ 实际可忽略。
          */
         const val PROBE_COUNT: Int = 4
+
+        /**
+         * **睡眠文件传输**要试的**文件类型**（14 / 15）。
+         *
+         * ⚠ 只认这两个（官方文件类型表 `myt.java:11-22`）⇒ **不试别的**（不编类型）。
+         */
+        val SLEEP_FILE_TYPES: List<Int> = listOf(
+            HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE,
+            HuaweiFileTransfer.FILE_TYPE_SLEEP_DATA,
+        )
+
+        /**
+         * **文件传输落盘目录**的名字（在 `context.filesDir` 下面）。
+         *
+         * ⚠ **App 私有目录** ⇒ 不用外部存储权限 ⇒ 不用申请权限。
+         */
+        const val FILE_OUTPUT_DIR_NAME: String = "wearable-huawei"
+
+        /**
+         * **外层兜底**比会话层自己的墙钟预算**多给**多少（毫秒）。
+         *
+         * ⚠ 会话层自己也有墙钟预算（[HuaweiSession.FILE_FETCH_TOTAL_BUDGET_MS]）
+         * ⇒ 这一层只在会话层**整个卡死**时才生效（**兜底**，不是常态）。
+         */
+        const val FILE_FETCH_GUARD_MS: Long = 5_000
     }
 }
 

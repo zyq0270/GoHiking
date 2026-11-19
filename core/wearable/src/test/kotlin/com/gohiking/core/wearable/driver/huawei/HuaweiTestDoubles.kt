@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -316,6 +317,7 @@ internal fun huaweiTestSession(
     nowNs: () -> Long = System::nanoTime,
     refreshResponseTimeoutMs: Long = HuaweiSession.FETCH_RESPONSE_TIMEOUT_MS,
     refreshTotalBudgetMs: Long = HuaweiSession.REFRESH_TOTAL_BUDGET_MS,
+    fileOutputDir: File? = null,
 ): HuaweiSession = HuaweiSession(
     device = HealthDevice(
         deviceId = "huawei-1",
@@ -341,4 +343,5 @@ internal fun huaweiTestSession(
     nowNs = nowNs,
     refreshResponseTimeoutMs = refreshResponseTimeoutMs,
     refreshTotalBudgetMs = refreshTotalBudgetMs,
+    fileOutputDir = fileOutputDir,
 )
