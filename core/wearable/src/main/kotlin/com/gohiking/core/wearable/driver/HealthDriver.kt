@@ -110,6 +110,15 @@ interface DeviceSession : AutoCloseable {
     val measurementRenewalMs: Long? get() = null
 
     /**
+     * **本次连接新获得的长期凭据**（华为 = 首配 step3 产出的 **authCode**）。
+     *
+     * ⚠ **默认 null = 没有新凭据** ⇒ 绝大多数驱动不必实现（只有「有长期密钥的协议」才需要）。
+     * ⚠ **由编排层（`:core:data`）负责持久化** —— 驱动不碰 DataStore（依赖方向不允许）。
+     * ⚠ **不是**「本次用的凭据」：用的是旧凭据时这里是 null（没什么新的可存）。
+     */
+    val issuedCredential: DeviceCredential? get() = null
+
+    /**
      * **链路断开信号**（一次性事件流；主动 [close] 不触发）。
      *
      * 驱动只负责「告诉上层断了」——**重连是上层的事**（退避、状态机、重新同步时钟都在

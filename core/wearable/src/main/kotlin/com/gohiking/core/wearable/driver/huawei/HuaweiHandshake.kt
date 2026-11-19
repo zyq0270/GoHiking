@@ -37,6 +37,13 @@ import java.security.SecureRandom
  *   32 字节**长期密钥**，它充当「PSK 别名」；**不是** `SHA256(pin)` 那一套）；
  * - op=0x02 的 `sessionKey` / `dataKey` 才是**业务数据通道**用的那一份。
  *
+ * ## ⚠ 重连：**有 authCode ⇒ 只跑 op=0x02**
+ *
+ * - **首配产出的 authCode 是长期密钥** ⇒ 必须**持久化**（编排层负责，落在本机 DataStore）；
+ * - 表侧对**第二次 op=0x01** 会回 `"The peer device already exists in the group!"`
+ *   ⇒ 重连**不能**再跑首配 ⇒ 走 op=0x02（PSK = `HMAC(authCode, seed)`）；
+ * - ⇒ [knownAuthCode] 非空 ⇒ **跳过 op=0x01**（默认行为不变：没有它照旧首配）。
+ *
  * ## ⚠ step4 **没有服务端响应**
  *
  * 官方实现里表侧校验完 `encResult` 就结束（**不回任何包**）⇒
@@ -65,6 +72,17 @@ class HuaweiHandshake(
      * ⚠ **op=0x01 跑完会自动再跑一次 op=0x02**（见类注释）。
      */
     private val operationCode: Int = HuaweiHiChain.OPERATION_FIRST_PAIR,
+    /**
+     * **已知的 authCode**（编排层从本机持久化里取出来的长期密钥）。
+     *
+     * ⚠⚠ **有它 ⇒ 跳过 op=0x01（首配），只跑 op=0x02（认证）** ——
+     *   这正是「重连」该走的路：表侧对第二次 op=0x01 会回
+     *   `"The peer device already exists in the group!"` ⇒ 重跑首配必然被拒。
+     *   ⇒ op=0x02 的 PSK = `HMAC-SHA256(authCode, seed)`（authCode 充当「PSK 别名」）。
+     *
+     * ⚠ **没有它（null）⇒ 照旧跑 op=0x01 首配**（默认行为不变）。
+     */
+    private val knownAuthCode: ByteArray? = null,
     /** 随机源（**测试可注入** ⇒ 流程可确定复现）。 */
     private val random: () -> ByteArray = { ByteArray(32).also { SecureRandom().nextBytes(it) } },
     /**
@@ -151,13 +169,19 @@ class HuaweiHandshake(
         // ⑤ 0x0128
         //
         // ⚠ **op=0x01（首配）跑完必须再跑一次 op=0x02**（op=0x01 不产出 dataKey）。
-        val bind: HuaweiBindOutcome? = if (operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR) {
+        // ⚠ **有已知 authCode ⇒ 跳过 op=0x01**（重连只跑 op=0x02；
+        //   表侧对第二次 op=0x01 会回「peer device already exists in the group」⇒ 必被拒）。
+        val bind: HuaweiBindOutcome? = if (shouldRunFirstPair()) {
             runFirstPair(pinCode)
         } else {
+            if (knownAuthCode != null) {
+                Timber.i("wearable.huawei.step 0128 已有 authCode ⇒ 只跑 op=0x02（跳过首配）")
+            }
             null
         }
         val auth = runAuthenticate(
-            authCode = bind?.authCode,
+            // ⚠ 首配产出的 authCode **优先**；没有首配（重连）⇒ 用已知的那个
+            authCode = bind?.authCode ?: knownAuthCode,
             pinCode = pinCode,
             requestIdMillis = nextRequestIdMillis(bind?.requestIdMillis),
         )
@@ -174,8 +198,19 @@ class HuaweiHandshake(
             keys = auth.keys,
             appId = auth.appId,
             bindKeys = bind?.keys,
+            // ⚠ **新签发的 authCode**（只有跑了首配才有）⇒ 编排层据此持久化
+            issuedAuthCode = bind?.authCode,
         )
     }
+
+    /**
+     * **要不要跑 op=0x01（首配）**。
+     *
+     * ⚠ 默认行为不变：op=0x01 ⇒ 跑首配。
+     * ⚠ **有已知 authCode ⇒ 不跑**（重连只跑 op=0x02；表侧会拒第二次首配）。
+     */
+    private fun shouldRunFirstPair(): Boolean =
+        operationCode == HuaweiHiChain.OPERATION_FIRST_PAIR && knownAuthCode == null
 
     // ------------------------------------------------------------------ op=0x01（首配）
 
@@ -715,4 +750,11 @@ data class HuaweiHandshakeResult(
     val appId: String,
     /** op=0x01 首配那一轮的密钥（**没跑首配 ⇒ null**）。 */
     val bindKeys: HuaweiSessionKeys? = null,
+    /**
+     * **本次新签发的 authCode**（op=0x01 首配 step3 产出，32 字节长期密钥）。
+     *
+     * ⚠ **没跑首配 ⇒ null**（用的是编排层给的旧凭据 ⇒ 没有新的可存）。
+     * ⚠ **编排层（`:core:data`）据此持久化**（驱动不碰 DataStore）。
+     */
+    val issuedAuthCode: ByteArray? = null,
 )

@@ -12,11 +12,15 @@ import com.gohiking.core.wearable.driver.DeviceConnectionException
  * TLV 0x7e = 密文（含 AES-GCM 的 16 字节 tag）
  * ```
  *
+ * ⚠ **`0x7e` 的布局 = 密文 ‖ tag**（**tag 在尾部**）—— 真机实测（2026-11-18）：
+ * `0x7e` 长度 27 = 11 字节密文 + 16 字节 tag。
+ *
  * - 密钥 = `dataKey`（[HuaweiSessionKeys]）；
  * - 算法 = **AES/GCM/NoPadding**，IV = TLV 0x7d 的 16 字节，`aad = null`；
  * - 解密后得到**明文 TLV**，再按 TLV 规则解析。
  *
  * ⚠ **本批次只提供「加解密一帧」的能力，不接进会话**（D2b 接）。
+ * ⇒ **收帧路径上的解密**（含「先 `dataKey`、再 `sessionKey`」的兜底）见 [HuaweiDataChannel]。
  */
 object HuaweiCryptoChannel {
 
@@ -71,19 +75,21 @@ object HuaweiCryptoChannel {
     /**
      * **解密一帧**（⇒ 明文 TLV 字节）。
      *
+     * ⚠ **只认 `dataKey`** —— 业务通道**先 `dataKey`、再 `sessionKey`** 的完整流程见
+     * [HuaweiDataChannel.decrypt]（本函数保持原样，**不破坏既有调用方**）。
+     *
      * @param dataKey 数据密钥。
      * @param frame 加密容器帧。
      * @return 明文 TLV 字节；**不是加密容器 / tag 校验失败 ⇒ null**。
      */
     fun decrypt(dataKey: ByteArray, frame: HuaweiFrame): ByteArray? {
         val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes) ?: return null
-        val algorithm = HuaweiTlvCodec.findUInt(tlvs, TAG_ALGORITHM)?.toInt() ?: return null
-        if (algorithm != ALGORITHM_GCM) return null
-        val iv = HuaweiTlvCodec.find(tlvs, TAG_IV)?.value ?: return null
-        if (iv.size != IV_BYTES) return null
-        val cipherText = HuaweiTlvCodec.find(tlvs, TAG_CIPHERTEXT)?.value ?: return null
+        val envelope = HuaweiEncryptedEnvelopeCodec.of(tlvs) ?: return null
+        if (envelope.algorithm != ALGORITHM_GCM) return null
+        if (envelope.iv.size != IV_BYTES) return null
         return try {
-            HuaweiCrypto.aesGcmDecrypt(dataKey, iv, cipherText)
+            // ⚠ **输入是 ct‖tag 整体**（tag 在**尾部**，16 字节）
+            HuaweiCrypto.aesGcmDecrypt(dataKey, envelope.iv, envelope.cipherTextWithTag)
         } catch (e: Exception) {
             null
         }

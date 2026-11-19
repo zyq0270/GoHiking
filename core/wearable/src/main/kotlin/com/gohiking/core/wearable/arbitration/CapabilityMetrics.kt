@@ -1,0 +1,128 @@
+package com.gohiking.core.wearable.arbitration
+
+import com.gohiking.core.wearable.domain.HealthCapability
+
+/**
+ * `HealthCapability`（**设备声称能报什么**）↔ `MetricClass`（**这个量归哪条仲裁规则**）的**唯一映射**。
+ *
+ * ## 为什么需要这一层
+ *
+ * 两者是**两件事**（[MetricClass] 的 KDoc 已写明）：
+ * - `HealthCapability` = 驱动层：协议里有哪些能力位（戒指：心率 / 血氧；手表：再加睡眠 / 压力 / 体温 / 步数）；
+ * - `MetricClass` = 仲裁层：13 项**指标全集**（界面按它渲染，PRD §6.11.6）。
+ *
+ * ⇒ 编排层（`:core:data`）需要一把**双向尺子**：
+ * - 正向（能力 → 数据类）：**只对设备声称支持的数据类发起请求**（能力集 = 设备能力 ∩ 仲裁可输出的数据类）；
+ * - 反向（数据类 → 能力）：**仲裁选中的值要落到 `health_sample`** ⇒ 需要知道它对应哪个能力（wire 值）。
+ *
+ * ⚠ **本文件是这份映射的唯一出处**（D-37「一个指标、一个公式、一个口径」）：
+ * 别处不要再写一份 `when (capability)`。
+ *
+ * ## 设备属性（电量 / 设备信息）
+ *
+ * `BATTERY` / `DEVICE_INFO` 的缺省策略是 `PER_DEVICE` ⇒ **不混算、不回退**、每台设备各出各的
+ * （「手表没电 ≠ 戒指有电」⇒ 跨设备回退等于谎报）。它们**能**映射到数据类，但**不作为样本落库**
+ * （设备状态不是行程数据，F-WEAR-09）。
+ */
+fun HealthCapability.toMetricClass(): MetricClass? = when (this) {
+    HealthCapability.HEART_RATE -> MetricClass.HEART_RATE
+    HealthCapability.SPO2 -> MetricClass.SPO2
+    HealthCapability.TEMPERATURE -> MetricClass.TEMPERATURE
+    HealthCapability.STRESS -> MetricClass.STRESS
+    HealthCapability.SLEEP -> MetricClass.SLEEP
+    HealthCapability.STEPS -> MetricClass.STEPS
+    HealthCapability.BATTERY -> MetricClass.BATTERY
+    HealthCapability.DEVICE_INFO -> MetricClass.DEVICE_INFO
+    // 未知能力没有可解释口径 ⇒ 不参与仲裁（不猜、不硬塞给某个数据类）
+    HealthCapability.UNKNOWN -> null
+}
+
+/**
+ * 设备能力集合 → **可仲裁的数据类集合**（= 设备能力 ∩ 仲裁可输出的数据类）。
+ *
+ * 用途：**只对设备支持的数据类发起请求**（PRD §6.11.3「缺省优先级按实际存在的候选源排序」的
+ * 同源要求 —— 设备不支持的量，根本不该出现在候选集里）。
+ *
+ * ⚠ 设备**声明**了能力但**采不到值**时，该数据类**没有候选** ⇒ 仲裁输出空（**绝不 0 冒充**）。
+ */
+fun Set<HealthCapability>.toMetricClasses(): Set<MetricClass> =
+    mapNotNullTo(LinkedHashSet()) { it.toMetricClass() }
+
+/**
+ * 数据类 → 设备能力（**反向**映射）。
+ *
+ * - 手机侧派生量（气压 / 海拔 / 爬升 / 配速 / 速度）**没有**对应的设备能力 ⇒ 返回 null
+ *   ⇒ 它们**不作为 `health_sample` 的行**落库（那些量各有既有的权威落点：轨迹点 / 行程统计，
+ *   D-37「不造第二份口径」）；
+ * - `BATTERY` / `DEVICE_INFO` 能映射，但它们是**设备属性**，落库白名单会挡下（F-WEAR-09）。
+ */
+fun MetricClass.toHealthCapability(): HealthCapability? = when (this) {
+    MetricClass.HEART_RATE -> HealthCapability.HEART_RATE
+    MetricClass.SPO2 -> HealthCapability.SPO2
+    MetricClass.TEMPERATURE -> HealthCapability.TEMPERATURE
+    MetricClass.STRESS -> HealthCapability.STRESS
+    MetricClass.SLEEP -> HealthCapability.SLEEP
+    MetricClass.STEPS -> HealthCapability.STEPS
+    MetricClass.BATTERY -> HealthCapability.BATTERY
+    MetricClass.DEVICE_INFO -> HealthCapability.DEVICE_INFO
+    MetricClass.PRESSURE,
+    MetricClass.ALTITUDE,
+    MetricClass.ASCENT,
+    MetricClass.PACE,
+    MetricClass.SPEED,
+    -> null
+}
+
+/**
+ * 设备侧候选源的**通道标识**（= `DataSourceId.channel` 的取值）。
+ *
+ * ⚠ `DataSourceId.wire` 的四段是 `KIND|vendorId|deviceId|channel` ⇒ **channel 是第四段，不能漏**
+ * （漏了 ⇒ 同一家设备的两种量会被并成同一个源 ⇒ 分组统计错乱）。
+ *
+ * 手机侧的通道见 `core:data` 的 `PhoneHealthSources`（"barometer" / "step-counter" / "gps"）。
+ */
+val MetricClass.deviceChannel: String? get() = when (this) {
+    MetricClass.HEART_RATE -> "heart-rate"
+    MetricClass.SPO2 -> "spo2"
+    MetricClass.TEMPERATURE -> "temperature"
+    MetricClass.STRESS -> "stress"
+    MetricClass.SLEEP -> "sleep"
+    MetricClass.STEPS -> "steps"
+    MetricClass.BATTERY -> "battery"
+    MetricClass.DEVICE_INFO -> "device-info"
+    // 手机侧派生量没有设备通道
+    MetricClass.PRESSURE,
+    MetricClass.ALTITUDE,
+    MetricClass.ASCENT,
+    MetricClass.PACE,
+    MetricClass.SPEED,
+    -> null
+}
+
+/**
+ * 该数据类是不是**设备属性**（[MetricFamily.DEVICE_PROPERTY]）。
+ *
+ * ⇒ **不混算、不回退**（每台设备各出各的）；也不作为样本落库。
+ */
+val MetricClass.isDeviceProperty: Boolean get() = family == MetricFamily.DEVICE_PROPERTY
+
+/**
+ * 由**落库的 wire 串**（`KIND|vendorId|deviceId|channel`）+ 显示名快照还原候选源身份。
+ *
+ * 用途：设备样本回流时（驱动上报的 `HealthSample.sourceId` 就是这条 wire 串），
+ * 把它还原成 [DataSourceRef] 才能进仲裁当候选源 —— **保证「落库的来源」与「仲裁的来源」是同一个**。
+ *
+ * @return wire 串解析不出来（null / 空串 / 段数不对 / 类别不认识）⇒ 返回 null
+ *   （调用方据此回退到设备登记信息构造来源，**绝不编一个假来源**）。
+ */
+fun dataSourceRefOf(wire: String?, displayName: String?): DataSourceRef? {
+    val id = DataSourceId.fromWire(wire) ?: return null
+    return DataSourceRef(
+        kind = id.kind,
+        vendorId = id.vendorId,
+        deviceId = id.deviceId,
+        deviceName = displayName,
+        channel = id.channel,
+        displayName = displayName.orEmpty(),
+    )
+}

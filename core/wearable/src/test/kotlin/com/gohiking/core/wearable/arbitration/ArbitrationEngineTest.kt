@@ -117,6 +117,73 @@ class ArbitrationEngineTest {
     // ------------------------------------------------------------------ 滞回
 
     @Test
+    fun `更优类别出现时立即切换 不被保持期压住`() {
+        // 气压 = 手机优先（手表戴在手腕上会加热气压计 ⇒ 读数系统性偏高）
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE) // minHold 120 s
+        val phone = phoneSource(channel = "barometer")
+        val watch = wearableSource(channel = "barometer")
+
+        // 第一步：**只有设备**报了 ⇒ 先用它（此刻没有更好的候选）
+        val first = engine.arbitrate(
+            metric = MetricClass.PRESSURE,
+            candidates = listOf(candidate(watch, 1005.0, receivedAtMs = 0L)),
+            rule = rule,
+            nowMs = 0L,
+        )
+        assertEquals(watch.id, first.values.single().source?.id)
+
+        // 第二步：手机 1 s 后上报 ⇒ **立即**改用手机
+        // ⚠ 若这里被 120 s 保持期压住 ⇒ 「气压手机优先」在设备先报的那 1 秒里就失效了，
+        // 用户会看到一段系统性偏高的读数（比数值抖一下更糟）。
+        val second = engine.arbitrate(
+            metric = MetricClass.PRESSURE,
+            candidates = listOf(
+                candidate(watch, 1005.0, receivedAtMs = 0L),
+                candidate(phone, 1013.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+            state = first.state,
+        )
+        assertEquals(phone.id, second.values.single().source?.id)
+        assertEquals(1013.0, second.values.single().value!!, 1e-9)
+        assertNotNull("应当产生切源事件", second.switchEvent)
+    }
+
+    @Test
+    fun `更劣类别出现时保持原源 不立即降级`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE)
+        val phone = phoneSource(channel = "barometer")
+        val watch = wearableSource(channel = "barometer")
+
+        // 手机生效（气压手机优先）
+        val first = engine.arbitrate(
+            metric = MetricClass.PRESSURE,
+            candidates = listOf(
+                candidate(phone, 1013.0, receivedAtMs = 0L),
+                candidate(watch, 1005.0, receivedAtMs = 0L),
+            ),
+            rule = rule,
+            nowMs = 0L,
+        )
+        assertEquals(phone.id, first.values.single().source?.id)
+
+        // 设备出现（更劣类别）⇒ **不**立刻降级：手机还没被判掉线（滞回管的就是这件事）
+        val second = engine.arbitrate(
+            metric = MetricClass.PRESSURE,
+            candidates = listOf(
+                candidate(phone, 1013.0, receivedAtMs = 0L),
+                candidate(watch, 1005.0, receivedAtMs = 1_000L),
+            ),
+            rule = rule,
+            nowMs = 1_000L,
+            state = first.state,
+        )
+        assertEquals(phone.id, second.values.single().source?.id)
+        assertNull("不该产生切源事件", second.switchEvent)
+    }
+
+    @Test
     fun `短暂断流不切源 超过掉线阈值才切源`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE) // 掉线判定 30 s
         val phone = phoneSource(channel = "barometer")

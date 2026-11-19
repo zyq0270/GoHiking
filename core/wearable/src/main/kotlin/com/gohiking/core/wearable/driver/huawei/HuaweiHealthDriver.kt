@@ -8,6 +8,8 @@ import android.provider.Settings
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.driver.DeviceConnectionException
+import com.gohiking.core.wearable.driver.DeviceCredential
+import com.gohiking.core.wearable.driver.DeviceCredentialSource
 import com.gohiking.core.wearable.driver.DeviceSession
 import com.gohiking.core.wearable.driver.DeviceTransport
 import com.gohiking.core.wearable.driver.HealthDriver
@@ -15,6 +17,7 @@ import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.ble.ConnectTimeouts
 import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.withTimeout
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -34,15 +37,35 @@ import javax.inject.Inject
 class HuaweiHealthDriver(
     private val channelFactory: HuaweiChannelFactory,
     private val localIdentityProvider: () -> HuaweiLocalIdentity,
+    /**
+     * **长期凭据的来源**（编排层从本机 DataStore 取 authCode）。
+     *
+     * ⚠ **驱动不碰 DataStore**（依赖方向是 `core:data → core:wearable`）⇒ 由编排层实现本接口。
+     * ⚠ 取到 ⇒ **只跑 op=0x02**（表侧会拒第二次首配）；取不到 ⇒ 跑 op=0x01 首配。
+     */
+    private val credentialSource: DeviceCredentialSource = DeviceCredentialSource.NONE,
+    /**
+     * **华为账号 ID 的来源**（关联收尾的 `0x1A05` / `0x1A01` 用）。
+     *
+     * ⚠ **默认 `{ null }`**（= 没登录）：`0x1A05` 照发（官方的「没登录」形态），
+     * `0x1A01` 整条不发。数据层接进来之前**保持无账号**，**不编造账号**。
+     */
+    private val accountIdProvider: () -> String? = { null },
 ) : HealthDriver {
 
     /**
      * Hilt 注入入口（生产路径）：真机走 **RFCOMM**，本机身份从系统取。
      */
     @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(
+        @ApplicationContext context: Context,
+        credentialSource: DeviceCredentialSource,
+    ) : this(
         channelFactory = HuaweiChannelFactory.rfcomm(context),
         localIdentityProvider = { HuaweiLocalIdentity.of(context) },
+        credentialSource = credentialSource,
+        // ⚠ 数据层接线之前**保持无账号**（不编造账号）
+        accountIdProvider = { null },
     )
 
     override val vendorId: String = VENDOR_ID
@@ -63,12 +86,26 @@ class HuaweiHealthDriver(
     /**
      * 连接并建立会话（**认领本设备**）。
      *
+     * ## ⚠ 重连分流（authCode 持久化）
+     *
+     * ```
+     * 读本机持久化的 authCode（编排层给）
+     * ├─ 有 ⇒ **只跑 op=0x02**（PSK = HMAC(authCode, seed)）—— 表侧会拒第二次首配
+     * └─ 无 ⇒ 跑 op=0x01 首配 ⇒ **产出 authCode**（交给编排层持久化）⇒ 再跑 op=0x02
+     * ```
+     *
      * @throws DeviceConnectionException 连接 / 握手失败（带 [DeviceReason]）。
      */
     override suspend fun connect(device: HealthDevice): DeviceSession {
         val address = device.identity?.address
             ?: throw DeviceConnectionException(DeviceReason.NOT_PAIRED, "设备没有地址")
         val identity = localIdentityProvider()
+        // ⚠ **编排层给的长期凭据**（本机持久化的 authCode）—— 只在内存里过一下，**不打日志**
+        val known = credentialSource.credentialOf(device.deviceId)
+            ?.takeIf { credential -> credential.secret.size == HuaweiHiChain.AUTH_CODE_BYTES }
+        if (known != null) {
+            Timber.i("wearable.huawei.step 已有本机凭据 ⇒ 走 op=0x02 认证（不重跑首配）")
+        }
         Timber.i("wearable.huawei.step connect address=%s", address)
         val channel = channelFactory.open(address)
         return try {
@@ -76,13 +113,39 @@ class HuaweiHealthDriver(
                 channel = channel,
                 localAuthId = identity.authId,
                 localDeviceName = identity.deviceName,
+                // ⚠ **有 ⇒ 握手里跳过 op=0x01**（只跑 op=0x02）
+                knownAuthCode = known?.secret,
             ).handshake()
             Timber.i("wearable.huawei.step done")
-            HuaweiSession(
+            val session = HuaweiSession(
                 device = device,
                 channel = channel,
                 keys = result.keys,
+                // ⚠ **新签发的 authCode**（只有首配才有）⇒ 交给编排层持久化
+                issuedCredential = result.issuedAuthCode?.let { code ->
+                    DeviceCredential(deviceId = device.deviceId, secret = code)
+                },
             )
+            // ⚠ **关联收尾**：握手只完成认证；不发这串命令，手表会一直停在
+            //   「打开华为运动健康，扫描手表上的二维码添加设备」的配对界面。
+            //   **失败绝不阻断连接**（能收到数据比收尾成功更重要）。
+            try {
+                val outcomes = withTimeout(ASSOCIATION_TIMEOUT_MS) {
+                    session.runAssociation(
+                        accountId = accountIdProvider(),
+                        deviceName = identity.deviceName,
+                    )
+                }
+                val ok = outcomes.count {
+                    !it.skipped &&
+                        it.resultCode == HuaweiBusinessResponse.RESULT_CODE_SUCCESS
+                }
+                Timber.i("wearable.huawei.tail done steps=%d ok=%d", outcomes.size, ok)
+            } catch (e: Exception) {
+                // ⚠ 超时 / 任意异常都吞掉：连接照常用（链路已通）
+                Timber.w(e, "wearable.huawei.fail 关联收尾失败（不阻断连接）")
+            }
+            session
         } catch (e: Throwable) {
             // ⚠ **认领失败前必须释放传输层**（否则下一次试别的驱动会连不上）
             channel.close()
@@ -101,6 +164,14 @@ class HuaweiHealthDriver(
 
         /** 认领提示的分数（> 0 = 「更可能是我」）。 */
         const val CLAIM_HINT_SCORE: Int = 100
+
+        /**
+         * **整串关联收尾**的总超时（毫秒）。
+         *
+         * ⚠ 序列里有几条**确实不回包**的命令（`0x013E` 等）⇒ 不能无限等；
+         * 20 s 用完就放弃收尾，但**连接照常返回**。
+         */
+        const val ASSOCIATION_TIMEOUT_MS: Long = 20_000
     }
 }
 

@@ -1,0 +1,252 @@
+package com.gohiking.core.wearable.driver.huawei
+
+import com.gohiking.core.wearable.domain.HealthCapability
+
+/**
+ * **华为能力位图**（`0x0103` 的响应）解析 + **能力映射**。
+ *
+ * ## 响应结构（TLV 父节点 → 子节点列表 → 每个子节点两个字段）
+ *
+ * ```
+ * TLV(父)
+ *   ├─ TLV(子, service 1)
+ *   │    ├─ TLV(0x02) = serviceId（1 字节）
+ *   │    └─ TLV(0x04) = 位图串（**hex 字符串**，ASCII）
+ *   └─ TLV(子, service 2) …
+ * ```
+ *
+ * - **每 2 个 hex 字符 = 1 个 commandId 的支持位**；值 `01` = **支持**。
+ * - ⚠ **某个 service 的 commandId 顺序表**官方放在 `cot` 里，**我们没有**
+ *   ⇒ **绝不编造顺序表** ⇒ [parseCapabilityBitmaps] 只给
+ *   「serviceId → 位图串」，[parseCapabilityMap] **只有调用方传入
+ *   [parseCapabilityMap] 的 `commandOrder` 时**才展开成 `"svc.cmd"` 键。
+ *
+ * ## 能力映射（我们的 [HealthCapability] ← 官方位图 key）
+ *
+ * | 我们的能力 | 官方位图 key |
+ * |---|---|
+ * | [HealthCapability.HEART_RATE] | `7.23`（心率测量开关）/ `7.28`（持续心率）/ `7.19`（心率区间） |
+ * | [HealthCapability.SPO2] | `7.36`（血氧周期测量）/ `7.37`（血氧偏低提醒） |
+ * | [HealthCapability.BATTERY] | `1.8`（取电量） |
+ * | [HealthCapability.DEVICE_INFO] | `1.7`（取固件版本） |
+ *
+ * ⚠ **口径：任一关键位为真 ⇒ 该能力可用；全假 ⇒ 不声明**
+ * ⇒ **绝不谎报能力**（PRD 红线）。
+ */
+object HuaweiCapabilityMap {
+
+    /** 子节点里 **serviceId** 的 TLV 标签。 */
+    const val TAG_SERVICE_ID: Int = 0x02
+
+    /** 子节点里 **位图串**的 TLV 标签。 */
+    const val TAG_BITMAP: Int = 0x04
+
+    /** 心率的关键位（`serviceId.commandId`）。 */
+    val HEART_RATE_KEYS: Set<String> = setOf("7.23", "7.28", "7.19")
+
+    /** 血氧的关键位。 */
+    val SPO2_KEYS: Set<String> = setOf("7.36", "7.37")
+
+    /** 电量的关键位。 */
+    val BATTERY_KEYS: Set<String> = setOf("1.8")
+
+    /** 设备信息的关键位。 */
+    val DEVICE_INFO_KEYS: Set<String> = setOf("1.7")
+
+    /**
+     * 解析能力位图响应 ⇒ **serviceId → 位图 hex 串**。
+     *
+     * ⚠ **不需要 commandId 顺序表** ⇒ 这一层永远可用。
+     *
+     * @param payload 响应载荷（**命令字之后**的 TLV 字节；**已解密**）。
+     * @return serviceId → 位图 hex 串（**空串 = 解析不出**）。
+     */
+    fun parseCapabilityBitmaps(payload: ByteArray): Map<Int, String> {
+        val top = HuaweiTlvCodec.parse(payload) ?: return emptyMap()
+        val result = LinkedHashMap<Int, String>()
+        // 情形 A：顶层就是 service 条目列表（没有父节点）。
+        collectServices(top, result)
+        // 情形 B：顶层某个 TLV 的值是「子节点列表」（父节点）⇒ 规格里的形态。
+        for (tlv in top) {
+            val children = HuaweiTlvCodec.parse(tlv.value) ?: continue
+            collectServices(children, result)
+        }
+        return result
+    }
+
+    /**
+     * 解析能力位图响应 ⇒ **`"serviceId.commandId"` → 是否支持**。
+     *
+     * ⚠ **没有 `commandOrder` ⇒ 返回空表**（**不编造顺序表**，宁可空着）。
+     *
+     * @param payload 响应载荷（**命令字之后**的 TLV 字节；**已解密**）。
+     * @param commandOrder 每个 service 的 **commandId 顺序表**（**由调用方提供**；
+     *   官方那张表在 `cot` 里，**我们没有**）。
+     * @return `"svc.cmd"` → `true`（位图串里该位 = `01`）/ `false`。
+     */
+    fun parseCapabilityMap(
+        payload: ByteArray,
+        commandOrder: Map<Int, List<Int>>? = null,
+    ): Map<String, Boolean> {
+        if (commandOrder == null) return emptyMap()
+        val bitmaps = parseCapabilityBitmaps(payload)
+        val result = LinkedHashMap<String, Boolean>()
+        for ((serviceId, order) in commandOrder) {
+            val bitmap = bitmaps[serviceId] ?: continue
+            val groups = bitmapGroups(bitmap)
+            order.forEachIndexed { index, commandId ->
+                val group = groups.getOrNull(index)
+                result["$serviceId.$commandId"] = group != null && group.equals("01", ignoreCase = true)
+            }
+        }
+        return result
+    }
+
+    /**
+     * 官方位图 → 我们的 [HealthCapability]。
+     *
+     * ⚠ **口径：任一关键位为真 ⇒ 该能力可用；全假（或根本没有）⇒ 不声明**
+     * ⇒ **绝不谎报能力**。
+     *
+     * @param caps `"svc.cmd"` → 是否支持（[parseCapabilityMap] 的产物）。
+     */
+    fun mapToHealthCapabilities(caps: Map<String, Boolean>): Set<HealthCapability> {
+        val result = linkedSetOf<HealthCapability>()
+        if (HEART_RATE_KEYS.any { caps[it] == true }) result += HealthCapability.HEART_RATE
+        if (SPO2_KEYS.any { caps[it] == true }) result += HealthCapability.SPO2
+        if (BATTERY_KEYS.any { caps[it] == true }) result += HealthCapability.BATTERY
+        if (DEVICE_INFO_KEYS.any { caps[it] == true }) result += HealthCapability.DEVICE_INFO
+        return result
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /**
+     * 从一批 TLV 里挑出「service 条目」。
+     *
+     * 两种形态都认（**真机抓包还没拿到** ⇒ 结构层做容错）：
+     *
+     * - **嵌套**（规格里的形态）：列表里的每个 TLV **自身**含 `0x02` + `0x04`；
+     * - **扁平**：列表本身就是 `0x02` / `0x04` **交替**（serviceId 在前、位图在后）。
+     */
+    private fun collectServices(tlvs: List<HuaweiTlv>, out: MutableMap<Int, String>) {
+        // 形态 A（嵌套）：每个子 TLV 自身含 serviceId + 位图。
+        for (tlv in tlvs) {
+            val inner = HuaweiTlvCodec.parse(tlv.value) ?: continue
+            val serviceId = HuaweiTlvCodec.find(inner, TAG_SERVICE_ID)?.asUInt()?.toInt() ?: continue
+            if (serviceId !in 1..0xFF) continue
+            val bitmapTlv = HuaweiTlvCodec.find(inner, TAG_BITMAP) ?: continue
+            val bitmap = bitmapText(bitmapTlv) ?: continue
+            out[serviceId] = bitmap
+        }
+        // 形态 B（扁平）：`0x02`（serviceId）与 `0x04`（位图）交替出现。
+        var pendingServiceId: Int? = null
+        for (tlv in tlvs) {
+            when (tlv.tag) {
+                TAG_SERVICE_ID -> pendingServiceId = tlv.asUInt().toInt()
+                TAG_BITMAP -> {
+                    val serviceId = pendingServiceId
+                    pendingServiceId = null
+                    if (serviceId == null || serviceId !in 1..0xFF) continue
+                    val bitmap = bitmapText(tlv) ?: continue
+                    out[serviceId] = bitmap
+                }
+            }
+        }
+    }
+
+    /**
+     * 位图字段 → hex 串。
+     *
+     * ⚠ 规格说它是 **hex 字符串**（ASCII）；但真机上也可能是**原始位图字节**
+     * ⇒ 两种都认（**原始字节**时每个字节 = 1 个 commandId ⇒ 转成 hex 后同样是
+     * 「2 个 hex 字符 = 1 个 commandId」）。
+     */
+    private fun bitmapText(tlv: HuaweiTlv): String? {
+        val value = tlv.value
+        if (value.isEmpty()) return null
+        val text = tlv.asString()
+        if (isHexText(text)) return text
+        if (value.all { (it.toInt() and 0xFF) <= 0x01 }) {
+            return value.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        }
+        return null
+    }
+
+    /** 是「偶数长度 + 全 hex 字符」的文本吗。 */
+    private fun isHexText(text: String): Boolean =
+        text.length >= 2 &&
+            text.length % 2 == 0 &&
+            text.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+    /** 位图串 → 每 2 个 hex 字符一组。 */
+    private fun bitmapGroups(bitmap: String): List<String> {
+        val groups = mutableListOf<String>()
+        var index = 0
+        while (index + 1 < bitmap.length) {
+            groups += bitmap.substring(index, index + 2)
+            index += 2
+        }
+        return groups
+    }
+}
+
+/**
+ * **位图**（`0x0137` 扩展位图 / `0x0131` 设置位图）的位序约定。
+ *
+ * ```
+ * bit N = byte[N >> 3] 的 bit(N & 7)，LSB first
+ * ```
+ *
+ * ⚠ 即 **bit 0 = 第 0 字节的最低位**（`0x01`）、**bit 7 = 第 0 字节的最高位**
+ * （`0x80`）、**bit 8 = 第 1 字节的最低位**。
+ */
+object HuaweiBitmap {
+
+    /** bit 序号 → 字节下标。 */
+    fun byteIndex(bit: Int): Int = bit shr 3
+
+    /** bit 序号 → 字节内的位下标（`0..7`）。 */
+    fun bitInByte(bit: Int): Int = bit and 0x07
+
+    /** 某个 bit 是否**置位**。 */
+    fun isSet(bitmap: ByteArray, bit: Int): Boolean {
+        if (bit < 0) return false
+        val index = byteIndex(bit)
+        if (index >= bitmap.size) return false
+        val mask = 1 shl bitInByte(bit)
+        return (bitmap[index].toInt() and mask) != 0
+    }
+
+    /** 位图里**所有置位**的 bit 序号（**升序**）。 */
+    fun enabledBits(bitmap: ByteArray): Set<Int> {
+        val result = LinkedHashSet<Int>()
+        for (index in bitmap.indices) {
+            val byte = bitmap[index].toInt() and 0xFF
+            for (offset in 0..7) {
+                if ((byte and (1 shl offset)) != 0) {
+                    result += (index shl 3) + offset
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 按 bit 序号集合**造**一个位图（**长度 = 覆盖最大 bit 所需的字节数**）。
+     *
+     * @param bits 要置位的 bit 序号。
+     */
+    fun build(bits: Collection<Int>): ByteArray {
+        val maxBit = bits.maxOrNull() ?: return ByteArray(0)
+        require(maxBit >= 0) { "bit 序号不能为负：$maxBit" }
+        val out = ByteArray(byteIndex(maxBit) + 1)
+        for (bit in bits) {
+            require(bit >= 0) { "bit 序号不能为负：$bit" }
+            val index = byteIndex(bit)
+            val mask = 1 shl bitInByte(bit)
+            out[index] = (out[index].toInt() or mask).toByte()
+        }
+        return out
+    }
+}

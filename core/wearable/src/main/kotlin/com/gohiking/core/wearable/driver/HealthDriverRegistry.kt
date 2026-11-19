@@ -305,6 +305,9 @@ private class ClaimedSession(
 
     override val measurementRenewalMs: Long? get() = delegate.measurementRenewalMs
 
+    // ⚠ **必须转发**（默认实现是 null ⇒ 不转发就丢掉了驱动新签发的长期凭据）
+    override val issuedCredential: DeviceCredential? get() = delegate.issuedCredential
+
     override val linkLost get() = delegate.linkLost
 
     override fun close() = delegate.close()

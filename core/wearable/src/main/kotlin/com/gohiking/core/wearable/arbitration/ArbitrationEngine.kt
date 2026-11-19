@@ -198,7 +198,15 @@ class ArbitrationEngine {
             }
             // 需要换源：先过「掉线判定」，再过「最少保持时长」
             else -> {
-                val allowed = activeOffline || holdElapsed
+                // ⚠ **类别偏好是「常驻的质量判定」，不是一次性抢跑判定** ⇒ 它**不受保持期限制**。
+                // 滞回（minHoldMs）是为「**同类别**的两个源交错上报」设计的（防数值来回跳变）；
+                // 而 SourcePreference 表达的是**谁更准**（手表戴在手腕上会加热气压计 ⇒ 手机气压计
+                // 系统性更准）⇒ 更优类别一出现就应当立即生效。
+                // ⚠ 不这样区分的后果：设备先报 1 秒 ⇒ 气压会被压住 120 s ⇒ 「手机优先」形同虚设，
+                // 用户看到的是一段**系统性偏高**的读数（比抖一下更糟）。
+                val preferred = target != null && preferenceRank(target.source, rule.sourcePreference) >
+                    preferenceRank(active, rule.sourcePreference)
+                val allowed = preferred || activeOffline || holdElapsed
                 if (allowed) {
                     chosen = target
                     switched = target != null
@@ -308,6 +316,34 @@ class ArbitrationEngine {
             SourcePreference.PHONE_FIRST -> phones + wearables
         }
     }
+
+    /**
+     * 源在当前**类别偏好**下的等级（数值越大越优先）。
+     *
+     * ## 为什么要有「等级」这个概念
+     *
+     * 规则里有两件**不同**的事，各自管不同的场景：
+     *
+     * - **[SourcePreference]（类别偏好）= 谁更准**（静态的质量判定）。
+     *   气压 / 海拔 / 配速 / 速度 = 手机优先，理由是**手表戴在手腕上会加热气压计 ⇒ 读数系统性偏高**
+     *   ⇒ 这是「哪个数是对的」，**不是**「谁先到」。
+     * - **[ArbitrationRule.minHoldMs]（最小保持时长）= 同类别两个源交错上报时的防抖**。
+     *   戒指与手表的心率上报周期错开 ⇒ 没有滞回就会数值来回跳变。
+     *
+     * ⇒ 二者的适用面不同：**滞回管同类别竞争，类别偏好管跨类别择优**。
+     * 若把类别偏好也压上滞回，则「设备先报 1 秒」就能让手机优先失效 120 s
+     * ⇒ 用户看到的是一段**系统性偏高**的读数（比数值抖一下更糟）。
+     *
+     * ⚠ `WEARABLE_ONLY` 下手机侧候选**根本不会进入排序**（见 [sortByPreference]）⇒ 这里的
+     * 「0 分」只用于兜底，实际不会产生跨类别提升。
+     */
+    private fun preferenceRank(source: DataSourceRef, preference: SourcePreference): Int =
+        when (preference) {
+            SourcePreference.NONE -> 0
+            SourcePreference.WEARABLE_ONLY -> if (source.kind == SourceKind.WEARABLE) 2 else 0
+            SourcePreference.WEARABLE_FIRST -> if (source.kind == SourceKind.WEARABLE) 2 else 1
+            SourcePreference.PHONE_FIRST -> if (source.kind == SourceKind.PHONE_SENSOR) 2 else 1
+        }
 
     // ------------------------------------------------------------------ 工具
 

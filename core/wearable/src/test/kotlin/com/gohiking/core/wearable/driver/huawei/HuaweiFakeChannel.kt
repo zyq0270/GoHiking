@@ -30,6 +30,20 @@ internal class HuaweiFakeChannel(
     private val tamperToken: Boolean = false,
     /** **step4 不回任何包**（官方实现即无响应）⇒ 验证「发完 step4 即成功」。 */
     private val silentStep4: Boolean = false,
+    /**
+     * **表侧「已经认识我们」的凭据**（= 本机持久化下来的 authCode）。
+     *
+     * ⚠ **只跑 op=0x02 的重连场景用它**：那时表侧按 `HMAC(authCode, seed)` 算 PSK。
+     * ⚠ null = 从没绑过 ⇒ 表侧按 pin 那一套算（首配路径）。
+     */
+    private val existingAuthCode: ByteArray? = null,
+    /**
+     * **握手之后业务命令的应答器**（关联收尾测试用）。
+     *
+     * - `null` = 老行为：握手命令之外的命令字一律 `error`（**保持既有测试不变**）；
+     * - 非 `null` = 业务模式：返回 `null` 表示**表侧不回包**（例如 `0x013E`）。
+     */
+    private val businessResponder: ((HuaweiFrame) -> HuaweiFrame?)? = null,
 ) : HuaweiChannel {
 
     /** 通道是否被关闭（断言「认领失败时释放传输层」用）。 */
@@ -86,7 +100,12 @@ internal class HuaweiFakeChannel(
         0x012C -> pinCodeResponse()
         0x0133 -> realFrame(HuaweiCaptureVectors.NEGOTIATION_RX_PAYLOAD, 0x0133)
         0x0128 -> deviceAuthResponse(frame)
-        else -> error("意外的命令字：${frame.command.toString(16)}")
+        else -> {
+            // ⚠ 业务模式（关联收尾）由应答器决定回什么；null = 不回包
+            val responder = businessResponder
+                ?: error("意外的命令字：${frame.command.toString(16)}")
+            responder(frame)
+        }
     }
 
     /** 0x0116 响应（**真机 RX 逐字节**：TLV 0x01 = 1 ⇒ 可用）。 */
@@ -169,10 +188,11 @@ internal class HuaweiFakeChannel(
         val randSelf = assertNotNull(requestPayload.str("isoSalt")).hexToBytes()!!
         seed = assertNotNull(requestPayload.str("seed")).hexToBytes()!!
         val randPeer = if (operationCode == 2) RAND_PEER_2 else RAND_PEER
-        // ⚠ **op=0x02 的 PSK = HMAC(authCode, seed)**（authCode 来自首配 step3）
-        //   ⇒ 没有 authCode 时（没跑过首配）退回 pin 那一套。
-        val psk = if (operationCode == 2 && authCode != null) {
-            HuaweiCrypto.hmacSha256(assertNotNull(authCode), seed)
+        // ⚠ **op=0x02 的 PSK = HMAC(authCode, seed)**（authCode 来自首配 step3，
+        //   或本机持久化下来的旧凭据）⇒ 两者都没有时退回 pin 那一套。
+        val knownCode = authCode ?: existingAuthCode
+        val psk = if (operationCode == 2 && knownCode != null) {
+            HuaweiCrypto.hmacSha256(knownCode, seed)
         } else {
             derivePsk(seed)
         }
