@@ -820,6 +820,13 @@
     <string name="wear_unit_celsius">°C</string>
     <string name="wear_unit_hpa">hPa</string>
     <string name="wear_unit_steps">步</string>
+
+    <!-- 活动距离 / 活动卡路里（PRD F-WEAR-46/47，2026-11-19 所有者裁定纳入设备能力）。
+         ⚠ **不是**行程详情的「距离」（那是 GPS 轨迹长度）⇒ 名字带「活动」以免混淆。 -->
+    <string name="wear_metric_distance">活动距离</string>
+    <string name="wear_metric_calories">活动卡路里</string>
+    <string name="wear_unit_meters">米</string>
+    <string name="wear_unit_kcal">千卡</string>
     <string name="wear_source_phone_barometer">本机气压计</string>
     <string name="wear_source_phone_step_counter">本机计步器</string>
     <string name="wear_source_phone_gps">本机 GPS</string>

@@ -9,9 +9,11 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.runtime.Composable
@@ -85,6 +87,9 @@ val MetricClass.group: WearMetricGroup
         MetricClass.STEPS,
         MetricClass.PACE,
         MetricClass.SPEED,
+        // ⚠ 活动距离 / 活动卡路里（PRD F-WEAR-46/47）⇒ 与步数同类（**活动量**）
+        MetricClass.DISTANCE,
+        MetricClass.CALORIES,
         -> WearMetricGroup.DERIVED
     }
 
@@ -117,6 +122,8 @@ fun MetricClass.labelRes(): Int = when (this) {
     MetricClass.ALTITUDE -> CoreR.string.rec_stat_altitude
     MetricClass.ASCENT -> CoreR.string.rec_stat_climb
     MetricClass.STEPS -> CoreR.string.rec_stat_steps
+    MetricClass.DISTANCE -> CoreR.string.wear_metric_distance
+    MetricClass.CALORIES -> CoreR.string.wear_metric_calories
     MetricClass.PACE -> CoreR.string.rec_stat_pace
     MetricClass.SPEED -> CoreR.string.rec_stat_speed
 }
@@ -135,6 +142,8 @@ fun MetricClass.unitRes(): Int? = when (this) {
     MetricClass.TEMPERATURE -> CoreR.string.wear_unit_celsius
     MetricClass.PRESSURE -> CoreR.string.wear_unit_hpa
     MetricClass.STEPS -> CoreR.string.wear_unit_steps
+    MetricClass.DISTANCE -> CoreR.string.wear_unit_meters
+    MetricClass.CALORIES -> CoreR.string.wear_unit_kcal
     MetricClass.STRESS,
     MetricClass.SLEEP,
     MetricClass.DEVICE_INFO,
@@ -158,6 +167,8 @@ fun MetricClass.metricIcon(): ImageVector = when (this) {
     MetricClass.ALTITUDE -> Icons.Filled.Landscape
     MetricClass.ASCENT -> Icons.AutoMirrored.Filled.TrendingUp
     MetricClass.STEPS -> Icons.AutoMirrored.Filled.DirectionsWalk
+    MetricClass.DISTANCE -> Icons.Filled.Straighten
+    MetricClass.CALORIES -> Icons.Filled.LocalFireDepartment
     MetricClass.PACE -> Icons.Filled.Timer
     MetricClass.SPEED -> Icons.Filled.Speed
 }

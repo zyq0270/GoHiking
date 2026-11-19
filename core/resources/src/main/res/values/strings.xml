@@ -822,6 +822,13 @@
     <string name="wear_unit_celsius">°C</string>
     <string name="wear_unit_hpa">hPa</string>
     <string name="wear_unit_steps">steps</string>
+
+    <!-- Activity distance / activity calories (PRD F-WEAR-46/47, owner decision 2026-11-19).
+         NOT the trip distance (that is the GPS track length) => named "activity" to avoid confusion. -->
+    <string name="wear_metric_distance">Activity distance</string>
+    <string name="wear_metric_calories">Activity calories</string>
+    <string name="wear_unit_meters">m</string>
+    <string name="wear_unit_kcal">kcal</string>
     <string name="wear_source_phone_barometer">Phone barometer</string>
     <string name="wear_source_phone_step_counter">Phone step counter</string>
     <string name="wear_source_phone_gps">Phone GPS</string>

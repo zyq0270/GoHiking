@@ -16,12 +16,14 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Watch
@@ -69,6 +71,8 @@ fun HealthCapability.capabilityIcon(): ImageVector = when (this) {
     HealthCapability.STRESS -> Icons.Filled.SelfImprovement
     HealthCapability.TEMPERATURE -> Icons.Filled.Thermostat
     HealthCapability.STEPS -> Icons.AutoMirrored.Filled.DirectionsWalk
+    HealthCapability.DISTANCE -> Icons.Filled.Straighten
+    HealthCapability.CALORIES -> Icons.Filled.LocalFireDepartment
     HealthCapability.UNKNOWN -> Icons.Filled.Info
 }
 

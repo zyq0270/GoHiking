@@ -36,9 +36,29 @@ fun buildDayEntries(
             group.lastSampleOf(capability)?.value?.takeIf { it.isFinite() }
         }
 
+    /**
+     * **活动量的当天合计**（步数 / 活动距离 / 活动卡路里）。
+     *
+     * ⚠ **必须求和，不能取最后一条** —— 落库的行是**窗口增量**
+     * （PRD `F-WEAR-42`「只存聚合行」+ `F-WEAR-40`「可累加类取增量之和」）
+     * ⇒ 当天的总量 = 当天所有窗口增量**相加**。
+     *
+     * ⚠ 取「最后一条」会把**累计值**当当天总量显示（设备报的是累加后的数
+     * ⇒ 最后一条是「从会话开始到此刻的累计」，不是今天走了多少）⇒ **完全错**。
+     */
+    fun dayTotal(capability: HealthCapability): Double? {
+        if (!allowValues) return null
+        // ⚠ `HealthSample.value` 是**可空**（null = 该源没报这个量）⇒ 先剔掉再求和
+        val values = group.samples[capability].orEmpty().mapNotNull { it.value }.filter { it.isFinite() }
+        if (values.isEmpty()) return null
+        return values.sum()
+    }
+
     val heartRate = lastValue(HealthCapability.HEART_RATE)
     val spo2 = lastValue(HealthCapability.SPO2)
-    val steps = lastValue(HealthCapability.STEPS)
+    val steps = dayTotal(HealthCapability.STEPS)
+    val distance = dayTotal(HealthCapability.DISTANCE)
+    val calories = dayTotal(HealthCapability.CALORIES)
 
     return MetricClass.entries.map { metric ->
         when (metric) {
@@ -63,6 +83,22 @@ fun buildDayEntries(
                 source = display.stepsSource.takeIf { steps != null },
                 detail = display.stepsDetail.takeIf { steps != null },
             )
+            MetricClass.DISTANCE -> WearMetricEntry(
+                metric = metric,
+                value = distance?.let { it.roundToInt().toString() },
+                unit = display.distanceUnit,
+                source = display.distanceSource.takeIf { distance != null },
+                detail = display.distanceDetail.takeIf { distance != null },
+            )
+            MetricClass.CALORIES -> WearMetricEntry(
+                metric = metric,
+                // ⚠ 卡路里**带一位小数**（千卡）—— 整数会把它抹平（1.4 → 1）
+                // ⚠ **必须指定 Locale.ROOT** —— 默认 locale 在中文系统下把小数点打成逗号（`1,4`）
+                value = calories?.let { String.format(java.util.Locale.ROOT, "%.1f", it) },
+                unit = display.caloriesUnit,
+                source = display.caloriesSource.takeIf { calories != null },
+                detail = display.caloriesDetail.takeIf { calories != null },
+            )
             // —— 其余项：当前**没有数据来源** ——
             // 设备侧（体温 / 压力 / 睡眠 / 设备信息 / 电量）驱动尚未上报；
             // 手机侧（气压 / 海拔 / 爬升 / 配速 / 速度）的权威口径属于**行程**
@@ -86,28 +122,40 @@ fun buildDayEntries(
  * @property spo2Unit 血氧单位（`%`）。
  * @property batteryUnit 电量单位（`%`）。
  * @property stepsUnit 步数单位（`步` / `steps`）。
+ * @property distanceUnit 活动距离单位（`米` / `m`）。
+ * @property caloriesUnit 活动卡路里单位（`千卡` / `kcal`）。
  * @property heartRateSource 心率来源显示名（设备名快照 / 「本机…」），null ⇒ 不显示来源。
  * @property spo2Source 血氧来源显示名。
  * @property batterySource 电量来源显示名。
  * @property stepsSource 步数来源显示名（来自样本流的 `sourceName` 快照）。
+ * @property distanceSource 活动距离来源显示名。
+ * @property caloriesSource 活动卡路里来源显示名。
  * @property heartRateDetail 心率的**副信息**（已本地化；通常是「测于 11:02」），null ⇒ 不显示。
  * @property spo2Detail 血氧的副信息（同上）。
  * @property batteryDetail 电量的副信息（同上）。
  * @property stepsDetail 步数的副信息（同上）。
+ * @property distanceDetail 活动距离的副信息（同上）。
+ * @property caloriesDetail 活动卡路里的副信息（同上）。
  */
 data class MetricDisplay(
     val heartRateUnit: String? = null,
     val spo2Unit: String? = null,
     val batteryUnit: String? = null,
     val stepsUnit: String? = null,
+    val distanceUnit: String? = null,
+    val caloriesUnit: String? = null,
     val heartRateSource: String? = null,
     val spo2Source: String? = null,
     val batterySource: String? = null,
     val stepsSource: String? = null,
+    val distanceSource: String? = null,
+    val caloriesSource: String? = null,
     val heartRateDetail: String? = null,
     val spo2Detail: String? = null,
     val batteryDetail: String? = null,
     val stepsDetail: String? = null,
+    val distanceDetail: String? = null,
+    val caloriesDetail: String? = null,
 )
 
 /**
@@ -165,6 +213,20 @@ fun buildWearMetricEntries(
     } else {
         null
     }
+    // ⚠ 活动距离 / 活动卡路里同源（样本流）⇒ 同口径的有效性判定
+    val distance = if (trusted) {
+        latestSamples[HealthCapability.DISTANCE]?.value
+            ?.takeIf { it.isFinite() && it >= 0 }?.roundToInt()?.toString()
+    } else {
+        null
+    }
+    val calories = if (trusted) {
+        latestSamples[HealthCapability.CALORIES]?.value
+            ?.takeIf { it.isFinite() && it >= 0 }
+            ?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }
+    } else {
+        null
+    }
 
     return MetricClass.entries.map { metric ->
         when (metric) {
@@ -195,6 +257,20 @@ fun buildWearMetricEntries(
                 unit = display.stepsUnit,
                 source = display.stepsSource.takeIf { steps != null },
                 detail = display.stepsDetail.takeIf { steps != null },
+            )
+            MetricClass.DISTANCE -> WearMetricEntry(
+                metric = metric,
+                value = distance,
+                unit = display.distanceUnit,
+                source = display.distanceSource.takeIf { distance != null },
+                detail = display.distanceDetail.takeIf { distance != null },
+            )
+            MetricClass.CALORIES -> WearMetricEntry(
+                metric = metric,
+                value = calories,
+                unit = display.caloriesUnit,
+                source = display.caloriesSource.takeIf { calories != null },
+                detail = display.caloriesDetail.takeIf { calories != null },
             )
             // —— 以下 9 项：当前**没有数据来源** ——
             // 设备侧（体温 / 压力 / 睡眠 / 设备信息）驱动尚未上报到快照；

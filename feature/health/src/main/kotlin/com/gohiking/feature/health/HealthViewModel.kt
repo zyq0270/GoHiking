@@ -177,6 +177,9 @@ class HealthViewModel(
             HealthCapability.HEART_RATE,
             HealthCapability.SPO2,
             HealthCapability.STEPS,
+            // ⚠ 活动距离 / 活动卡路里（PRD F-WEAR-46/47）⇒ 与步数一样**要画曲线**
+            HealthCapability.DISTANCE,
+            HealthCapability.CALORIES,
             HealthCapability.TEMPERATURE,
             HealthCapability.STRESS,
         )

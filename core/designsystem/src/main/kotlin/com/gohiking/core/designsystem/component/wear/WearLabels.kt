@@ -86,6 +86,8 @@ fun HealthCapability.labelRes(): Int = when (this) {
     HealthCapability.STRESS -> CoreR.string.wear_metric_stress
     HealthCapability.TEMPERATURE -> CoreR.string.wear_metric_temperature
     HealthCapability.STEPS -> CoreR.string.rec_stat_steps
+    HealthCapability.DISTANCE -> CoreR.string.wear_metric_distance
+    HealthCapability.CALORIES -> CoreR.string.wear_metric_calories
     HealthCapability.UNKNOWN -> CoreR.string.wear_metric_placeholder
 }
 
@@ -97,6 +99,8 @@ fun HealthCapability.unitRes(): Int? = when (this) {
     HealthCapability.BATTERY -> CoreR.string.wear_unit_percent
     HealthCapability.TEMPERATURE -> CoreR.string.wear_unit_celsius
     HealthCapability.STEPS -> CoreR.string.wear_unit_steps
+    HealthCapability.DISTANCE -> CoreR.string.wear_unit_meters
+    HealthCapability.CALORIES -> CoreR.string.wear_unit_kcal
     HealthCapability.DEVICE_INFO -> null
     HealthCapability.SLEEP -> null
     HealthCapability.STRESS -> null

@@ -123,15 +123,21 @@ private fun HealthContent(
     val spo2Source = state.snapshot.spo2Source
     val batterySource = state.snapshot.batterySource
     val stepsSample = state.latestSamples[HealthCapability.STEPS]
+    val distanceSample = state.latestSamples[HealthCapability.DISTANCE]
+    val caloriesSample = state.latestSamples[HealthCapability.CALORIES]
     val display = MetricDisplay(
         heartRateUnit = MetricClass.HEART_RATE.unitRes()?.let { stringResource(it) },
         spo2Unit = MetricClass.SPO2.unitRes()?.let { stringResource(it) },
         batteryUnit = MetricClass.BATTERY.unitRes()?.let { stringResource(it) },
         stepsUnit = MetricClass.STEPS.unitRes()?.let { stringResource(it) },
+        distanceUnit = MetricClass.DISTANCE.unitRes()?.let { stringResource(it) },
+        caloriesUnit = MetricClass.CALORIES.unitRes()?.let { stringResource(it) },
         heartRateSource = wearSourceLabel(heartRateSource?.sourceId, heartRateSource?.sourceName),
         spo2Source = wearSourceLabel(spo2Source?.sourceId, spo2Source?.sourceName),
         batterySource = wearSourceLabel(batterySource?.sourceId, batterySource?.sourceName),
         stepsSource = stepsSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
+        distanceSource = distanceSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
+        caloriesSource = caloriesSample?.let { wearSourceLabel(it.sourceId, it.sourceName) },
     )
 
     val days = state.days
