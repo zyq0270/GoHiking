@@ -255,17 +255,36 @@ class HuaweiSession(
      * 一条分钟记录 → 样本（**只产出单位无歧义的量**）。
      *
      * ⚠ **步数 / 卡路里 / 距离不产出**（单位与「累计 vs 增量」未确证 ⇒ 宁可无数据）。
+     * ⚠ 真机实测（2026-11-19）已确认这三项是**累计值**（分钟块里 calories=194、distance=19
+     * 随时间递增）⇒ 转换应由**仲裁层的 `SUM_DELTA` 聚合**负责（增量之和），
+     * **不是**驱动层 ⇒ 这里继续不产出，等聚合链接上。
+     *
+     * ⚠ [origin] 用 [SampleOrigin.DEVICE_SNAPSHOT] —— 分钟块是「**按需查询**得到的历史读数」，
+     * **不是实时流** ⇒ 新鲜度窗口按快照口径（[FreshnessPolicy]），
+     * 且界面要标注**测量时刻**（否则用户会以为这是此刻测的）。
      */
     private fun HuaweiMinuteRecord.toHealthSamples(nowMs: Long): List<HealthSample> {
         val out = mutableListOf<HealthSample>()
         heartRateBpm?.let { bpm ->
             if (bpm in 1..250) {
-                out += sample(HealthCapability.HEART_RATE, bpm.toDouble(), nowMs, timeMs)
+                out += sample(
+                    capability = HealthCapability.HEART_RATE,
+                    value = bpm.toDouble(),
+                    receivedAtMs = nowMs,
+                    measuredAtMs = timeMs,
+                    origin = SampleOrigin.DEVICE_SNAPSHOT,
+                )
             }
         }
         spo2Percent?.let { percent ->
             if (percent in 1..100) {
-                out += sample(HealthCapability.SPO2, percent.toDouble(), nowMs, timeMs)
+                out += sample(
+                    capability = HealthCapability.SPO2,
+                    value = percent.toDouble(),
+                    receivedAtMs = nowMs,
+                    measuredAtMs = timeMs,
+                    origin = SampleOrigin.DEVICE_SNAPSHOT,
+                )
             }
         }
         if (stepCount != null || calories != null || distance != null) {
@@ -403,7 +422,15 @@ class HuaweiSession(
                 command = step.command,
                 resultCode = resultCode,
                 skipped = false,
-                reason = null,
+                // ⚠ **收到回包 ≠ 判定成功**：结果码约定**按命令不同**
+                //   （实测：`0x0135` / `0x0717` / `0x0724` 回 `7f 04 00 01 86 a0` = 100000；
+                //   而 `0x013D` 回 `01 01 02` ⇒ 没有 `0x7F` 形态的结果码）
+                // ⇒ 解不出结果码时**如实记下**，不假装成功、也不假装失败。
+                reason = if (resultCode == null) {
+                    "有响应，但该命令的结果码不是 0x7F 形态（无法判定成功与否）"
+                } else {
+                    null
+                },
             )
         }
         return outcomes
@@ -481,19 +508,25 @@ class HuaweiSession(
     }
 
     /**
-     * 从解出来的帧里取**业务响应载荷**（命令字之后的部分）。
+     * 从解出来的帧里取**业务响应载荷**（TLV 字节）。
      *
-     * - **明文帧**：帧层已剥掉命令字 ⇒ 载荷就是 TLV；
-     * - **加密帧**：明文通常自带命令字（与请求同字）⇒ 一致时剥掉；
-     *   不一致时按整串 TLV 用（**保留原始字节，不猜结构**）。
+     * ## ⚠ 加密响应的明文**就是 TLV 体**，**没有内层命令字**（2026-11-19 真机实测）
+     *
+     * 真机拿到的三份明文：
+     * - `0x070A` 响应 → `81 04 02 02 00 0f`（= 容器 `0x81` 里放「块数 = 15」）
+     * - `0x070B` 响应 → `81 83 0d 02 02 00 07 03 04 6a fe 17 e8 84 06 …`
+     * - `0x013D` 响应 → `01 01 02`
+     *
+     * ⇒ **每一条都以 TLV 头（`0x81` / `0x01`）开头**，前 2 字节**不是**命令字
+     * ⇒ 此前「明文自带命令字」的假设（假设 A）**被真机推翻**：
+     * 若照旧剥掉前 2 字节，`81 04` 会被当成命令字吃掉 ⇒ **真数据被毁**。
+     *
+     * @param expectedCommand 期望的命令字（**仅用于日志**；不参与剥离）。
      */
     private fun responsePayload(frame: DecryptedFrame, expectedCommand: Int): ByteArray =
         when (frame) {
             is DecryptedFrame.Plain -> frame.bytes
-            is DecryptedFrame.Encrypted -> {
-                val payload = frame.payload()
-                if (payload.commandWord == expectedCommand) payload.body else payload.raw
-            }
+            is DecryptedFrame.Encrypted -> frame.payload().raw
         }
 
     /**
@@ -621,11 +654,14 @@ class HuaweiSession(
         /**
          * 一次拉取**最多取几块**。
          *
-         * ⚠ 一块里有多少分钟取决于表侧（未确证）⇒ 这里取个**保守值**：
-         * 宁可少拿，也不要一次几百个往返把连接拖到超时。
-         * ⚠ 取的是**末尾**几块 ⇒ 最新的数据（旧的拿不拿无所谓）。
+         * ⚠ 一块有多少分钟取决于表侧（真机实测：**48 分钟 / 块**）。
+         * ⇒ 一天的量 = 约 **15 块**（真机实测 `count=15`）。
+         *
+         * ⚠ **为什么上限给到 64 而不是 8**：健康页要画**一整天的历史曲线**
+         * ⇒ 只取末尾几块会把「夜里那段」丢掉（真机实测：块 0~6 = 今天 00:22~05:36）⇒ 曲线会缺一大截。
+         * ⇒ 上限留 64 块（≈ 2 天）作为**兜底**，正常情况下按表侧返回的块数取**全部**。
          */
-        const val MAX_FETCH_BLOCKS: Int = 8
+        const val MAX_FETCH_BLOCKS: Int = 64
 
         /**
          * IV 随机源（**进程内共享**；[SecureRandom] 每次新建开销大）。
@@ -640,6 +676,9 @@ class HuaweiSession(
          * @param measuredAtMs **设备侧**时间（epoch 毫秒）；设备没有时钟 ⇒ null。
          *   ⚠ 分钟块的时间戳来自**手表自己的时钟**（我们在关联收尾里用 `0x0105` 把它对过）
          *   ⇒ 这里**应当**带上（否则落库时间只能用手机接收时间，会与「表上显示的时刻」对不上）。
+         * @param origin 样本来源类型 —— ⚠ **决定新鲜度窗口**（见 [FreshnessPolicy]）：
+         *   华为的分钟块是「**按需查询**得到的历史读数」⇒ [SampleOrigin.DEVICE_SNAPSHOT]
+         *   ⇒ 若标成 [SampleOrigin.DEVICE_STREAM]，30 秒后就会被判过期置空（2026-11-19 实测踩过）。
          *
          * ⚠ **来源留空 / 未标注**：`sourceId` 取缺省的 `UNKNOWN_SOURCE_ID`、`sourceName` = null
          * ⇒ 来源列由**数据层**补（它认得当前绑定的设备 ⇒ 设备名 / 稳定 id）
@@ -650,12 +689,13 @@ class HuaweiSession(
             value: Double,
             receivedAtMs: Long,
             measuredAtMs: Long? = null,
+            origin: SampleOrigin = SampleOrigin.DEVICE_STREAM,
         ): HealthSample = HealthSample(
             capability = capability,
             value = value,
             measuredAtMs = measuredAtMs,
             receivedAtMs = receivedAtMs,
-            origin = SampleOrigin.DEVICE_STREAM,
+            origin = origin,
         )
     }
 }

@@ -285,6 +285,15 @@ object HuaweiBusinessCommand {
     /** 子 TLV 标签：**块号** / **块数**（2 字节大端）。 */
     const val TAG_BLOCK_NUMBER: Int = 0x02
 
+    /**
+     * 子 TLV 标签：**块号**（2 字节大端）—— **块响应（`0x070B`）里用的是它**。
+     *
+     * ⚠ **2026-11-19 真机实测**：块响应 = `81 { 0d = 块号, 03 = 块起始秒, 0x84 × N }`
+     * ⇒ **块号在块响应里的 tag 是 `0x0d`**；而**计数响应**（`0x070A`）里的「块数」用的是
+     * [TAG_BLOCK_NUMBER]（`0x02`）⇒ **两条响应用的 tag 不同**（此前一处按 `0x02` 找块号 ⇒ 取不到）。
+     */
+    const val TAG_BLOCK_INDEX: Int = 0x0D
+
     /** 子 TLV 标签：**块起始 unix 秒**（4 字节大端）。 */
     const val TAG_BLOCK_START: Int = 0x03
 
@@ -1029,6 +1038,11 @@ object HuaweiBusinessCommand {
     /**
      * 解析 **按块取分钟数据**（`0x070B`）响应里的**块号**。
      *
+     * ⚠ **块号在块响应里的 tag 是 `0x0d`，不是 `0x02`**（2026-11-19 真机实测）：
+     * 块响应 = `81 { 0d = 块号（2B 大端）, 03 = 块起始秒（4B）, 0x84 × N }`
+     * ⇒ 而**计数**响应（`0x070A`）里的块数用的是 **tag `0x02`**（`81 { 02 = 块数 }`）
+     * ⇒ **两条响应用的是不同的 tag**（此前按 `0x02` 找块号 ⇒ 永远取不到）。
+     *
      * @param payload 响应载荷（**命令字之后**的 TLV 字节；**已解密**）。
      * @return 块号；**不是这个形态 / TLV 解不了 ⇒ null**。
      */
@@ -1036,7 +1050,9 @@ object HuaweiBusinessCommand {
         val tlvs = HuaweiTlvCodec.parse(payload) ?: return null
         val container = tlvs.firstOrNull { it.tag == TAG_CONTAINER } ?: return null
         val inner = HuaweiTlvCodec.parse(container.value) ?: return null
-        return HuaweiTlvCodec.find(inner, TAG_BLOCK_NUMBER)?.asUInt()?.toInt()
+        // ⚠ 先找 `0x0d`（真机实测的块号 tag），再退回 `0x02`（兼容旧口径）
+        return HuaweiTlvCodec.find(inner, TAG_BLOCK_INDEX)?.asUInt()?.toInt()
+            ?: HuaweiTlvCodec.find(inner, TAG_BLOCK_NUMBER)?.asUInt()?.toInt()
     }
 
     /**
