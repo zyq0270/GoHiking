@@ -1,10 +1,15 @@
 package com.gohiking.core.data.impl.health
 
+import android.content.Context
 import com.gohiking.core.data.arbitration.AmbientFetchLoop
 import com.gohiking.core.data.arbitration.AmbientPersistCoalescer
 import com.gohiking.core.data.arbitration.AmbientRowPlanner
+import com.gohiking.core.data.arbitration.AmbientStepArbitration
+import com.gohiking.core.data.arbitration.PhoneStepChain
+import com.gohiking.core.data.arbitration.ambientArbitrationRules
 import com.gohiking.core.data.arbitration.arbitrationConfig
-import com.gohiking.core.data.arbitration.deviceHealthSource
+import com.gohiking.core.data.arbitration.resolveSampleSource
+import com.gohiking.core.data.arbitration.withSource
 import com.gohiking.core.data.repository.AmbientPersistRound
 import com.gohiking.core.data.repository.BoundHealthDevice
 import com.gohiking.core.data.repository.HealthAmbientSample
@@ -19,14 +24,15 @@ import com.gohiking.core.data.repository.immediateFetchOutcomeOf
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.database.dao.insertWindowRowIfAbsent
+import com.gohiking.core.wearable.arbitration.DataSourceRef
 import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.GranularitySettings
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
-import com.gohiking.core.wearable.arbitration.deviceChannel
+import com.gohiking.core.wearable.arbitration.resolveArbitrationConfig
 import com.gohiking.core.wearable.arbitration.toHealthCapability
 import com.gohiking.core.wearable.arbitration.toMetricClass
-import com.gohiking.core.wearable.arbitration.toSampleSource
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
@@ -37,7 +43,6 @@ import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.HealthSummary
 import com.gohiking.core.wearable.domain.MetricSummary
 import com.gohiking.core.wearable.domain.SampleOrigin
-import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import com.gohiking.core.wearable.driver.DeviceConnectionException
 import com.gohiking.core.wearable.driver.DeviceDiscoveryResult
 import com.gohiking.core.wearable.driver.DeviceSession
@@ -46,6 +51,7 @@ import com.gohiking.core.wearable.session.HealthSamplingPolicy
 import com.gohiking.core.wearable.session.FreshnessPolicy
 import com.gohiking.core.wearable.session.MeasurementArmingPolicy
 import com.gohiking.core.wearable.session.ReconnectPolicy
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -85,6 +91,8 @@ class HealthRepositoryImpl @Inject constructor(
     private val registry: HealthDriverRegistry,
     private val settings: SettingsRepository,
     private val db: GhDatabase,
+    // ⚠ 常态链要建**手机计步链**（第二个候选源）⇒ 需要 Context（传感器注册）。
+    @ApplicationContext private val context: Context,
 ) : HealthRepository {
 
     /** 进程级作用域：会话与新鲜度巡检都挂在它下面（@Singleton，随进程结束）。 */
@@ -203,14 +211,43 @@ class HealthRepositoryImpl @Inject constructor(
      */
     override val ambientPersisted: Flow<AmbientPersistRound> = persistCoalescer.rounds
 
+    /**
+     * **常态链的步数仲裁**（PRD `F-WEAR-44` ⑫ 的前提：常态流程里要有**第二个源**）。
+     *
+     * ⚠ 原先常态链**只有设备一个来源** ⇒ 真机库里每个能力都只有一行来源
+     *   ⇒ 健康页的图例**只有一条** ⇒ 「颜色 = 数据来源」无从谈起。
+     * ⇒ 这里把**手机计步器**接成第二个候选源（`core:location` 的既有计步链，
+     *   **不重写传感器监听**）⇒ 由仲裁层选出对外唯一的那个值。
+     *
+     * ⚠ **规则来自设置**（用户在「设置 → 健康设备 → 数据仲裁」里改的策略）⇒
+     *   缺省「设备优先」⇒ 手表在位时永远是它赢（**用户看不出任何差别**）；
+     *   改成「多源融合」⇒ 出口 = 两源**中位数**、来源 = **融合（汇总）源**。
+     */
+    private val ambientStep = AmbientStepArbitration(
+        phoneSource = PhoneStepChain.phoneSourceRef(context),
+        rules = ambientArbitrationRules(resolveArbitrationConfig(GranularityScenario.AMBIENT)),
+    )
+
+    /**
+     * **手机计步链**（常态链的第二个候选源）。
+     *
+     * ⚠ **建链一次**（断链重连**不重建**）⇒ 计数器的零点稳定 ⇒ 融合时两源可比。
+     */
+    private var phoneStepChain: PhoneStepChain? = null
+
+    /** 手机计步链的采集协程（读 `StepSource.steps` ⇒ 送进仲裁）。 */
+    private var phoneStepJob: Job? = null
+
     init {
         // ⚠ 设置里的「日常套」覆盖 ⇒ 解析出**生效颗粒度** ⇒ 换给计算器
-        //   （⚠ 只对新数据生效；已落库的行不动 ⇒ 见 [AmbientRowPlanner.applySettings]）
         scope.launch {
             settings.arbitrationConfig(GranularityScenario.AMBIENT).collect { config ->
                 synchronized(ambientLock) {
                     ambientPlanner.applySettings(config.toGranularitySettings())
                 }
+                // ⚠ **仲裁规则也跟着设置走**（用户在设置里把「步数」改成「多源融合」
+                //   ⇒ 常态链的出口立刻变成两源中位数 + 融合源身份）。
+                ambientStep.applyRules(ambientArbitrationRules(config))
             }
         }
     }
@@ -583,6 +620,12 @@ class HealthRepositoryImpl @Inject constructor(
         // ⚠ **解绑 ⇒ 历史缓冲清空**（这台设备不再属于本机了 ⇒ 它的曲线也不该再留着）
         //   ⚠ 但**已写入行程**的健康样本**不受影响**（数据属于行程，不属于设备，F-WEAR-19）
         _history.value = emptyMap()
+        // ⚠ **手机计步链也放掉**（解绑 = 换了一个世界 ⇒ 计步链的零点该重来）
+        //   ⇒ 下次绑上时会**重新建链**（`ensurePhoneStepChain`）。
+        phoneStepJob?.cancel()
+        phoneStepJob = null
+        phoneStepChain?.close()
+        phoneStepChain = null
         HealthResult.Success
     }
 
@@ -694,15 +737,31 @@ class HealthRepositoryImpl @Inject constructor(
     /** 订阅设备样本流，刷新实时快照。 */
     private fun startCollecting(opened: DeviceSession, epoch: Int) {
         collectJob?.cancel()
+        // ⚠ **手机计步链**（常态链的第二个候选源）⇒ **建链一次**（断链重连不重建）
+        ensurePhoneStepChain()
         collectJob = scope.launch {
             opened.samples().collect { sample ->
+                // ⚠⚠⚠ **来源在数据层入口统一补齐**（PRD `F-WEAR-34` / `F-WEAR-25`）
+                //
+                // ⚠ 驱动层**故意不写来源**（华为：`HuaweiSession.sample()` 的 KDoc「来源留空 / 未标注
+                //   ⇒ 来源列由**数据层**补」）⇒ 进来的每条样本都是 `sourceId="unknown"` / `sourceName=null`。
+                // ⚠⚠ 以前**只有落库那条路**补了（`persistAmbientSample` → `sourceOf`）
+                //   ⇒ **内存缓冲**（`_history`）与**样本流**（`_samples`）拿到的仍是「无来源」的样本
+                //   ⇒ 健康页「该天最后一条样本」= **本次会话的实时缓冲行** ⇒ 来源为空
+                //   ⇒ ⇒ **派生量（步数 / 活动距离 / 活动卡路里）的来源行整行消失**（真机截图 2026-11-19）。
+                //
+                // ⇒ ⇒ 在**入口**补一次，并**回填**给样本流 / 缓冲 / 落库 / 快照
+                //   ⇒ 同一批行**处处都带来源** ⇒ 界面不必再各自想办法补
+                //   （⚠ 认不出来源就还是 `unknown` ⇒ **绝不编一个假来源**）。
+                val sourced = sample.withSource(sourceOf(sample))
                 // 原始样本先外发（落库侧按 10 秒降采样），再更新界面快照
-                _samples.emit(sample)
+                _samples.emit(sourced)
                 // ⚠ **历史缓冲**：页面打开前收到的样本也要能画曲线（热流 replay=0 收不到）
-                appendHistory(sample)
+                appendHistory(sourced)
                 // ⚠ **常态落库**（PRD F-WEAR-35「采到就存」）；记录期间由记录页的缓冲负责
-                persistAmbientSample(sample)
-                onSample(sample)
+                //   （⚠ **步数**先走仲裁 ⇒ 手机计步器是第二个候选源 ⇒ 落库的是**仲裁出口值**）
+                persistAmbient(sourced)
+                onSample(sourced)
             }
         }
         startFreshnessWatch()
@@ -712,6 +771,64 @@ class HealthRepositoryImpl @Inject constructor(
         // 开测量（suspend + 串行写 BLE）⇒ 不阻塞建立连接；失败只记日志，不影响 READY
         scope.launch { armMeasurements(opened) }
     }
+
+    /**
+     * **手机计步链**（常态链的第二个候选源）—— **建链一次**。
+     *
+     * ⚠ **断链重连不重建** ⇒ 计数器的零点稳定 ⇒ 融合时两源可比
+     *   （重建 ⇒ 计数归零 ⇒ 两源零点错位 ⇒ 中位数失真）。
+     * ⚠ 链本身**复用记录链那一条**（`core:location` 的 `StepSourceFactory`）⇒
+     *   累计值 → 增量、**设备重启回退**（`-1`）都**白拿**（不重写、不另造一套，D-37）。
+     */
+    private fun ensurePhoneStepChain() {
+        if (phoneStepChain != null) return
+        // ⚠ **链重建 ⇒ 锚点作废**（链的零点变了）⇒ 重置仲裁状态 ⇒ 下一条设备样本重新锚定。
+        ambientStep.reset()
+        val chain = PhoneStepChain.create(context)
+        phoneStepChain = chain
+        phoneStepJob = scope.launch {
+            chain.source.steps.collect { steps ->
+                // ⚠ 手机链**只记数**（**不触发仲裁**）⇒ 仲裁由**设备样本**触发
+                //   （理由见 [AmbientStepArbitration] 的类注释 ①：两源的值必须在同一时刻比）。
+                ambientStep.recordPhoneSteps(steps)
+            }
+        }
+    }
+
+    /**
+     * **常态落库**（**步数先走仲裁**；其余量直接落库）。
+     *
+     * ⚠ **只有步数接仲裁**：常态链里只有步数有**第二个候选源**（手机计步器）⇒
+     *   其余指标（心率 / 血氧 / 电量 …）维持原样落库 ⇒ **行为不变**。
+     */
+    private fun persistAmbient(sourced: HealthSample) {
+        if (sourced.capability.toMetricClass() == MetricClass.STEPS) {
+            val result = ambientStep.submitDeviceSample(
+                sample = sourced,
+                source = deviceSourceOf(sourced),
+                nowMs = System.currentTimeMillis(),
+            )
+            if (result != null) {
+                // ⚠ 出口值不可用 ⇒ **不产出样本**（绝不 0 冒充，PRD 红线）
+                if (result.shouldPersist) {
+                    result.sample?.let { persistAmbientSample(it) }
+                }
+                // ⚠ 走过仲裁就**不再**走老路（否则同一份数据会落两次 ⇒ 重复计数）
+                return
+            }
+            // ⚠ 认不出来源（没绑定设备）⇒ 走老路（**绝不丢数据**）
+        }
+        persistAmbientSample(sourced)
+    }
+
+    /**
+     * 样本的**设备侧候选源身份**（由 wire 串还原；**认不出来源 ⇒ null**）。
+     *
+     * ⚠ 样本的来源**在入口已补齐**（见 [startCollecting]）⇒ 这里直接还原即可
+     *   ⇒ 落库的来源与仲裁的来源**逐字相同**（不会拆成两组，F-WEAR-25）。
+     */
+    private fun deviceSourceOf(sourced: HealthSample): DataSourceRef? =
+        dataSourceRefOf(sourced.sourceId, sourced.sourceName)
 
     /**
      * **常态取数的周期循环**（PRD `F-WEAR-48` ②；所有者裁定 2026-11-19）。
@@ -1008,16 +1125,19 @@ class HealthRepositoryImpl @Inject constructor(
      *   （界面显示的来源与详情页统计里的来源对得上）。
      * ⚠ 老驱动还没写来源 ⇒ 回退到**设备登记**（设备名 / 稳定 id）⇒ **绝不编一个假来源**；
      *   连登记也没有 ⇒ `unknown`（界面不显示来源那一行）。
+     *
+     * ⚠⚠ **口径在 [resolveSampleSource]（纯函数 ⇒ 可 JVM 单测）**：这里只把
+     *   「当前绑定的设备」传进去 ⇒ **入口 / 落库 / 快照三处用的是同一份口径**
+     *   （⇒ 内存里的行与落库的行，来源**逐字相同** ⇒ 按来源分组统计不会拆成两组）。
      */
     private fun sourceOf(sample: HealthSample): SampleSource {
-        dataSourceRefOf(sample.sourceId, sample.sourceName)?.let { return it.toSampleSource() }
-        val bound = _boundDevice.value ?: return SampleSource(sourceId = UNKNOWN_SOURCE_ID, sourceName = null)
-        return deviceHealthSource(
-            vendorId = bound.vendorId,
-            deviceId = bound.deviceId,
-            displayName = bound.displayName,
-            channel = sample.capability.toMetricClass()?.deviceChannel,
-        ).toSampleSource()
+        val bound = _boundDevice.value
+        return resolveSampleSource(
+            sample = sample,
+            vendorId = bound?.vendorId,
+            deviceId = bound?.deviceId,
+            displayName = bound?.displayName,
+        )
     }
 
     /**

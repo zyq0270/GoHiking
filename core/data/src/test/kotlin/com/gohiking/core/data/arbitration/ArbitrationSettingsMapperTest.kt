@@ -144,6 +144,58 @@ class ArbitrationSettingsMapperTest {
         assertEquals("THIRTY_MINUTES", entry.granularity)
     }
 
+    // ------------------------------------------- 三种融合策略的字符串存取往返
+
+    @Test
+    fun `三种融合策略的字符串存取往返`() {
+        // ⚠ 持久化层只存**原始串**（枚举名）⇒ 新策略必须能**存取往返**
+        //   （认不出来 ⇒ 落回缺省 ⇒ 用户选了却没生效 = 界面在骗人）。
+        listOf(
+            ArbitrationStrategy.MEDIAN_FUSE,
+            ArbitrationStrategy.MAX_FUSE,
+            ArbitrationStrategy.MIN_FUSE,
+        ).forEach { strategy ->
+            val entry = ArbitrationOverride(
+                metric = MetricClass.STEPS,
+                scenario = GranularityScenario.AMBIENT,
+                strategy = strategy,
+                sourcePreference = SourcePreference.WEARABLE_FIRST,
+                priority = emptyList(),
+                switchDebounceMs = 60_000L,
+                minHoldMs = 60_000L,
+                freezeOnFirstValid = false,
+                fusionAllowed = true,
+                granularity = Granularity.ONE_MINUTE,
+            ).toEntry()
+
+            // 写出去 = 枚举名
+            assertEquals(strategy.name, entry.strategy)
+
+            // 读回来 = 同一个策略
+            val settings = ArbitrationSettings(
+                overrides = mapOf(
+                    "STEPS" to mapOf("AMBIENT" to entry),
+                ),
+            )
+            val parsed = settings.toOverrides().single()
+            assertEquals(strategy, parsed.strategy)
+            assertEquals(true, parsed.fusionAllowed)
+            assertEquals(Granularity.ONE_MINUTE, parsed.granularity)
+        }
+    }
+
+    @Test
+    fun `持久化里的新策略原始串能被认出来`() {
+        listOf("MAX_FUSE", "MIN_FUSE", "MEDIAN_FUSE").forEach { raw ->
+            val settings = ArbitrationSettings(
+                overrides = mapOf(
+                    "STEPS" to mapOf("AMBIENT" to ArbitrationOverrideEntry(strategy = raw)),
+                ),
+            )
+            assertEquals(raw, settings.toOverrides().single().strategy?.name)
+        }
+    }
+
     // ------------------------------------------------------------------ 端到端
 
     @Test

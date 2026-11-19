@@ -38,7 +38,9 @@ import com.gohiking.core.wearable.domain.HealthSample
  */
 class HealthArbitrationSession(
     private val engine: ArbitrationEngine = ArbitrationEngine(),
-    private val rules: Map<MetricClass, ArbitrationRule> = DefaultArbitrationRules.rules,
+    // ⚠ @Volatile：换规则（[applyRules]）与提交候选可能不在同一个线程上
+    //   ⇒ 「整份替换一个不可变对象」要保证别的线程看得见（引用本身是原子的，缺的是可见性）。
+    @Volatile private var rules: Map<MetricClass, ArbitrationRule> = DefaultArbitrationRules.rules,
 ) {
 
     /** 并发保护（设备样本流与手机链在不同线程上提交）。 */
@@ -49,6 +51,29 @@ class HealthArbitrationSession(
 
     /** 各数据类的**候选源最新取值**（key = 数据类；value = 源 id → 该源当前的值）。 */
     private val candidates = mutableMapOf<MetricClass, LinkedHashMap<DataSourceId, SourceCandidate>>()
+
+    /**
+     * **只把候选记进候选池**，**不触发仲裁**。
+     *
+     * ## 为什么要这一条
+     *
+     * ⚠ 常态链里，手机计步器是**连续**上报的（一步一报），而可穿戴设备是**按需查询**的
+     *   （常态取数周期 = 生效颗粒度，缺省 30 分钟）⇒ 若每次手机上报都触发仲裁，
+     *   融合出的「汇总值」会在两次设备上报之间**只跟着手机走** ⇒ 汇总曲线的增量失真。
+     * ⇒ 手机侧只**记数**（[record]），仲裁由**设备样本**触发（[submit]）⇒
+     *   每个出口值都落在「两源都有值」的时刻。
+     *
+     * ⚠ 记进来的候选**不会自己生效** ⇒ 要让它参与仲裁，仍需由某个源再 [submit] 一次。
+     *
+     * @param metric 数据类。
+     * @param candidate 候选源此刻的取值（`value = null` = 该源没报这个量，**≠ 值是 0**）。
+     */
+    fun record(metric: MetricClass, candidate: SourceCandidate) {
+        synchronized(lock) {
+            // 同一源只保留最新值（候选集 = 「此刻实际存在的源」）
+            candidates.getOrPut(metric) { LinkedHashMap() }[candidate.source.id] = candidate
+        }
+    }
 
     /**
      * 提交一个候选源的取值，并**立即对该数据类仲裁一次**。
@@ -104,6 +129,36 @@ class HealthArbitrationSession(
             ),
             nowMs = nowMs,
         )
+    }
+
+    /**
+     * 把某个候选源**从候选池里移走**（该源**不可用**了：断链 / 权限被收回 / 设备重启回退）。
+     *
+     * ⚠ **为什么不能只是「不再提交」**：候选池是「**此刻实际存在的源**」的快照
+     *   ⇒ 一个源不可用了，它**之前**提交的值还留在池子里 ⇒ 仲裁还会拿它当候选
+     *   ⇒ **拿一个已经失效的源去融合** ⇒ 出来的数是假的。
+     * ⇒ 不可用 ⇒ **立刻移走** ⇒ 池子里只剩真正还在报值的源。
+     *
+     * @param metric 数据类。
+     * @param sourceId 要移走的源（**稳定标识**，不是显示名）。
+     */
+    fun evict(metric: MetricClass, sourceId: DataSourceId) {
+        synchronized(lock) {
+            candidates[metric]?.remove(sourceId)
+        }
+    }
+
+    /**
+     * **换规则**（用户在设置里改了某个指标的策略 ⇒ 立即对新数据生效）。
+     *
+     * ⚠ **不重建会话** ⇒ 已有的仲裁状态（生效源 / 切源时刻 / 冻结源）**保留**
+     *   ⇒ 改设置不会让曲线乱跳、也不会把「已经生效的源」忘掉。
+     * ⚠ 规则表里**必须**仍有该数据类 ⇒ 否则 [submit] 会抛（缺省规则表覆盖全部数据类）。
+     */
+    fun applyRules(newRules: Map<MetricClass, ArbitrationRule>) {
+        synchronized(lock) {
+            rules = newRules
+        }
     }
 
     /** 某数据类**当前生效的源**（null = 还没有过任何一次仲裁）。 */
