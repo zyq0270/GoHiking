@@ -31,8 +31,15 @@ import com.gohiking.core.database.entity.TripEntity
  * - v5（MIGRATION_4_5）：盲步 F-BLIND-17 —— recording_state 加盲步上下文与播报基准两列（崩溃恢复）。
  * - v6（MIGRATION_5_6）：media_index 加 scanTrusted 列（媒体位置结论可信度，见 Migrations.kt）。
  * - v7（MIGRATION_6_7）：新增 health_sample 表（健康数据落到「运动记录」，DEV §9.3 D-78）。
+ * - v8（MIGRATION_7_8）：health_sample 补来源两列（`sourceId` / `sourceName`）+ `tripId` 改可空
+ *   （常态采集样本不挂行程，PRD `F-WEAR-25` / `F-WEAR-35`）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
+ *
+ * ⚠ **已发布的版本号不可改形状**：v7 随 v0.8.0 发布并已在用户机上 ⇒ 本轮的需求（来源两列 /
+ *   `tripId` 可空）**只能走 v8 + MIGRATION_7_8**，**不能回头改 v7**。
+ *   改已发布版本的形状 ⇒ 老库的身份哈希对不上 ⇒ Room 启动即抛
+ *   "Room cannot verify the data integrity"（**App 启动即崩溃** —— 2026-11-19 真机实测踩过这个坑）。
  */
 @Database(
     // N-34：见 MIGRATION_2_3（trip 表加索引）
@@ -50,7 +57,7 @@ import com.gohiking.core.database.entity.TripEntity
         BlindWalkEntity::class,
         HealthSampleEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {

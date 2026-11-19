@@ -143,37 +143,74 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
 /**
  * 健康数据落到「运动记录」（MIGRATION_6_7，Room v6 → v7；DEV §9.3 D-78）：
  * - 新建 health_sample 表：一条样本一行（FK → trip，CASCADE ⇒ 行程删除样本自动跟随）；
- * - 建三条索引：按行程取样本（tripId）、按时间轴排序（tripId + timestamp）、
- *   按来源分组统计（tripId + capability + sourceId）。
+ * - 建两条索引：按行程取样本（tripId）与按时间轴排序（tripId + timestamp）。
  *
  * ⚠ trip 表**不加列** ⇒ 详情页的汇总（平均/最高/最低）在**查询时聚合**（HealthSampleDao.summaryOf）。
  * ⚠ 迁移只做「建表 + 建索引」，不动任何既有表；旧记录迁移后没有健康样本（详情页整块不显示）。
  * ⚠ 列名/类型/外键必须与 Room 生成的 7.json 逐字一致，否则运行时抛
  *   "Migration didn't properly handle ..."（tools/db-verify/verify_room_migrations.py 会复现这条校验）。
- *
- * ⚠ **数据来源两列**（PRD F-WEAR-25；v7 尚未发布 ⇒ 直接改 v7，不新增 v8）：
- * - `sourceId` TEXT NOT NULL DEFAULT 'unknown'：**稳定**来源标识（不含 MAC / 序列号），
- *   无来源时写哨兵 "unknown"；
- * - `sourceName` TEXT：来源显示名**快照**（可空）；
- * - ⚠ DEFAULT 必须与实体上的 `@ColumnInfo(defaultValue = "'unknown'")` **一致** ——
- *   Room 的迁移校验会逐列比对默认值。
- *
- * ⚠ **`tripId` 可空**（PRD F-WEAR-35「健康数据常态采集」；v7 尚未发布 ⇒ 直接改 v7，不新增 v8）：
- * - `tripId` TEXT（**去掉 NOT NULL**）⇒ null = 常态采集样本（不挂行程）；
- * - ⚠ **可空列不参与外键检查**（SQLite：NULL 不等于任何值 ⇒ 外键匹配不上 ⇒ 不检查）
- *   ⇒ 删行程**不会**动到 `tripId IS NULL` 的常态样本；行程自己的样本仍被 CASCADE 删除；
- * - ⚠ 外键**仍是** `ON DELETE CASCADE`（非空的那部分照旧级联）。
  */
 val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `health_sample` (" +
                 "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`tripId` TEXT NOT NULL, `capability` TEXT NOT NULL, " +
+                "`timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, " +
+                "FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId` ON `health_sample` (`tripId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId_timestamp` " +
+                "ON `health_sample` (`tripId`, `timestamp`)",
+        )
+    }
+}
+
+/**
+ * 健康样本补「来源」两列 + `tripId` 改可空（MIGRATION_7_8，Room v7 → v8；PRD `F-WEAR-25` / `F-WEAR-35`）：
+ * - `sourceId` TEXT NOT NULL DEFAULT 'unknown'：**稳定**来源标识（不含 MAC / 序列号），
+ *   无来源时写哨兵 "unknown"；
+ * - `sourceName` TEXT：来源显示名**快照**（可空）；
+ * - `tripId` 由 **NOT NULL 改为可空** ⇒ null = **常态采集样本**（不挂行程；PRD `F-WEAR-35`）。
+ *
+ * ## ⚠ 为什么必须**重建表**（而不是 ADD COLUMN）
+ *
+ * SQLite **不能**用 `ALTER TABLE` 去掉列的 NOT NULL（minSdk 26 = SQLite 3.19，连 `RENAME COLUMN` 都没有）
+ * ⇒ 改可空性只能走「建新表 → 抄数据 → 删旧表 → 改名」四步（同本文件 MIGRATION_1_2 的做法）。
+ * ⚠ 重建时**逐字照抄** Room 会生成的表结构（列名 / 类型 / NOT NULL / DEFAULT / 外键），
+ * 否则 Room 的迁移校验（逐列比对）判定失败 ⇒ 运行时抛 "Migration didn't properly handle ..."（升级即崩溃）。
+ *
+ * ## ⚠ 旧行的来源**不编造**
+ *
+ * v7 的样本**本来就没有来源**（来源列是这一版才加的）⇒ 迁移时 `sourceId` 一律写哨兵 `'unknown'`、
+ * `sourceName` 留 null ⇒ 历史样本显示为「来源未知」，**不倒推**一个设备名上去。
+ *
+ * ## ⚠ 可空 `tripId` 与外键的关系
+ *
+ * **可空列不参与外键检查**（SQLite：NULL 不等于任何值 ⇒ 外键匹配不上 ⇒ 不检查）
+ * ⇒ 删行程**不会**动到 `tripId IS NULL` 的常态样本；行程自己的样本仍被 CASCADE 删除。
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `health_sample_new` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
                 "`tripId` TEXT, `capability` TEXT NOT NULL, " +
                 "`timestamp` INTEGER NOT NULL, `value` REAL NOT NULL, " +
                 "`sourceId` TEXT NOT NULL DEFAULT 'unknown', `sourceName` TEXT, " +
                 "FOREIGN KEY(`tripId`) REFERENCES `trip`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
         )
+        db.execSQL(
+            "INSERT INTO `health_sample_new` " +
+                "(`id`,`tripId`,`capability`,`timestamp`,`value`,`sourceId`,`sourceName`) " +
+                "SELECT `id`,`tripId`,`capability`,`timestamp`,`value`,'unknown',NULL " +
+                "FROM `health_sample`",
+        )
+        db.execSQL("DROP TABLE `health_sample`")
+        db.execSQL("ALTER TABLE `health_sample_new` RENAME TO `health_sample`")
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_health_sample_tripId` ON `health_sample` (`tripId`)",
         )
@@ -195,4 +232,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_4_5,
     MIGRATION_5_6,
     MIGRATION_6_7,
+    MIGRATION_7_8,
 )

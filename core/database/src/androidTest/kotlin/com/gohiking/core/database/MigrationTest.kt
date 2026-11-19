@@ -240,7 +240,12 @@ class MigrationTest {
         db.close()
     }
 
-    /** MIGRATION_6_7：三条索引都在（tripId、tripId+timestamp、tripId+capability+sourceId；Room 命名规则敏感） */
+    /**
+     * MIGRATION_6_7：两条索引都在（tripId、tripId+timestamp；Room 命名规则敏感）。
+     *
+     * ⚠ **第三条索引（tripId+capability+sourceId）不在这里** —— 它随来源两列一起在
+     * **MIGRATION_7_8** 才建（v7 已发布 ⇒ 形状不可改，见 Migrations.kt）。
+     */
     @Test
     fun `迁移6到7_健康样本索引齐全`() {
         helper.createDatabase(dbName, 6).apply {
@@ -249,6 +254,101 @@ class MigrationTest {
         }
 
         val db = helper.runMigrationsAndValidate(dbName, 7, true, MIGRATION_6_7)
+
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='health_sample' " +
+                "ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf(
+                "index_health_sample_tripId",
+                "index_health_sample_tripId_timestamp",
+            ),
+            names,
+        )
+        db.close()
+    }
+
+    /**
+     * MIGRATION_7_8：旧样本**原样保留**，但来源**不编造**（PRD `F-WEAR-25`）。
+     *
+     * ⚠ 迁移要**重建表**（SQLite 不能去掉列的 NOT NULL）⇒ 最怕「重建时丢行 / 串列」。
+     * ⚠ v7 的样本**本来就没有来源** ⇒ `sourceId` 一律写哨兵 `'unknown'`、`sourceName` 留 null
+     *   ⇒ **不倒推**一个设备名上去（历史样本显示为「来源未知」是诚实的）。
+     */
+    @Test
+    fun `迁移7到8_旧样本保留且来源不编造`() {
+        helper.createDatabase(dbName, 7).apply {
+            execSQL(TRIP_INSERT_V6)
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                    "VALUES ('t6','HEART_RATE',1000,72.0)",
+            )
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value) " +
+                    "VALUES ('t6','SPO2',1000,98.0)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 8, true, MIGRATION_7_8)
+
+        db.query(
+            "SELECT tripId, capability, timestamp, value, sourceId, sourceName " +
+                "FROM health_sample ORDER BY id",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("t6", c.getString(0))
+            assertEquals("HEART_RATE", c.getString(1))
+            assertEquals(1000L, c.getLong(2))
+            assertEquals(72.0, c.getDouble(3), 0.001)
+            assertEquals("unknown", c.getString(4))
+            assertTrue("sourceName 应仍为 null", c.isNull(5))
+            assertTrue(c.moveToNext())
+            assertEquals("SPO2", c.getString(1))
+            assertEquals(98.0, c.getDouble(3), 0.001)
+            assertEquals("unknown", c.getString(4))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_7_8：`tripId` 改**可空** ⇒ 常态采集样本（不挂行程）写得进去（PRD `F-WEAR-35`）。
+     */
+    @Test
+    fun `迁移7到8_常态样本可不挂行程`() {
+        helper.createDatabase(dbName, 7).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 8, true, MIGRATION_7_8)
+
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId) " +
+                "VALUES (NULL,'STEPS',2000,1234.0,'WEARABLE|huawei-watch|watch-1|steps')",
+        )
+        db.query("SELECT tripId, value, sourceId FROM health_sample WHERE capability='STEPS'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertTrue("tripId 应为 null（常态采集样本不挂行程）", c.isNull(0))
+            assertEquals(1234.0, c.getDouble(1), 0.001)
+            assertEquals("WEARABLE|huawei-watch|watch-1|steps", c.getString(2))
+        }
+        db.close()
+    }
+
+    /** MIGRATION_7_8：三条索引齐全（含按来源分组统计用的 tripId+capability+sourceId） */
+    @Test
+    fun `迁移7到8_健康样本索引齐全`() {
+        helper.createDatabase(dbName, 7).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 8, true, MIGRATION_7_8)
 
         val names = mutableListOf<String>()
         db.query(

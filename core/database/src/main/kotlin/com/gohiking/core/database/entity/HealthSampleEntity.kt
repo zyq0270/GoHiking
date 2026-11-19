@@ -62,9 +62,13 @@ data class HealthSampleEntity(
      * - 取值 = 仲裁层 `DataSourceId` 的 wire 串（`KIND|vendorId|deviceId|channel`），
      *   **不含 MAC / 序列号**（F-WEAR-18）；
      * - 无来源时 = [UNKNOWN_SOURCE_ID]（**非空**：空串会被误当成「某个匿名来源」）；
-     * - ⚠ 带 `DEFAULT 'unknown'`：迁移用 `CREATE TABLE` 建表（v7 尚未发布 ⇒ 直接改 v7），
-     *   Room 的迁移校验会**逐列比对默认值** ⇒ 实体与迁移 SQL 必须一致，否则
+     * - ⚠ 带 `DEFAULT 'unknown'`：**迁移 SQL 必须与这个默认值逐字一致** ——
+     *   Room 的迁移校验会**逐列比对默认值**，不一致 ⇒
      *   "Migration didn't properly handle ..."（升级即崩溃）。
+     * - ⚠⚠ **v7 已随 v0.8.0 发布** ⇒ 本表形状**不可再改 v7** ⇒ 来源两列与 `tripId` 可空
+     *   走 **MIGRATION_7_8**（Room v8）；改已发布版本的形状 ⇒ 老库身份哈希对不上 ⇒
+     *   Room 启动即抛 "Room cannot verify the data integrity"（**App 启动即崩溃** ——
+     *   2026-11-19 真机实测踩过这个坑）。
      */
     @ColumnInfo(defaultValue = "'unknown'")
     val sourceId: String = UNKNOWN_SOURCE_ID,
