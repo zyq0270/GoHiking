@@ -113,6 +113,17 @@ val MetricClass.deviceChannel: String? get() = when (this) {
 val MetricClass.isDeviceProperty: Boolean get() = family == MetricFamily.DEVICE_PROPERTY
 
 /**
+ * 该数据类**能不能被用户改**（PRD `F-WEAR-39` ④「设备属性类不可编辑」）。
+ *
+ * ⚠ 设备属性族（电量 / 设备信息 / 睡眠）的策略是**语义**而不是**偏好**
+ *   ⇒ 它们的「不合并、不回退」不是可调项 ⇒ 界面挡住，**模型层也挡住**
+ *   （否则手改持久化就能让电量跨设备回退 ⇒ 谎报）。
+ *
+ * @see ArbitrationOverride.isApplicable 覆盖生效前的同一道闸门。
+ */
+val MetricClass.isEditable: Boolean get() = !isDeviceProperty
+
+/**
  * 由**落库的 wire 串**（`KIND|vendorId|deviceId|channel`）+ 显示名快照还原候选源身份。
  *
  * 用途：设备样本回流时（驱动上报的 `HealthSample.sourceId` 就是这条 wire 串），

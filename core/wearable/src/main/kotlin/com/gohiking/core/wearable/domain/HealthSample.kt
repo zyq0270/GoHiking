@@ -17,6 +17,19 @@ package com.gohiking.core.wearable.domain
  * @property sourceName ⭐ **来源显示名的快照**（可空）：写样本那一刻的名字
  *   （"HUAWEI WATCH GT 3 Pro" / "本机气压计"）—— 解绑 / 改名**不影响已写入的样本**
  *   （F-WEAR-19）⇒ 必须存快照，不能回头去查设备登记。
+ *
+ * ## ⚠ 聚合窗口五列（PRD `F-WEAR-42`「落库只存聚合行」）
+ *
+ * ⚠ **实时流样本**（驱动推上来的）⇒ 这五列**全为 null**。
+ * ⚠ **从库里读出来的常态行** ⇒ 这五列**非空**（那一行 = 一个窗口的聚合结果）：
+ * - [windowStartMs] / [windowEndMs]：窗口起止（**墙钟对齐**）⇒ 界面按**窗口**切段
+ *   （缺测处断线）—— ⚠ 没有窗口信息就切不出来（曲线会退化成「一堆孤点」）；
+ * - [minValue] / [maxValue]：窗口内最高 / 最低（**仅均值窗口有意义**，其它为 null）；
+ * - [sampleCount]：窗口内参与聚合的**样本条数** ⇒ 「这一行代表多少个原始读数」。
+ * - [inProgress]：⚠ **true = 这是「进行中」窗口的部分聚合**（窗口还没结束）⇒
+ *   **界面必须标注「进行中」**（DEV §9.3 **D-115** ⑥）——
+ *   部分值与定稿值**可能略有差异**（样本在窗口边界附近到达）⇒
+ *   让用户以为那是最终值就是在骗人。
  */
 data class HealthSample(
     val capability: HealthCapability,
@@ -26,6 +39,18 @@ data class HealthSample(
     val origin: SampleOrigin,
     val sourceId: String = UNKNOWN_SOURCE_ID,
     val sourceName: String? = null,
+    /** 聚合窗口起点（epoch 毫秒）；null = 实时流样本 / 原始行（不是聚合行）。 */
+    val windowStartMs: Long? = null,
+    /** 聚合窗口终点（epoch 毫秒，= 起点 + 窗口长度）；null = 实时流样本 / 原始行。 */
+    val windowEndMs: Long? = null,
+    /** 窗口内最低值（**仅均值窗口有意义**）；null = 实时流样本 / 原始行。 */
+    val minValue: Double? = null,
+    /** 窗口内最高值（**仅均值窗口有意义**）；null = 实时流样本 / 原始行。 */
+    val maxValue: Double? = null,
+    /** 窗口内参与聚合的样本条数；null = 实时流样本 / 原始行。 */
+    val sampleCount: Int? = null,
+    /** ⚠ **true = 进行中窗口的部分聚合**（界面必须标注「进行中」）；false = 定稿 / 原始样本。 */
+    val inProgress: Boolean = false,
 )
 
 /**

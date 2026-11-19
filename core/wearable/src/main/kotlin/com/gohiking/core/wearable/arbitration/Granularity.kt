@@ -199,6 +199,25 @@ data class GranularitySettings(
 
     /** 全部恢复缺省。 */
     fun resetAll(): GranularitySettings = GranularitySettings()
+
+    companion object {
+        /**
+         * 由「**已解析的颗粒度表**」构造（某场景下每项指标一个值）。
+         *
+         * ⚠ **只收录与缺省不同的档位** ⇒ [isOverridden] 仍然表示「值偏离了缺省」；
+         *   「用户到底改过没有」以 [EffectiveArbitrationConfig.isOverridden] 为准
+         *   （用户把值改回缺省**也算改过** —— 界面上的「已改」标记要如实显示）。
+         */
+        fun of(
+            granularities: Map<MetricClass, Granularity>,
+            scenario: GranularityScenario,
+        ): GranularitySettings {
+            val overrides = granularities
+                .filter { (metric, granularity) -> granularity != metric.defaultGranularityOf(scenario) }
+                .mapValues { (_, granularity) -> mapOf(scenario to granularity) }
+            return GranularitySettings(overrides)
+        }
+    }
 }
 
 /**
