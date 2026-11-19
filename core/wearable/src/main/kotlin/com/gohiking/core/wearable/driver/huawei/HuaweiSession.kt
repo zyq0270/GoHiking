@@ -63,6 +63,13 @@ class HuaweiSession(
      */
     private val nowNs: () -> Long = System::nanoTime,
     /**
+     * **当前墙钟时刻**（**毫秒**；unix 纪元）—— 只给**探针的「时间区间」**用。
+     *
+     * ⚠⚠ **不能**用 [nowNs]（那是 `nanoTime`，**不是 unix 纪元**）
+     * ⇒ ⇒ 单测可注入（⇒ 区间可钉死）。
+     */
+    private val nowEpochMillis: () -> Long = System::currentTimeMillis,
+    /**
      * **周期刷新**（[refreshSnapshot]）单步等回包的超时（毫秒）。
      *
      * ⚠ **可注入** ⇒ 单测能用**很短**的超时（表一条都不回时不必等 8 s）。
@@ -82,6 +89,27 @@ class HuaweiSession(
      *   `CoreSleepLog/sleep_state.bin` **逐字节对拍**（⇒ 不能有任何转换）。
      */
     private val fileOutputDir: File? = null,
+    /**
+     * ⭐⭐ **「文件名命令」（`0x0A01`）要不要发** —— **默认 = 关**。
+     *
+     * ## ⚠⚠ **为什么默认关**（2026-11-20 官方时序二次核验）
+     *
+     * - 官方**睡眠路径**的真实时序是
+     *   **`0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`**
+     *   （**文件名在 `0x0A03` 的载荷里给**）⇒ ⇒ **官方睡眠路径不发 `0x0A01`**；
+     * - ⇒ 多发一条**表侧不认的命令** ⇒ **可能打断维护态**
+     *   （表可能回错误码、或干脆忽略并让后续 `0x0A03` 失效）
+     *   ⇒ ⇒ **正式流程必须最贴近官方睡眠路径** ⇒ ⇒ **默认关**。
+     *
+     * ## ⚠ **可注入** ⇒ 三种用法
+     *
+     * 1. **单测**：构造时传 `fileNameCommandEnabled = true` ⇒ 断言「开」那条流程；
+     * 2. **真机**：运行时 [setFileNameCommandEnabled] ⇒ **不用改代码就能切**；
+     * 3. **改默认值**：[HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT] 一行。
+     *
+     * ⚠ **开** = 上一版行为（`0x0A02` → `0x0A01` → `0x0A03` → …）⇒ **完整保留**。
+     */
+    private var fileNameCommandEnabled: Boolean = HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT,
 ) : DeviceSession {
 
     /**
@@ -764,12 +792,18 @@ class HuaweiSession(
      *   ⇒ ⇒ **产出就是原始字节**（落盘 + 日志里的 hex dump）；
      * - ⚠⚠ **不声明任何睡眠能力** —— 还没拿到**解析出来的**数据 ⇒ 声明就是谎报（PRD 红线）。
      *
-     * ## 时序（官方 `myo` = `CommonFileRequestManager` 的通用文件流程）
+     * ## ⭐ 时序（**官方时序**；⚠ **2026-11-20 按反编译源复核并修正**）
      *
      * ```
-     * 0x0A01 取文件 → 0x0A02 取传输参数 → 0x0A03 查文件信息
+     * 0x0A02 取传输参数 → 0x0A01 取文件 → 0x0A03 查文件信息
      *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
      * ```
+     *
+     * ⚠⚠ **官方睡眠路径的第一条是 `0x0A02`**（`muw.java:198-213`）
+     * ⇒ ⇒ **上一版 `0x0A01` 打头是错的** ⇒ 表侧可能因此把我们后面所有命令都忽略了。
+     *
+     * ⚠ **官方睡眠路径其实不发 `0x0A01`**（它只在 DFX 分支 `muw.java:132` 被调用）
+     * ⇒ ⇒ 这里**保留**它（排在 `0x0A02` **之后**）⇒ 真机能顺带验出「表认不认这条命令」。
      *
      * ## ⚠⚠ 三条纪律
      *
@@ -805,6 +839,199 @@ class HuaweiSession(
         )
     }
 
+    /**
+     * ⭐⭐ **跑一次「探针矩阵」**（**一次真机运行就能定论**：哪条命令 / 哪个载荷被表接受）。
+     *
+     * ## 为什么需要它
+     *
+     * 2026-11-19 23:24 真机：`0x0A01` / `0x0A02` / `0x0A03`（type 14 与 15）
+     * **六条命令一条都没回包**（同一时刻**分钟块正常在收** ⇒ **不是息屏**）
+     * ⇒ ⇒ **表把我们这几条直接忽略了** ⇒ **载荷 / 顺序至少有一处不对**。
+     *
+     * ⇒ ⇒ 本方法把**几种可能的命令 / 载荷**依次发出去（每条**只等 3 秒**），
+     * **记录哪一条有回包、回包原始 hex 是什么**。
+     *
+     * ## 日志格式（**一眼能看出哪条通了**）
+     *
+     * ```
+     * wearable.huawei.probe P1 cmd=0a02 payload=060101 ⇒ 有回包 raw=…
+     * wearable.huawei.probe P4 cmd=0a01 payload=0f02000e ⇒ 无回包
+     * ```
+     *
+     * ## ⚠⚠ 四条纪律
+     *
+     * 1. **复用同一把 [frameLock]**（与分钟块取数同一把）⇒ 不抢帧；
+     * 2. **复用 [HuaweiDeadline]**（**绝不用 `withTimeout`** —— 真机实证它会被卡住）；
+     * 3. **有界**：总预算 ≤ [HuaweiFileTransferProbe.TOTAL_BUDGET_MS]（60 秒）
+     *    ⇒ 超了**立刻**放弃剩下的步骤（**如实记账**，不假装跑完了）；
+     * 4. **不得崩**：发送 / 解密 / 解析的任何异常**只记日志**（这一步挂了不影响别的）。
+     *
+     * ⚠ **不解析私有格式**（只回原始 hex）；⚠ **不声明任何能力**
+     * （尤其**不声明** `HealthCapability.SLEEP` —— 探针位只进日志）。
+     *
+     * @param fileType 文件类型（14 = `sleep_state.bin` / 15 = `sleep_data.bin`）。
+     * @param stepTimeoutMs 每一步等回包的超时（默认 3 秒）。
+     * @param totalBudgetMs 整轮墙钟预算（默认 60 秒）。
+     * @return 探针报告（**每一步都有记录**：回了包 / 没回包 / 出错）。
+     */
+    suspend fun runFileTransferProbe(
+        fileType: Int = HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE,
+        stepTimeoutMs: Long = HuaweiFileTransferProbe.STEP_TIMEOUT_MS,
+        totalBudgetMs: Long = HuaweiFileTransferProbe.TOTAL_BUDGET_MS,
+    ): HuaweiFileProbeReport = frameLock.withLock {
+        val wallClock = HuaweiWallClockBudget(nowNs, totalBudgetMs)
+        val range = HuaweiFileTransferProbe.defaultRangeEpochSeconds(nowEpochMillis())
+        val steps = HuaweiFileTransferProbe.matrix(
+            fileType = fileType,
+            startEpochSeconds = range[0],
+            endEpochSeconds = range[1],
+        )
+        val results = mutableListOf<HuaweiFileProbeResult>()
+        var skipped = 0
+        for (step in steps) {
+            // ⚠⚠ **每一步之前**查墙钟 ⇒ 超了**立刻**放弃剩下的步骤（**如实记账**）
+            if (wallClock.expired()) {
+                skipped = steps.size - results.size
+                Timber.w(
+                    "wearable.huawei.probe 墙钟预算耗尽（已用 %d ms / 预算 %d ms）⇒ 放弃剩下 %d 步",
+                    wallClock.usedMs(),
+                    wallClock.budgetMs,
+                    skipped,
+                )
+                break
+            }
+            val result = runProbeStep(step, stepTimeoutMs)
+            results += result
+            // ⚠ **日志写在协程体里**（⇒ Timber 的 tag 才是 `HuaweiSession`）
+            if (result.responded) {
+                Timber.i("wearable.huawei.probe %s", result.describe())
+            } else {
+                Timber.w(
+                    "wearable.huawei.probe %s（目的：%s）%s",
+                    result.describe(),
+                    step.purpose,
+                    result.error?.let { "错误：$it" } ?: "",
+                )
+            }
+        }
+        val report = HuaweiFileProbeReport(
+            results = results,
+            budgetExceeded = wallClock.expired(),
+            skipped = skipped,
+        )
+        // ⚠⭐ **自证日志**：一跑就知道「哪几条通了」
+        Timber.i(
+            "wearable.huawei.probe 结束：回包 %d / %d 条 ⇒ %s",
+            report.respondedIds.size,
+            steps.size,
+            report.respondedIds.toString(),
+        )
+        report
+    }
+
+    /**
+     * **跑探针的一步**（**不得崩**：任何异常都只记日志）。
+     *
+     * @param step 这一步。
+     * @param timeoutMs 等回包的超时。
+     */
+    private suspend fun runProbeStep(
+        step: HuaweiFileTransferProbe.Step,
+        timeoutMs: Long,
+    ): HuaweiFileProbeResult {
+        var error: String? = null
+        var responded = false
+        var responseCommand: Int? = null
+        var responseHex: String? = null
+        try {
+            sendCommand(step.command, step.payload)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "发送失败：${e.message}"
+        }
+        if (error == null) {
+            val reply = awaitProbeResponseOrNull(step.command, timeoutMs)
+            if (reply != null) {
+                responded = true
+                responseCommand = reply.command
+                responseHex = reply.payload.take(PROBE_RAW_HEX_DUMP_BYTES).toByteArray().toHex()
+            }
+        }
+        return HuaweiFileProbeResult(
+            id = step.id,
+            command = step.command,
+            payloadHex = step.payloadHex,
+            purpose = step.purpose,
+            responded = responded,
+            responseCommand = responseCommand,
+            responseHex = responseHex,
+            error = error,
+        )
+    }
+
+    /**
+     * **等探针那一步的回包**（**任何命令都算** —— 探针要的是「表有没有反应」）。
+     *
+     * ⚠ 与 [awaitAnyResponseOrNull] 的区别：**不筛命令字** ⇒
+     * 就算表回的是**别的命令**（例如它用 `0x0A05` 应答）⇒ 也**算「有回包」**
+     * ⇒ ⇒ **这才是「表到底认不认这条命令」的判决实验**。
+     *
+     * ⚠ **日志一条都不打**（写在 lambda 里 ⇒ Timber 的 tag 会变成合成类 ⇒ logcat 抓不到）。
+     *
+     * @param expectedCommand 期望的命令字（**仅用于日志标签**）。
+     * @param timeoutMs 等回包的超时。
+     * @return 回包；**没等到 ⇒ null**。
+     */
+    private suspend fun awaitProbeResponseOrNull(
+        expectedCommand: Int,
+        timeoutMs: Long,
+    ): HuaweiPendingResponse? = try {
+        deadline.within(timeoutMs, "probe=%04x".format(expectedCommand)) {
+            var found: HuaweiPendingResponse? = null
+            while (found == null) {
+                val frame = channel.readFrame()
+                val decrypted = decryptIfNeeded(frame) ?: return@within null
+                respondedCommands += frame.command
+                found = HuaweiPendingResponse(
+                    command = frame.command,
+                    payload = responsePayload(decrypted, frame.command),
+                    skipped = emptyList(),
+                )
+            }
+            found
+        }
+    } catch (e: CancellationException) {
+        // ⚠⚠ **取消必须原样透传**（上层取消 / 整串 deadline 到点）⇒ 绝不当成「超时」
+        throw e
+    } catch (e: Exception) {
+        // 通道断开 / 读帧异常 ⇒ 视同「没有响应」（**不崩**）
+        null
+    }
+
+    /**
+     * ⭐⭐ **切「文件名命令」（`0x0A01`）这个开关**（**不用改代码就能切**）。
+     *
+     * ## ⚠ 为什么需要它
+     *
+     * 明天真机**只有一次机会**（要连表 + 点亮屏幕）⇒ ⇒ 必须能**当场**切流程：
+     *
+     * - 探针显示「表认 `0x0A01`、且必须先发」⇒ ⇒ **打开这个开关**即可；
+     * - 探针显示「表不认 `0x0A01`」⇒ ⇒ **保持关**（= 官方睡眠路径）。
+     *
+     * ⚠ **只影响之后的取文件**（已发出的命令改不了）⇒ ⇒ 建议在**取文件之前**切。
+     *
+     * @param enabled `true` = 发 `0x0A01`（上一版流程）；`false` = 不发（官方睡眠路径）。
+     */
+    fun setFileNameCommandEnabled(enabled: Boolean) {
+        fileNameCommandEnabled = enabled
+        Timber.i(
+            "wearable.huawei.file 文件名命令开关=%s ⇒ 流程：%s",
+            if (enabled) "开" else "关",
+            HuaweiFileTransfer.commandSequenceLabel(enabled),
+        )
+    }
+
     /** 文件传输的**本体**（**调用方已持有独占锁**）。 */
     private suspend fun fetchFileRound(
         fileType: Int,
@@ -824,25 +1051,16 @@ class HuaweiSession(
         //   而定时线程也可能被第三方 SDK 卡住 ⇒ 必须再有一条**只读时钟**的兜底。
         val wallClock = HuaweiWallClockBudget(nowNs, totalBudgetMs)
 
-        // ① 0x0A01 取文件（⚠ 响应形态未确证 ⇒ **只记原始字节**）
-        Timber.i("wearable.huawei.file tx cmd=0a01 type=%d", fileType)
-        val fileReply = requestAndAwait(
-            command = HuaweiFileTransfer.COMMAND_GET_FILE,
-            payload = HuaweiFileTransfer.getFilePayload(fileType),
-            timeoutMs = responseTimeoutMs,
+        // ⚠⚠⚠ **这一轮走的是哪条流程**（**真机一眼就能知道有没有发 `0x0A01`**）
+        //   ⇒ 例：`wearable.huawei.file 流程：0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06（文件名命令=关）`
+        Timber.i(
+            "wearable.huawei.file 流程：%s",
+            HuaweiFileTransfer.commandSequenceLabel(fileNameCommandEnabled),
         )
-        if (fileReply == null) {
-            // ⚠⚠ **不中断这一轮** —— 这一步只是「探路」（表侧可能不认这条命令，
-            //   也可能只是**载荷没对上**）⇒ ⇒ **继续往下走**（`0x0A02` / `0x0A03` 才带关键判据）
-            Timber.w(
-                "wearable.huawei.file cmd=0a01 无响应 ⇒ 不中断（继续试 0a02 / 0a03）type=%d",
-                fileType,
-            )
-        } else {
-            Timber.i("wearable.huawei.file rx cmd=0a01 raw=%s", fileReply.payload.toHex())
-        }
 
-        // ② 0x0A02 取传输参数
+        // ① ⭐ 0x0A02 取传输参数（**官方时序的第一条** —— `muw.java:198-213`）
+        //   ⚠⚠ **2026-11-20 复核**：官方睡眠路径就是**先握手（0x0A02）**再问文件
+        //   ⇒ ⇒ **必须打头**（上一版是 0x0A01 打头 ⇒ 表侧可能直接忽略后面所有命令）。
         Timber.i("wearable.huawei.file tx cmd=0a02 type=%d", fileType)
         val paramReply = requestAndAwait(
             command = HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
@@ -869,6 +1087,33 @@ class HuaweiSession(
         }
         // ⚠⚠ **协议版本串一路透传**到 `0x0A04`（含 "AW" ⇒ 那条命令**不带 offset / len**）
         val protocolVersion = params?.protocolVersion
+
+        // ② 0x0A01 取文件（⚠⚠ **官方睡眠路径不发这条** ⇒ **默认不发**）
+        //   ⚠ 开关**开**时才发（= 上一版行为：顺带验一下「表认不认这条命令」）。
+        //   ⚠ 响应形态未确证 ⇒ **只记原始字节**；**没回包也不中断**（后面 `0x0A03` 才带关键判据）。
+        if (fileNameCommandEnabled) {
+            Timber.i("wearable.huawei.file tx cmd=0a01 type=%d", fileType)
+            val fileReply = requestAndAwait(
+                command = HuaweiFileTransfer.COMMAND_GET_FILE,
+                payload = HuaweiFileTransfer.getFilePayload(fileType),
+                timeoutMs = responseTimeoutMs,
+            )
+            if (fileReply == null) {
+                // ⚠⚠ **不中断这一轮** —— 这一步只是「探路」（表侧可能不认这条命令，
+                //   也可能只是**载荷没对上**）⇒ ⇒ **继续往下走**（`0x0A03` 才带关键判据）
+                Timber.w(
+                    "wearable.huawei.file cmd=0a01 无响应 ⇒ 不中断（继续试 0a03）type=%d",
+                    fileType,
+                )
+            } else {
+                Timber.i("wearable.huawei.file rx cmd=0a01 raw=%s", fileReply.payload.toHex())
+            }
+        } else {
+            // ⚠⚠ **默认**：**不发** `0x0A01`（官方睡眠路径没有它 ⇒ 少发一条表侧不认的命令）
+            Timber.i(
+                "wearable.huawei.file 跳过 cmd=0a01（官方睡眠路径不发这条；文件名命令=关）",
+            )
+        }
 
         // ③ 0x0A03 查文件信息（⭐ **size > 0 就是「表里有这个文件」的铁证**）
         Timber.i("wearable.huawei.file tx cmd=0a03 name=%s", fileName)
@@ -2170,6 +2415,14 @@ class HuaweiSession(
          * ⇒ ⇒ **只能靠真机的原始字节定死** ⇒ ⇒ **前缀 64 字节就够**（够看出有没有头）。
          */
         const val FILE_RAW_HEX_DUMP_BYTES: Int = 64
+
+        /**
+         * **探针回包的 hex dump 长度**（字节）。
+         *
+         * ⚠ **探针只要「有没有回包 + 前几个字节」** ⇒ 64 字节足够
+         * ⇒ ⇒ **不打整个回包**（避免日志刷屏 / 泄隐私）。
+         */
+        const val PROBE_RAW_HEX_DUMP_BYTES: Int = 64
 
         /**
          * IV 随机源（**进程内共享**；[SecureRandom] 每次新建开销大）。

@@ -45,42 +45,70 @@ class HuaweiFileTransferTest {
     }
 
     @Test
-    fun `0x0A02 的载荷是官方那两个 TLV`() {
-        // ⚠⚠ 官方 `muc.java:298-311`：`put(new byte[]{6, 1, 2}).put(new byte[]{7, 1, 3})`
-        //   ⇒ **官方载荷 = `06 01 02` + `07 01 03`**（6 字节、**两个 TLV**）
-        assertArrayEquals(hex("060102070103"), HuaweiFileTransfer.transferParamPayload())
-        // ⚠⚠ **反向断言**：不是上一版那个「单个 TLV `06 01 01`」
-        assertFalse(HuaweiFileTransfer.transferParamPayload().contentEquals(hex("060101")))
-        // ⚠ 两个值**官方无命名** ⇒ 可注入 ⇒ 真机回 100006 时一个一个换
+    fun `0x0A02 的载荷默认是睡眠变体的 06 01 01`() {
+        // ⚠⚠ **官方睡眠路径**（`DetailSleepUtil` = `mpu.java:599`）：
+        //   `ego.e(6) + ego.e(1) + ego.e(1)` ⇒ **`06 01 01`**（**一个** TLV）
+        assertArrayEquals(hex("060101"), HuaweiFileTransfer.transferParamPayload())
+        // ⚠⚠ **反向断言**：**不是** DFX 故障包路径那两个 TLV（上一版取错了路径）
+        assertFalse(HuaweiFileTransfer.transferParamPayload().contentEquals(hex("060102070103")))
+        // ⚠ 三个官方变体**都**可注入（探针 P1 / P2 / P7 各发一种）
+        assertArrayEquals(
+            hex("060101"),
+            HuaweiFileTransfer.transferParamPayload(HuaweiFileTransfer.HuaweiTransferParamVariant.SLEEP),
+        )
+        assertArrayEquals(
+            hex("060102070103"),
+            HuaweiFileTransfer.transferParamPayload(HuaweiFileTransfer.HuaweiTransferParamVariant.DFX),
+        )
+        assertArrayEquals(
+            ByteArray(0),
+            HuaweiFileTransfer.transferParamPayload(HuaweiFileTransfer.HuaweiTransferParamVariant.EMPTY),
+        )
+        // ⚠ DFX 形态的两个值**仍然可注入**（真机回 100006 时一个一个换）
         assertArrayEquals(
             hex("060100070103"),
-            HuaweiFileTransfer.transferParamPayload(request = 0x00),
+            HuaweiFileTransfer.transferParamPayload(
+                request = 0x00,
+                request2 = HuaweiFileTransfer.DEFAULT_TRANSFER_PARAM_REQUEST_2,
+            ),
         )
         assertArrayEquals(
             hex("060102070100"),
-            HuaweiFileTransfer.transferParamPayload(request2 = 0x00),
+            HuaweiFileTransfer.transferParamPayload(
+                request = HuaweiFileTransfer.DEFAULT_TRANSFER_PARAM_REQUEST,
+                request2 = 0x00,
+            ),
         )
     }
 
     @Test
-    fun `0x0A03 的载荷里文件名是 hex 编码的`() {
+    fun `0x0A03 的文件名默认是原始字节 官方口径`() {
+        // ⚠⚠ **官方口径**（`muw.java:252-258`）：整条载荷先拼 hex 串、最后 `ego.a(str)`
+        //   转回**原始字节** ⇒ `sleep_state.bin` ⇒ **15 个原始字节**，长度字段 `0x0F` = 15
         val payload = HuaweiFileTransfer.fileInfoPayload(HuaweiFileTransfer.FILE_NAME_SLEEP_STATE)
 
-        // ⚠⚠ 官方 `muw.java:245-264`：`ego.c(str)` = **hex 串**（长度 = 字节数 × 2）
-        //   ⇒ `sleep_state.bin` ⇒ `736c6565705f73746174652e62696e`（**30 个字符**）
-        //   ⇒ TLV = `01` + **15**（= 原始字节数）+ 那 30 个 hex 字符
-        val expectedHex = "736c6565705f73746174652e62696e"
-        assertEquals(30, expectedHex.length)
-        assertArrayEquals(hex("010f") + expectedHex.toByteArray(Charsets.US_ASCII), payload)
-        assertEquals(2 + 30, payload.size)
-        // ⚠⚠ **反向断言**：**不是**原始 UTF-8 字节
-        assertFalse(
-            payload.contentEquals(
-                hex("010f") + "sleep_state.bin".toByteArray(Charsets.UTF_8),
-            ),
+        assertArrayEquals(hex("010f") + "sleep_state.bin".toByteArray(Charsets.UTF_8), payload)
+        assertEquals(2 + 15, payload.size)
+        // ⚠⚠ **TLV 自洽**：长度字段 == 值的字节数 ⇒ `HuaweiTlvCodec` 能直接解
+        val tlvs = HuaweiTlvCodec.parse(payload)!!
+        assertEquals(1, tlvs.size)
+        assertEquals(0x01, tlvs[0].tag)
+        assertArrayEquals("sleep_state.bin".toByteArray(Charsets.UTF_8), tlvs[0].value)
+        // ⚠ **HEX 变体完整保留**（= 本仓上一版；探针 P6 要发）⇒ 值是 30 个 hex 字符
+        val hexVariant = HuaweiFileTransfer.fileInfoPayload(
+            HuaweiFileTransfer.FILE_NAME_SLEEP_STATE,
+            HuaweiFileTransfer.HuaweiFileNameEncoding.HEX,
         )
-        // ⚠ 大小写：默认**小写**（官方 `ego.a(byte[])` 没导出 ⇒ 未确证）
-        assertEquals(expectedHex, HuaweiFileTransfer.encodeFileNameHex("sleep_state.bin"))
+        assertArrayEquals(
+            hex("010f") + "736c6565705f73746174652e62696e".toByteArray(Charsets.US_ASCII),
+            hexVariant,
+        )
+        assertEquals(2 + 30, hexVariant.size)
+        // ⚠ hex 串本身（工具函数）不变
+        assertEquals(
+            "736c6565705f73746174652e62696e",
+            HuaweiFileTransfer.encodeFileNameHex("sleep_state.bin"),
+        )
     }
 
     @Test
@@ -120,7 +148,8 @@ class HuaweiFileTransferTest {
         assertArrayEquals(HuaweiFileTransfer.fileInfoPayload(fileName), awVersion)
         // ⚠⚠ **反向断言**：AW 分支下**没有** offset / len 那两个 TLV
         assertFalse(awVersion.contentEquals(noVersion))
-        assertEquals(2 + 2 * fileName.length, awVersion.size)
+        // ⚠ **官方口径**（RAW）：文件名是**原始字节** ⇒ 载荷 = `01 <len>` + 文件名
+        assertEquals(2 + fileName.length, awVersion.size)
         assertTrue(parseBlockRequest(awVersion).isEmpty())
         // ⚠ 判读规则本身
         assertTrue(HuaweiFileTransfer.shouldIncludeOffsetAndLength(null))
@@ -356,20 +385,23 @@ class HuaweiFileTransferTest {
         assertTrue(result.complete)
         assertArrayEquals(fileBytes, result.bytes)
         assertEquals(HuaweiFileTransfer.ERROR_SUCCESS, result.errorCode)
-        // ⚠ 时序：0x0A01 → 0x0A02 → 0x0A03 → 0x0A04 × N → 0x0A06
+        // ⚠ 时序（**官方睡眠路径**，默认**不发 `0x0A01`**）：0x0A02 → 0x0A03 → 0x0A04 × N → 0x0A06
+        //   ⇒ ⚠⚠ **`0x0A02` 必须打头**（官方 `muw.java:198-213`）
         assertEquals(
             listOf(
-                HuaweiFileTransfer.COMMAND_GET_FILE,
                 HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
                 HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+                HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
             ),
             channel.requests.map { it.first }.distinct().take(3),
         )
+        // ⚠⚠ **默认不发 `0x0A01`**（官方睡眠路径没有它 ⇒ 少发一条表侧不认的命令）
+        assertFalse(channel.requests.any { it.first == HuaweiFileTransfer.COMMAND_GET_FILE })
         assertEquals(HuaweiFileTransfer.COMMAND_TRANSFER_END, channel.requests.last().first)
     }
 
     @Test
-    fun `会话发出的 0x0A02 载荷是官方那两个 TLV`() = runTest {
+    fun `会话发出的 0x0A02 载荷是睡眠变体的 06 01 01`() = runTest {
         val channel = SleepFileChannel(ByteArray(32))
         val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
 
@@ -378,7 +410,9 @@ class HuaweiFileTransferTest {
         val paramRequest = channel.requests
             .first { it.first == HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM }
             .second
-        assertArrayEquals(hex("060102070103"), paramRequest)
+        assertArrayEquals(hex("060101"), paramRequest)
+        // ⚠⚠ **顺序**：`0x0A02` 必须是**第一条**（官方时序）
+        assertEquals(HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM, channel.requests.first().first)
     }
 
     @Test
@@ -601,15 +635,24 @@ private fun hex(text: String): ByteArray {
 /**
  * **从 `0x0A04` 的请求载荷里解出 offset / len 那两个 TLV**。
  *
- * ⚠⚠ **不能**用 [HuaweiTlvCodec.parse] —— 文件名那个 TLV 的**长度字段与值的长度对不上**
- * （官方口径：长度 = **原始字节数**，值 = 2 倍长的 hex 串）⇒ 通用 TLV 解析会**错位**。
+ * ⚠ **文件名那个 TLV 现在是自洽的**（默认 **RAW** ⇒ 长度字段 == 值长度）
+ * ⇒ ⇒ **通用 TLV 解析就能用**。
  *
- * ⇒ ⇒ 这里**按 hex 字符扫**（文件名后面那两个 TLV 的 tag `0x02` / `0x03` 不是 hex 字符）。
+ * ⚠⚠ **但 HEX 变体（上一版的写法）不自洽**（长度字段 15 / 值 30 个 hex 字符）
+ * ⇒ ⇒ 保留一条「按 hex 字符扫」的兜底路径（探针 / 变体测试用）。
  *
  * @param payload `0x0A04` 的请求明文载荷。
  * @return offset / len 两个 TLV（**AW 分支 ⇒ 空列表**）。
  */
 private fun parseBlockRequest(payload: ByteArray): List<HuaweiTlv> {
+    // ① 官方口径（RAW）：**TLV 自洽** ⇒ 通用解析 ⇒ 只留 offset / len 那两个
+    val parsed = HuaweiTlvCodec.parse(payload)
+    if (parsed != null) {
+        val offsetAndLen = parsed.filter { it.tag == 0x02 || it.tag == 0x03 }
+        // ⚠ 「只滤掉了文件名那一个」⇒ 才说明解对了
+        if (offsetAndLen.size == parsed.size - 1) return offsetAndLen
+    }
+    // ② 兜底（HEX 变体）：文件名是 hex 字符 ⇒ 长度字段与值长度对不上 ⇒ 按 hex 字符扫
     var offset = 2 // ⚠ tag(1B) + len(1B)
     while (offset < payload.size && isHexDigit(payload[offset])) offset++
     val rest = payload.copyOfRange(offset, payload.size)
@@ -634,10 +677,13 @@ private class LogCapture : Timber.Tree() {
 /**
  * **假通道**：模拟表侧的文件传输（`0x0A01` / `0x0A02` / `0x0A03` / `0x0A04` → `0x0A05`）。
  *
+ * ⚠ **internal**（不是 `private`）⇒ 同模块的别的测试文件也能用
+ * （`HuaweiFileTransferFlowSwitchTest` 要用它断言**两条流程**的命令顺序）。
+ *
  * ⚠ **与生产实现同一条路**：[HuaweiCryptoChannel.encrypt] / [decrypt]
  *   ⇒ 测的是「真发出去的那一帧」，不是「自己拼的字节」。
  */
-private class SleepFileChannel(
+internal class SleepFileChannel(
     /** 表侧那个文件的**内容**。 */
     private val fileBytes: ByteArray,
     /** 每块多少字节（= 一次 `0x0A04` 申请多少）。 */

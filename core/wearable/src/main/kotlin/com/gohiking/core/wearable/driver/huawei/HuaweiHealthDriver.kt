@@ -162,6 +162,8 @@ class HuaweiHealthDriver(
                 deadline = deadline,
                 // ⚠ 睡眠文件等**原始字节**的落盘目录（**null = 只进日志**）
                 fileOutputDir = fileOutputDir,
+                // ⚠⚠ **「文件名命令」（`0x0A01`）发不发**（**默认关** = 官方睡眠路径）
+                fileNameCommandEnabled = fileNameCommandEnabled,
             )
             // ⚠ **关联收尾**：握手只完成认证；不发这串命令，手表会一直停在
             //   「打开华为运动健康，扫描手表上的二维码添加设备」的配对界面。
@@ -262,6 +264,32 @@ class HuaweiHealthDriver(
             val supportsMaintenance =
                 official?.caps?.get(HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY) == true
             if (supportsMaintenance) {
+                // ⚠⭐⭐ **文件传输探针**（2026-11-20 新增）—— **一次真机运行就能定论**
+                //   「表到底认哪条命令 / 哪个载荷」（2026-11-19 六条命令一条都没回包）。
+                //   ⚠ **每个进程只跑一次**（⇒ 不拖慢日常连接）⇒ 真机复测时**重启 App**即可再跑。
+                //   ⚠⚠ **绝不影响正式流程**：探针跑完（或放弃）**照样**走下面的正式下载。
+                if (fileTransferProbeEnabled && fileTransferProbeRan.compareAndSet(false, true)) {
+                    var probed: HuaweiFileProbeReport? = null
+                    try {
+                        probed = deadline.within(
+                            HuaweiFileTransferProbe.TOTAL_BUDGET_MS + FILE_FETCH_GUARD_MS,
+                            "文件传输探针",
+                        ) {
+                            session.runFileTransferProbe()
+                        }
+                    } catch (e: CancellationException) {
+                        // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "wearable.huawei.fail 文件传输探针失败（不阻断连接）")
+                    }
+                    // ⚠⭐ **自证日志**：一跑就知道「哪几条通了」
+                    Timber.i(
+                        "wearable.huawei.probe 汇总：回包 %s（预算耗尽=%s）",
+                        probed?.respondedIds?.toString() ?: "-",
+                        probed?.budgetExceeded?.toString() ?: "-",
+                    )
+                }
                 for (fileType in SLEEP_FILE_TYPES) {
                     var fetched: HuaweiFileFetchResult? = null
                     try {
@@ -387,6 +415,39 @@ class HuaweiHealthDriver(
          * ⇒ 这一层只在会话层**整个卡死**时才生效（**兜底**，不是常态）。
          */
         const val FILE_FETCH_GUARD_MS: Long = 5_000
+
+        /**
+         * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**要不要跑**。
+         *
+         * ⚠⚠ **默认 `true`** —— 2026-11-19 真机：**六条命令一条都没回包**
+         * ⇒ ⇒ 需要**一次真机运行就能定论** ⇒ ⇒ 探针**默认开**。
+         *
+         * ⚠ **每个进程只跑一次**（见 [fileTransferProbeRan]）⇒ 不拖慢日常连接
+         * ⇒ ⇒ 真机复测时**重启 App**即可再跑一次。
+         *
+         * ⚠⚠ **定论之后**请把它改成 `false`（⇒ 正式流程不再被探针占用通道）。
+         */
+        var fileTransferProbeEnabled: Boolean = true
+
+        /**
+         * ⭐⭐ **「文件名命令」（`0x0A01`）要不要发** —— **运行时开关**（**默认关**）。
+         *
+         * ## ⚠⚠ **默认关 = 官方睡眠路径**
+         *
+         * 官方睡眠路径的真实时序 = `0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`
+         * ⇒ ⇒ **官方不发 `0x0A01`** ⇒ ⇒ **多发一条表侧不认的命令 ⇒ 可能打断维护态**
+         * ⇒ ⇒ 正式流程**默认不发**（= 与官方逐条一致）。
+         *
+         * ⚠ **明天真机若探针显示「必须先发 `0x0A01`」⇒ ⇒ 把这个改成 `true` 即可**
+         * （或在会话上 [HuaweiSession.setFileNameCommandEnabled] ⇒ **不用改代码就能切**）。
+         */
+        var fileNameCommandEnabled: Boolean = HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT
+
+        /**
+         * **文件传输探针**这个进程**跑过了没**（**原子** ⇒ 并发连接也只跑一次）。
+         */
+        private val fileTransferProbeRan: java.util.concurrent.atomic.AtomicBoolean =
+            java.util.concurrent.atomic.AtomicBoolean(false)
     }
 }
 

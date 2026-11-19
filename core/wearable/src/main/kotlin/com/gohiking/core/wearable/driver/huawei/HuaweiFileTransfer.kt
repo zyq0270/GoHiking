@@ -31,45 +31,114 @@ import java.io.File
  *
  * | 命令字 | 作用 | 请求载荷 | 响应 |
  * |---|---|---|---|
- * | `0x0A01` | 取文件 | `TLV(0x0F)` = 文件类型（**2B BE**） | ⚠ 形态未确证 ⇒ 只记原始字节 |
- * | `0x0A02` | 取传输参数 | **两个 TLV**：`TLV(0x06)`=1B + `TLV(0x07)`=1B | `0x01`=协议版本(str) `0x02`=断点续传(bool) `0x03`=单次传输单元大小 `0x04`=单次最大申请数据大小 `0x05`=等待超时(ms) |
- * | `0x0A03` | 查文件信息 | `TLV(0x01)` = **文件名的 hex 串**（长度字段 = **原始字节数**） | `0x02`=总大小(long) `0x03`=CRC(long) |
- * | `0x0A04` | 请求文件数据块 | `TLV(0x01)`=文件名(hex) `TLV(0x02)`=offset(4B BE) `TLV(0x03)`=len(4B BE) | ack = `[errorCode, applyOffset]` |
+ * | `0x0A01` | 取文件（⚠ **官方睡眠路径其实不发这条** ⇒ 见「官方时序」） | `TLV(0x0F)` = 文件类型（**2B BE**） | ⚠ 形态未确证 ⇒ 只记原始字节 |
+ * | `0x0A02` | 取传输参数（⭐ **官方第一条**） | ⚠ **三个官方变体**（见 [HuaweiTransferParamVariant]） | `0x01`=协议版本(str) `0x02`=断点续传(bool) `0x03`=单次传输单元大小 `0x04`=单次最大申请数据大小 `0x05`=等待超时(ms) |
+ * | `0x0A03` | 查文件信息 | `TLV(0x01)` = **文件名（原始字节）** | `0x02`=总大小(long) `0x03`=CRC(long) |
+ * | `0x0A04` | 请求文件数据块 | `TLV(0x01)`=文件名 `TLV(0x02)`=offset(4B BE) `TLV(0x03)`=len(4B BE) | ack = `[errorCode, applyOffset]` |
  * | `0x0A05` | 文件数据块 | — | ⚠ **不是 TLV**：`[index:1B][data…]` |
  * | `0x0A06` | 传输结束 | `TLV{01 01 01}` | — |
  *
- * ## 官方出处（反编译；⚠ **2026-11-20 已在本机二次核验**）
+ * ## ⭐ 官方时序（**2026-11-20 在本机反编译源二次核验**）
  *
  * ⚠ **官方源就在本机**：`C:\Users\hxzha\.local\share\android-reverse\cases\20261118-huawei-watch\
  * 02-decompiled\jadx\classes11\sources\defpackage\`
- * （⚠ `ego.java` **没被导出** ⇒ 它的字节宽度只能从**调用点**反推）。
+ * （⚠ `ego.java` / `mnx.java` / `myo.java` **没被导出** ⇒ 它们的字节宽度只能从**调用点**反推）。
  *
- * - `0x0A01`：`muc.java:349-356`（`{15, 2, hi, lo}` = TLV(0x0F) + 2B BE 文件类型）；
- *   睡眠路径见 `muw.java:177-196`；时间区间见 `nic.java:240-246`（**可选**变量）；
- * - `0x0A02`：**载荷**见 `muc.java:298-311`（**两个 TLV**：`06 01 02` + `07 01 03`）；
- *   **响应字段**见 `nbs.java:188-211` + `muw.java:215-243`（⚠ **max 为 0 ⇒ 默认 732**）；
- * - `0x0A03`：**载荷**见 `muw.java:245-264`（⚠ **文件名是 hex 串**）；
- *   响应字段（总大小 / CRC）见 `nbs.java:230-253`；
- * - `0x0A04`：**载荷**见 `muw.java:291-323`（⚠ **协议版本含 "AW" ⇒ 不带 offset / len**）
- *   / `muc.java:478-504`；ack 见 `nbs.java:266-277` + `nbs.java:58-76`；
- * - `0x0A05`：**分片格式**见 `nbs.java:299-315`（⚠ **index 在第 3 个字节** ⇒ 前面有 2 字节头）；
- *   重组见 `mub.java:862-904`；
- * - `0x0A06`：`muc.java:250-261`（`{1, 1, 1}`）；
- * - 错误码表：`muc.java:124-155`。
+ * ### 睡眠路径（`muw` = `HwFileTransferTaskAw70Manager`）的真实时序
  *
- * ## ⚠ 「时间区间」怎么传 —— **不传**（**这一层是有理由的**）
+ * ```
+ * 0x0A02 取传输参数（maintParametersCommand）
+ *   → 回包（Handler what=2 ⇒ nbs.j() ⇒ nbu）
+ *   → Handler what=14 ⇒ muw.l() ⇒
+ * 0x0A03 查文件信息（**按文件名**）
+ *   → 回包（Handler what=3 ⇒ nbs.g() ⇒ nbv）⇒
+ * 0x0A04 请求块 → 回包 0x0A04 ack（what=4）/ 0x0A05 分片（what=5）⇒ 循环
+ *   → 收满 ⇒
+ * 0x0A06 传输结束（transferFileEndProcess）
+ * ```
  *
- * 官方**睡眠路径**（`muw` = `HwFileTransferTaskAw70Manager`）的 `0x0A01` **只发文件类型**
- * （`muw.java:177-196`）⇒ ⇒ **区间不是取睡眠文件的必要参数**。
+ * 逐条出处：
  *
- * ⚠ **带区间的是 DFX 路径**（`muc` = `HwFileTransferTaskManagerPart`）：
- * `muc.d(int,int,…)` `muc.java:196-211`、`muc.b(int,int,…)` `muc.java:213-231`、
- * `muc.a(int,int,…)` `muc.java:233-248` ⇒ 那三个方法拼的是
- * `02 01 04 …` / `07 01 …` / `09 02 …` 之类的**别的 TLV 组合**（**不是**睡眠路径那一套）
- * ⇒ ⇒ **我们走睡眠路径 ⇒ 不带区间**（⚠ 那一对变量的**字节布局未确证** ⇒ 不猜）。
+ * | 步 | 官方代码 | 出处 |
+ * |---|---|---|
+ * | `0x0A02` | `muw.j()` → `maintenaceInterface.maintParametersCommand()` | `muw.java:198-213` |
+ * | `0x0A02` 载荷（睡眠） | `ego.e(6) + ego.e(1) + ego.e(1)` ⇒ **`06 01 01`** | `mpu.java:594-604` |
+ * | `0x0A02` 载荷（DFX） | `{6,1,2}` + `{7,1,3}` ⇒ **`06 01 02 07 01 03`** | `muc.java:298-311` |
+ * | `0x0A02` 载荷（通用） | **不设载荷** ⇒ **空** | `mpz.java:987-994` |
+ * | `0x0A03` | `muw.b(String)`（`ego.c` → hex → `ego.a` → **原始字节**） | `muw.java:245-264` |
+ * | `0x0A04` | `muw.c(String,int,int)`（⚠ 版本含 "AW" ⇒ 不带 offset / len） | `muw.java:291-323` |
+ * | `0x0A05` | `nbs.h(byte[])`（⚠ **index 在第 3 个字节** ⇒ 前面有 2 字节帧头） | `nbs.java:299-315` |
+ * | `0x0A06` | `transferFileEndProcess()` ⇒ **`01 01 01`** | `mpu.java:606-616` / `muc.java:250-261` |
  *
- * ⚠ 若真机回 `100006`（参数错）⇒ 说明表侧要区间 ⇒ 届时**再**按 DFX 路径那一对
- * 变量补上（⚠ 未确证 ⇒ 不猜）。
+ * ### ⚠⚠ **`0x0A01` 在官方睡眠路径里**根本不发**
+ *
+ * `muw.java:177-196` 的 `muw.c(int i)`（`0x0A01`）**只在 DFX 分支**被调用
+ * （`muw.java:132`：`c(transferFileInfo.getDfxLogType())`）
+ * ⇒ ⇒ **睡眠分支的官方时序里没有 `0x0A01`**。
+ *
+ * ⇒ ⇒ 我们**保留** `0x0A01`（编排层明确要求：它能顺带验出「表认不认这条命令」），
+ * 但**必须排在 `0x0A02` 之后**（官方就是先握手再问文件）。
+ *
+ * ⚠⚠ **2026-11-20 再定**：**正式流程默认不发它**（开关 [FILE_NAME_COMMAND_ENABLED_DEFAULT] = **关**）
+ * ⇒ ⇒ 正式流程 = `0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`
+ * ⇒ ⇒ **与官方睡眠路径逐条一致**（少发一条表侧不认的命令 ⇒ 不打断维护态）
+ * ⇒ ⇒ 开关「开」时 = 上一版行为（`0x0A02` → `0x0A01` → `0x0A03` → …）⇒ **完整保留**。
+ *
+ * ### ⚠⚠ **文件名是「原始字节」，不是 hex 串**（**2026-11-20 复核推翻了上一版的结论**）
+ *
+ * 官方把**整条载荷先拼成 hex 串、最后一次性 `ego.a(str)` 转回字节**
+ * （`muw.java:252-258`）：
+ *
+ * ```java
+ * String strC = ego.c(str);                                   // 文件名 → hex 串（30 字符）
+ * String str2 = ego.e(1) + ego.e(strC.length() / 2) + strC;   // "01" + "0f" + hex 串
+ * deviceCommand.setDataContent(ego.a(str2));                  // hex 串 → **原始字节**
+ * ```
+ *
+ * - `ego.c(String)` = **文本 → hex 串**；`ego.a(String)` = **hex 串 → 字节**
+ *   （⚠ 由 `nic.java:221` 的 `ego.a(ego.e(i))`（1 字节值 ⇒ 1 字节）反证）；
+ * - ⇒ **载荷里的文件名是 15 个原始字节**（`sleep_state.bin`），
+ *   **长度字段 `0x0F` 正好等于 15** ⇒ **TLV 自洽**。
+ *
+ * ⚠⚠ **上一版（本仓改之前）发的是 hex 字符本身（30 个 ASCII 字节）**
+ * ⇒ 长度字段说 15、值却有 30 字节 ⇒ **TLV 不自洽** ⇒ **表侧很可能直接丢弃**
+ * ⇒ ⇒ **这是「表一条都不回包」的头号嫌疑之一**。
+ *
+ * ⇒ ⇒ 文件名编码做成**开关**（[HuaweiFileNameEncoding]）：默认 **RAW（官方）**，
+ * **HEX**（上一版）保留 ⇒ 探针两条都发 ⇒ 真机一跑就能定死。
+ *
+ * ### ⚠⚠ **`ego.e(int)` 是 1 字节**（⇒ 文件类型只有 1 字节的官方怪写法）
+ *
+ * 由 `mbt.java:176-200` 的**缓冲区大小对账**反证：`ego.e(int)` 必须产出 **1 字节**
+ * （否则 `ByteBuffer.allocate(length2)` 装不下）⇒ ⇒ 官方 `muw.java:191`
+ * 的 `ego.e(15) + ego.e(2) + ego.e(i)` 在 `i = 14` 时是 **`0F 02 0E`**
+ * （⚠ **长度字段说 2、值只有 1 字节** ⇒ 官方自身不自洽）。
+ *
+ * ⚠ 而 `muc.java:349-356`（Part 管理器）用的是 `{15, 2, hi, lo}` ⇒ **`0F 02 00 0E`**（自洽）。
+ * ⇒ ⇒ **两种都做成可注入**（[getFilePayload] 的 `fileTypeBytes` 参数）⇒ 探针两条都发。
+ *
+ * ## ⚠ 「时间区间」怎么传 —— **默认不传**（**可切换**）
+ *
+ * 官方**睡眠路径**（`muw`）的 `0x0A01` **只发文件类型**（`muw.java:177-196`）
+ * ⇒ ⇒ **区间不是取睡眠文件的必要参数** ⇒ ⇒ **默认不带**。
+ *
+ * ⚠ **带区间的是「Part / 新协议」路径**（`muc` = `HwFileTransferTaskManagerPart`）：
+ *
+ * | 方法 | 字节布局 | 出处 |
+ * |---|---|---|
+ * | `muc.d(int,int,…)` | `02 01 04` + `8F 0C` + `10 04 <start4>` + `11 04 <end4>` | `muc.java:196-211` |
+ * | `muc.a(int,int,…)` | `02 01 01` + `83 0C` + `04 04 <start4>` + `05 04 <end4>` | `muc.java:233-248` |
+ *
+ * ⚠⚠ **上一条 lane 说的「`{12, 16, 4}` 里 len=16 与只给 4 字节对不上」** —— **已解**：
+ * **`16`（0x10）是「标签」不是长度**（`12`（0x0C）才是那段容器的长度 = 12）
+ * ⇒ ⇒ 17 个字节**逐字节对得上**（`3 + 2 + 12 = 17`，与 `ByteBuffer.allocate(17)` 一致）。
+ *
+ * - `ego.i(int)` = **4 字节**（由 `muc.java:196-211` 的 17 字节对账反证）
+ *   ⇒ ⚠ **大端**（按同族 `ego.a(int)` = 2 字节大端反推；`ego.java` 没导出 ⇒ 标「推断」）；
+ * - 区间的**单位 = unix 秒**（`HwDevicePeriodRriFileManager.i()`：`currentTimeMillis() / 1000`）。
+ *
+ * ⇒ ⇒ [getFilePayloadWithTimeRange] 按 `muc.d` 的布局造（**可切换**）
+ * ⇒ ⇒ ⚠ **是否还要叠上文件类型 ⇒ 未确证** ⇒ 探针两种都发（叠 / 不叠）。
  *
  * ## ⚠ 纯逻辑 ⇒ 可 JVM 单测
  *
@@ -150,6 +219,23 @@ object HuaweiFileTransfer {
 
     /** 请求里 **文件类型**的 TLV 标签（`0x0A01`）。 */
     const val TAG_FILE_TYPE: Int = 0x0F
+
+    // ---- `0x0A01`「带时间区间」那套的标签（官方 `muc.java:196-211`）
+    //
+    // ⚠⚠ **`16`（0x10）是「标签」不是长度** —— 上一版误以为它是 len（⇒ 「len=16 与只给
+    //   4 字节对不上」）⇒ **已解**：那段容器的长度是 `12`（0x0C）⇒ 17 字节逐字节对得上。
+
+    /** 时间区间那段的**模式** TLV 标签（`0x02`；值 = `0x04`）。 */
+    const val TAG_TIME_RANGE_MODE: Int = 0x02
+
+    /** 时间区间那段的**容器** TLV 标签（`0x8F`；长度 = 12）。 */
+    const val TAG_TIME_RANGE_CONTAINER: Int = 0x8F
+
+    /** 时间区间**起点**的 TLV 标签（`0x10`；4 字节大端）。 */
+    const val TAG_TIME_RANGE_START: Int = 0x10
+
+    /** 时间区间**终点**的 TLV 标签（`0x11`；4 字节大端）。 */
+    const val TAG_TIME_RANGE_END: Int = 0x11
 
     // ---- `0x0A02` 响应里的标签
     //
@@ -249,7 +335,163 @@ object HuaweiFileTransfer {
      */
     fun isSuccess(code: Int): Boolean = code == ERROR_SUCCESS
 
+    // ------------------------------------------------------------------ 官方时序
+
+    /**
+     * ⭐ **时序 · 带「文件名命令」**（service `0x0A` 文件传输；**`0x0A02` 必须打头**）。
+     *
+     * ```
+     * 0x0A02 取传输参数 → 0x0A01 取文件 → 0x0A03 查文件信息
+     *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
+     * ```
+     *
+     * ⚠ **出处**：`muw.java:198-213`（`0x0A02` 先行）→ `muw.java:245-264`（`0x0A03`）
+     * → `muw.java:291-323`（`0x0A04`）→ `nbs.java:299-315`（`0x0A05`）
+     * → `mpu.java:606-616`（`0x0A06`）。
+     *
+     * ⚠⚠ **官方睡眠路径其实不发 `0x0A01`**（它只在 DFX 分支 `muw.java:132` 被调用）
+     * ⇒ ⇒ **默认走的是 [OFFICIAL_SLEEP_COMMAND_SEQUENCE]**（= 官方睡眠路径，**逐条一致**）
+     * ⇒ ⇒ **这条 = 开关「开」时**的那条（= 上一版的行为，**完整保留**）。
+     */
+    val OFFICIAL_COMMAND_SEQUENCE: List<Int> = listOf(
+        COMMAND_GET_TRANSFER_PARAM,
+        COMMAND_GET_FILE,
+        COMMAND_QUERY_FILE_INFO,
+        COMMAND_REQUEST_BLOCK,
+        COMMAND_FILE_BLOCK,
+        COMMAND_TRANSFER_END,
+    )
+
+    /**
+     * ⭐⭐ **官方睡眠路径的真实时序**（**没有 `0x0A01`**）。
+     *
+     * ```
+     * 0x0A02 取传输参数 → 0x0A03 查文件信息
+     *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
+     * ```
+     *
+     * ## ⚠⚠ **为什么默认走它**（2026-11-20 官方时序二次核验）
+     *
+     * - 官方睡眠路径（`muw` = `HwFileTransferTaskAw70Manager`）的 `0x0A01`（`muw.java:177-196`）
+     *   **只在 DFX 分支**被调用（`muw.java:132`）⇒ ⇒ **睡眠路径**根本**不发**它；
+     * - ⇒ 我们多发一条**表侧不认的命令** ⇒ **有可能打断维护态**
+     *   （表可能回错误码、或干脆忽略并让后续 `0x0A03` 失效）
+     *   ⇒ ⇒ **正式流程必须最贴近官方睡眠路径** ⇒ ⇒ **默认关**（见 [FILE_NAME_COMMAND_ENABLED_DEFAULT]）。
+     */
+    val OFFICIAL_SLEEP_COMMAND_SEQUENCE: List<Int> = listOf(
+        COMMAND_GET_TRANSFER_PARAM,
+        COMMAND_QUERY_FILE_INFO,
+        COMMAND_REQUEST_BLOCK,
+        COMMAND_FILE_BLOCK,
+        COMMAND_TRANSFER_END,
+    )
+
+    /**
+     * ⭐⭐ **「文件名命令」（`0x0A01`）要不要发** —— **开关的默认值 = 关**。
+     *
+     * ## ⚠⚠ **为什么默认关**（2026-11-20 官方时序二次核验）
+     *
+     * - 官方**睡眠路径**的真实时序是
+     *   **`0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`**
+     *   （**文件名在 `0x0A03` 的载荷里给**）⇒ ⇒ **官方睡眠路径不发 `0x0A01`**；
+     * - ⇒ 我们多发一条**表侧不认的命令** ⇒ **可能打断维护态**
+     *   （表可能回错误码、或干脆忽略并让后续 `0x0A03` 失效）
+     *   ⇒ ⇒ **正式流程必须最贴近官方睡眠路径** ⇒ ⇒ **默认关**。
+     *
+     * ## ⚠ **开** = **上一版的行为**（`0x0A02` → `0x0A01` → `0x0A03` → …）—— **完整保留**
+     *
+     * ⇒ 探针已覆盖它 ⇒ ⇒ **明天若探针显示「必须先发 `0x0A01`」⇒ 只改这一个默认值即可**
+     * （或运行时用 [com.gohiking.core.wearable.driver.huawei.HuaweiSession.setFileNameCommandEnabled] 切）。
+     *
+     * ⚠ **注入点**：会话的构造参数（[com.gohiking.core.wearable.driver.huawei.HuaweiSession]
+     * 的 `fileNameCommandEnabled`）⇒ 单测可注入 ⇒ 真机可运行时切。
+     */
+    const val FILE_NAME_COMMAND_ENABLED_DEFAULT: Boolean = false
+
+    /**
+     * ⭐ **正式流程的命令序列**（按开关）。
+     *
+     * | 开关 | 序列 |
+     * |---|---|
+     * | **关**（默认） | `0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`（= 官方睡眠路径） |
+     * | 开 | `0x0A02` → `0x0A01` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06` |
+     *
+     * @param fileNameCommandEnabled 「文件名命令」（`0x0A01`）要不要发。
+     * @return 命令序列（**顺序即执行顺序**）。
+     */
+    fun commandSequence(
+        fileNameCommandEnabled: Boolean = FILE_NAME_COMMAND_ENABLED_DEFAULT,
+    ): List<Int> = if (fileNameCommandEnabled) {
+        OFFICIAL_COMMAND_SEQUENCE
+    } else {
+        OFFICIAL_SLEEP_COMMAND_SEQUENCE
+    }
+
+    /**
+     * ⭐ **正式流程的命令序列**（**日志用的一行** ⇒ 真机一眼知道走的是哪条流程）。
+     *
+     * ```
+     * 0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06（文件名命令=关）
+     * ```
+     *
+     * @param fileNameCommandEnabled 「文件名命令」（`0x0A01`）要不要发。
+     * @return 一行文本（**含开关状态**）。
+     */
+    fun commandSequenceLabel(
+        fileNameCommandEnabled: Boolean = FILE_NAME_COMMAND_ENABLED_DEFAULT,
+    ): String = commandSequence(fileNameCommandEnabled)
+        .joinToString(" → ") { "0x%04X".format(it) } +
+        "（文件名命令=" + (if (fileNameCommandEnabled) "开" else "关") + "）"
+
     // ------------------------------------------------------------------ 载荷构造
+
+    /**
+     * **`0x0A02`（取传输参数）请求载荷的官方变体**。
+     *
+     * ⚠⚠ **官方有三份互不相同的实现** ⇒ **三个都做成常量** ⇒ 真机一发就能定死
+     * （探针矩阵 P1 / P2 / P7 各发一种）。
+     */
+    enum class HuaweiTransferParamVariant(
+        /** 这个变体的**稳定 id**（日志 / 单测用）。 */
+        val id: String,
+        /** 官方出处（`文件:行`）。 */
+        val source: String,
+    ) {
+        /**
+         * **睡眠路径**（`mpu` = `DetailSleepUtil`）—— **单个 TLV**。
+         *
+         * ⚠ `mpu.java:599`：`ego.e(6) + ego.e(1) + ego.e(1)` ⇒ **`06 01 01`**。
+         */
+        SLEEP("sleep", "mpu.java:594-604"),
+
+        /**
+         * **DFX 故障包路径**（`muc` = `HwFileTransferTaskManagerPart`）—— **两个 TLV**。
+         *
+         * ⚠ `muc.java:307`：`{6,1,2}` + `{7,1,3}` ⇒ **`06 01 02 07 01 03`**。
+         */
+        DFX("dfx", "muc.java:298-311"),
+
+        /**
+         * **通用维护**（`mpz` = `MaintenanceUtil`）—— **完全不设载荷**。
+         *
+         * ⚠ `mpz.java:987-994`：只设 service / command / identify ⇒ **空载荷**。
+         */
+        EMPTY("empty", "mpz.java:987-994"),
+    }
+
+    /**
+     * **`0x0A02` 默认用哪个变体** —— **睡眠路径**（[HuaweiTransferParamVariant.SLEEP]）。
+     *
+     * ⚠⚠ **为什么默认是睡眠变体**（而不是上一版的 DFX 变体）：
+     *
+     * - 我们做的是**睡眠文件**（`sleep_state.bin` / `sleep_data.bin`）
+     *   ⇒ ⇒ 对应的官方实现是 `DetailSleepUtil`（`mpu`）⇒ ⇒ 载荷 = **`06 01 01`**；
+     * - 上一版取的是 **DFX 故障包**路径（`muc`）⇒ ⇒ **取错了路径**。
+     *
+     * ⚠ 两个值都**保留成可注入常量** ⇒ 真机回 `100006`（参数错）⇒ 换变体重试即可。
+     */
+    val DEFAULT_TRANSFER_PARAM_VARIANT: HuaweiTransferParamVariant =
+        HuaweiTransferParamVariant.SLEEP
 
     /**
      * **取传输参数**（`0x0A02`）请求里 **第一个 TLV（tag `0x06`）**的值 —— **默认值**。
@@ -307,6 +549,18 @@ object HuaweiFileTransfer {
     const val FILE_NAME_TLV_LENGTH_AS_HEX_CHARS: Boolean = false
 
     /**
+     * ⚠ **`0x0A01` 的文件类型占几个字节** —— **默认 2**（`0F 02 00 0E`）。
+     *
+     * ⚠ **官方两种写法**（见类 KDoc「`ego.e(int)` 是 1 字节」）：
+     *
+     * | 宽度 | 载荷 | 出处 |
+     * |---|---|---|
+     * | **2 字节**（默认） | `0F 02 00 0E` | `muc.java:349-356`（`{15, 2, hi, lo}`） |
+     * | 1 字节 | `0F 02 0E` | `muw.java:191`（`ego.e(int)` = 1 字节） |
+     */
+    const val FILE_TYPE_BYTES_DEFAULT: Int = 2
+
+    /**
      * **取文件**（`0x0A01`）的明文载荷。
      *
      * ```
@@ -314,19 +568,120 @@ object HuaweiFileTransfer {
      * ```
      *
      * ⚠ **文件类型是 2 字节大端**（官方文件类型表里的类型号是 16 位）
-     * ⚠ **不带时间区间**（见类 KDoc「时间区间怎么传」）。
+     * ⚠ **不带时间区间**（见 [getFilePayloadWithTimeRange]）。
      *
      * @param fileType 文件类型（14 = `sleep_state.bin` / 15 = `sleep_data.bin`）。
+     * @param fileTypeBytes 文件类型占几个字节（**2** = `muc.java:351`；**1** = `muw.java:191`）。
      */
-    fun getFilePayload(fileType: Int): ByteArray {
+    fun getFilePayload(
+        fileType: Int,
+        fileTypeBytes: Int = FILE_TYPE_BYTES_DEFAULT,
+    ): ByteArray {
         require(fileType in 0..0xFFFF) { "文件类型必须落在 2 字节无符号范围：$fileType" }
-        return HuaweiTlvCodec.build(
-            listOf(HuaweiTlv(TAG_FILE_TYPE, uint16BigEndian(fileType))),
-        )
+        require(fileTypeBytes in 1..2) { "文件类型只能是 1 或 2 字节：$fileTypeBytes" }
+        val value = when (fileTypeBytes) {
+            1 -> byteArrayOf(fileType.toByte())
+            else -> uint16BigEndian(fileType)
+        }
+        // ⚠ **长度字段恒为 2**（官方 `ego.e(2)` 是写死的）⇒ 1 字节变体下
+        //   **长度字段与值长度对不上**（官方自身就不自洽 ⇒ 照抄，不「修正」）。
+        return byteArrayOf(TAG_FILE_TYPE.toByte(), 0x02) + value
     }
 
     /**
-     * **取传输参数**（`0x0A02`）的明文载荷。
+     * **取文件**（`0x0A01`）**带时间区间**的明文载荷。
+     *
+     * ```
+     * 02 01 04                     ← TLV(tag=0x02, len=1, value=0x04)
+     * 8F 0C                        ← TLV(tag=0x8F, len=12)
+     *    10 04 <起点 4B 大端>       ← TLV(tag=0x10, len=4)
+     *    11 04 <终点 4B 大端>       ← TLV(tag=0x11, len=4)
+     * ```
+     *
+     * ⚠⚠ **17 字节**（`3 + 2 + 12`）⇒ 与官方 `ByteBuffer.allocate(17)` **逐字节对得上**
+     * （`muc.java:196-211`）。
+     *
+     * ⚠⚠ **上一版说的「`{12, 16, 4}` 里 len=16 与只给 4 字节对不上」已经解开**：
+     * **`16`（0x10）是「标签」不是长度**；`12`（0x0C）才是那段容器的长度。
+     *
+     * ⚠ **单位 = unix 秒**（`HwDevicePeriodRriFileManager.i()`：`currentTimeMillis() / 1000`）。
+     * ⚠ **4 字节大端**（按同族 `ego.a(int)` = 2 字节大端反推；`ego.java` 没导出 ⇒ **推断**）。
+     *
+     * ⚠⚠ **这个变体里没有文件类型**（官方 `muc.d` 就没带）⇒
+     * **是否要叠上文件类型 ⇒ 未确证** ⇒ 探针两种都发（见 [getFilePayloadWithTimeRangeAndType]）。
+     *
+     * @param startEpochSeconds 起点（unix 秒）。
+     * @param endEpochSeconds 终点（unix 秒）。
+     */
+    fun getFilePayloadWithTimeRange(
+        startEpochSeconds: Int,
+        endEpochSeconds: Int,
+    ): ByteArray {
+        val inner = HuaweiTlvCodec.build(
+            listOf(
+                HuaweiTlv(TAG_TIME_RANGE_START, uint32BigEndian(startEpochSeconds.toLong())),
+                HuaweiTlv(TAG_TIME_RANGE_END, uint32BigEndian(endEpochSeconds.toLong())),
+            ),
+        )
+        // ⚠ 官方把整段包成 `8F <len=12>` ⇒ 12 = 2 个 TLV 各 6 字节
+        val container = ByteArray(2 + inner.size)
+        container[0] = TAG_TIME_RANGE_CONTAINER.toByte()
+        container[1] = inner.size.toByte()
+        inner.copyInto(container, 2)
+        val outer = byteArrayOf(TAG_TIME_RANGE_MODE.toByte(), 0x01, 0x04)
+        return outer + container
+    }
+
+    /**
+     * **取文件**（`0x0A01`）**带时间区间 + 文件类型**的明文载荷。
+     *
+     * ```
+     * 0F 02 <文件类型 大端 2B>     ← 文件类型 TLV（muc.java:349-356 的写法）
+     * 02 01 04 8F 0C 10 04 … 11 04 …
+     * ```
+     *
+     * ⚠⚠ **官方没有这一条**（`muc.d` 只发区间、`muc.e` 只发类型）
+     * ⇒ ⇒ **这是「探针专用」的组合形态** ⇒ **未确证** ⇒ 真机一试便知。
+     *
+     * @param fileType 文件类型。
+     * @param startEpochSeconds 起点（unix 秒）。
+     * @param endEpochSeconds 终点（unix 秒）。
+     */
+    fun getFilePayloadWithTimeRangeAndType(
+        fileType: Int,
+        startEpochSeconds: Int,
+        endEpochSeconds: Int,
+    ): ByteArray = getFilePayload(fileType) + getFilePayloadWithTimeRange(
+        startEpochSeconds,
+        endEpochSeconds,
+    )
+
+    /**
+     * **取传输参数**（`0x0A02`）的明文载荷 —— **按官方变体**。
+     *
+     * | 变体 | 载荷 | 出处 |
+     * |---|---|---|
+     * | [HuaweiTransferParamVariant.SLEEP]（**默认**） | `06 01 01` | `mpu.java:599` |
+     * | [HuaweiTransferParamVariant.DFX] | `06 01 02 07 01 03` | `muc.java:307` |
+     * | [HuaweiTransferParamVariant.EMPTY] | **空** | `mpz.java:992` |
+     *
+     * @param variant 变体（默认 [DEFAULT_TRANSFER_PARAM_VARIANT] = 睡眠）。
+     */
+    fun transferParamPayload(
+        variant: HuaweiTransferParamVariant = DEFAULT_TRANSFER_PARAM_VARIANT,
+    ): ByteArray = when (variant) {
+        HuaweiTransferParamVariant.SLEEP -> HuaweiTlvCodec.build(
+            listOf(HuaweiTlv(TAG_TRANSFER_PARAM_REQUEST, byteArrayOf(0x01))),
+        )
+        HuaweiTransferParamVariant.DFX -> transferParamPayload(
+            request = DEFAULT_TRANSFER_PARAM_REQUEST,
+            request2 = DEFAULT_TRANSFER_PARAM_REQUEST_2,
+        )
+        HuaweiTransferParamVariant.EMPTY -> ByteArray(0)
+    }
+
+    /**
+     * **取传输参数**（`0x0A02`）的明文载荷 —— **DFX 形态（两个 TLV）**，两个值**可注入**。
      *
      * ```
      * 06 01 <1 字节>     ← TLV(tag=0x06, len=1)
@@ -337,12 +692,14 @@ object HuaweiFileTransfer {
      *
      * ⚠ 两个值的**语义官方没给名字** ⇒ **可注入**（真机回 `100006` 时**一个一个换**）。
      *
-     * @param request 第一个 TLV（tag `0x06`）的值（1 字节；默认 `0x02`）。
-     * @param request2 第二个 TLV（tag `0x07`）的值（1 字节；默认 `0x03`）。
+     * ⚠⚠ **两个参数都没有默认值** ⇒ 免得跟 [transferParamPayload]（变体版）**重载歧义**。
+     *
+     * @param request 第一个 TLV（tag `0x06`）的值（1 字节；官方默认 `0x02`）。
+     * @param request2 第二个 TLV（tag `0x07`）的值（1 字节；官方默认 `0x03`）。
      */
     fun transferParamPayload(
-        request: Int = DEFAULT_TRANSFER_PARAM_REQUEST,
-        request2: Int = DEFAULT_TRANSFER_PARAM_REQUEST_2,
+        request: Int,
+        request2: Int,
     ): ByteArray {
         require(request in 0..0xFF) { "第一个 TLV 的值必须是 1 字节：$request" }
         require(request2 in 0..0xFF) { "第二个 TLV 的值必须是 1 字节：$request2" }
@@ -355,7 +712,49 @@ object HuaweiFileTransfer {
     }
 
     /**
-     * **文件名 → hex 串**（**官方口径**：文件名是以 **hex 字符（ASCII）** 发出去的）。
+     * **文件名 TLV 里文件名的编码方式**。
+     *
+     * ⚠⚠ **官方（2026-11-20 复核）是 [RAW]** —— 见 [fileInfoPayload] 的说明。
+     */
+    enum class HuaweiFileNameEncoding(
+        /** 这个编码的**稳定 id**（日志 / 单测用）。 */
+        val id: String,
+    ) {
+        /**
+         * **原始字节**（= **官方口径**）：`sleep_state.bin` ⇒ 15 个字节。
+         *
+         * ⚠ 官方 `muw.java:252-258` 把**整条载荷先拼成 hex 串、最后一次性转回字节**
+         * ⇒ ⇒ 载荷里的文件名就是**原始字节**，长度字段也正好等于它。
+         */
+        RAW("raw"),
+
+        /**
+         * **hex 字符本身**（= **本仓上一版的写法**）：`sleep_state.bin` ⇒ 30 个 ASCII 字节。
+         *
+         * ⚠⚠ **长度字段与值的长度对不上**（15 vs 30）⇒ **TLV 不自洽**
+         * ⇒ ⇒ **保留**（探针要发）⇒ 但**不做默认**。
+         */
+        HEX("hex"),
+    }
+
+    /**
+     * **文件名 TLV 默认用哪种编码** —— **[HuaweiFileNameEncoding.RAW]（官方）**。
+     *
+     * ⚠⚠ **为什么默认改成 RAW**（上一版是 HEX）：
+     *
+     * 官方把**整条载荷先拼成 hex 串、最后一次性 `ego.a(str)` 转回字节**
+     * （`muw.java:252-258`）⇒ ⇒ **载荷里的文件名是原始字节**，
+     * **长度字段 `0x0F` 正好等于 15** ⇒ **TLV 自洽**。
+     *
+     * ⚠ 上一版发的是 **hex 字符本身**（30 字节）⇒ 长度字段说 15 ⇒ **不自洽**
+     * ⇒ ⇒ **表侧很可能直接丢弃** ⇒ ⇒ 这是「一条都不回包」的头号嫌疑之一。
+     *
+     * ⚠ **HEX 变体完整保留** ⇒ 探针两条都发 ⇒ 真机一跑就能定死。
+     */
+    val FILE_NAME_ENCODING: HuaweiFileNameEncoding = HuaweiFileNameEncoding.RAW
+
+    /**
+     * **文件名 → hex 串**（把文件名**编成 hex 字符**用；**不是**载荷里默认的那种）。
      *
      * ⚠ 官方 `muw.java:245-264`：
      * ```java
@@ -363,7 +762,7 @@ object HuaweiFileTransfer {
      * String str2 = ego.e(1) + ego.e(strC.length() / 2) + strC;  // ← 长度 = hex 串长度 ÷ 2
      * ```
      * ⇒ `ego.c(str)` 返回的是**十六进制串**（长度 = 字节数 × 2）
-     * ⇒ ⇒ **不是原始 UTF-8 字节**。
+     * ⇒ 但**整条载荷最后会被 `ego.a(str2)` 转回原始字节** ⇒ ⇒ **载荷里是原始字节**。
      *
      * @param fileName 文件名（如 `sleep_state.bin`）。
      * @return **小写**（默认）hex 串（`sleep_state.bin` ⇒ 30 个字符）。
@@ -385,21 +784,36 @@ object HuaweiFileTransfer {
      * **查文件信息**（`0x0A03`）的明文载荷。
      *
      * ```
-     * 01 <长度> <文件名的 hex 串…>
+     * 01 <长度> <文件名…>
      * ```
      *
-     * ## ⭐ 关键：**文件名是 hex 编码**的（**不是原始 UTF-8 字节**）
+     * ## ⭐ 关键：**文件名是「原始字节」**（**官方口径**，2026-11-20 复核）
      *
-     * ⚠ 官方 `muw.java:245-264` ⇒ `ego.c(str)` = **hex 串**
-     * ⇒ `sleep_state.bin` ⇒ `736c6565705f73746174652e62696e`（**30 个字符**）
-     * ⇒ **长度字段 = 15**（= **原始字节数**，官方 `strC.length() / 2`）。
+     * ⚠ 官方 `muw.java:252-258`：
+     * ```java
+     * String strC = ego.c(str);                                   // 文件名 → hex 串（30 字符）
+     * String str2 = ego.e(1) + ego.e(strC.length() / 2) + strC;   // "01" + "0f" + hex 串
+     * deviceCommand.setDataContent(ego.a(str2));                  // hex 串 → **原始字节**
+     * ```
+     *
+     * - `ego.c(String)` = **文本 → hex 串**；`ego.a(String)` = **hex 串 → 字节**
+     *   （⚠ 由 `nic.java:221` 的 `ego.a(ego.e(i))`（1 字节值 ⇒ 1 字节）反证）；
+     * - ⇒ `sleep_state.bin` ⇒ **15 个原始字节**，**长度字段 `0x0F` 正好 = 15** ⇒ **TLV 自洽**。
+     *
+     * ⚠⚠ **上一版（本仓改之前）发的是 hex 字符本身**（30 个 ASCII 字节）
+     * ⇒ 长度字段说 15、值却有 30 ⇒ **不自洽** ⇒ **表侧很可能直接丢弃**。
+     * ⇒ ⇒ **默认改成 [HuaweiFileNameEncoding.RAW]**；**HEX 变体保留**（探针要发）。
      *
      * ⚠ **大小写**：默认**小写**（官方 `ego.a(byte[])` 没导出 ⇒ 未确证）
      * ⇒ 真机若回 `100005` / `100006` ⇒ 把 [FILE_NAME_HEX_UPPER_CASE] 改成 `true` 重试。
      *
      * @param fileName 文件名（如 `sleep_state.bin`）。
+     * @param encoding 文件名编码（默认 [FILE_NAME_ENCODING] = 原始字节）。
      */
-    fun fileInfoPayload(fileName: String): ByteArray = fileNameTlv(fileName)
+    fun fileInfoPayload(
+        fileName: String,
+        encoding: HuaweiFileNameEncoding = FILE_NAME_ENCODING,
+    ): ByteArray = fileNameTlv(fileName, encoding)
 
     /**
      * **请求文件数据块**（`0x0A04`）的明文载荷。
@@ -430,16 +844,18 @@ object HuaweiFileTransfer {
      * @param offset 起始偏移（字节；**4 字节大端**）。
      * @param length 要多少字节（**4 字节大端**）。
      * @param protocolVersion `0x0A02` 回包里的**协议版本串**（**null** = 没读到）。
+     * @param encoding 文件名编码（默认 [FILE_NAME_ENCODING] = 原始字节）。
      */
     fun blockRequestPayload(
         fileName: String,
         offset: Long,
         length: Int,
         protocolVersion: String? = null,
+        encoding: HuaweiFileNameEncoding = FILE_NAME_ENCODING,
     ): ByteArray {
         require(offset in 0..0xFFFFFFFFL) { "offset 超出 32 位无符号范围：$offset" }
         require(length in 0..0xFFFFFFFF) { "length 超出 32 位无符号范围：$length" }
-        val nameTlv = fileNameTlv(fileName)
+        val nameTlv = fileNameTlv(fileName, encoding)
         if (!shouldIncludeOffsetAndLength(protocolVersion)) {
             // ⚠⚠ **版本串含 "AW" ⇒ 只带文件名**（官方 `muw.java:305-312`）
             return nameTlv
@@ -473,28 +889,39 @@ object HuaweiFileTransfer {
      * **文件名 TLV**（`0x0A03` / `0x0A04` 共用）。
      *
      * ```
-     * 01 <长度> <文件名的 hex 串…>
+     * 01 <长度> <文件名…>
      * ```
      *
-     * ⚠⚠ **长度字段 ≠ 值的长度**（官方口径：长度 = **原始字节数**，值 = 2 倍长的 hex 串）
-     * ⇒ ⇒ **不能**用 [HuaweiTlvCodec.build]（它按**值的长度**写长度）⇒ 这里**手写**。
+     * ⚠ **RAW（官方，默认）**：长度 = **原始字节数** = 值的长度 ⇒ **TLV 自洽**。
+     * ⚠ **HEX（上一版）**：长度 = **原始字节数**（15）但值是 **30 个 hex 字符**
+     *   ⇒ **不自洽** ⇒ **只作为探针变体保留**。
+     *
+     * ⚠ **两种都不能直接用 [HuaweiTlvCodec.build]**（HEX 那个的长度字段要手写）
+     * ⇒ ⇒ 这里**手写**。
      *
      * @param fileName 文件名。
+     * @param encoding 文件名编码（默认 [FILE_NAME_ENCODING]）。
      */
-    private fun fileNameTlv(fileName: String): ByteArray {
+    private fun fileNameTlv(
+        fileName: String,
+        encoding: HuaweiFileNameEncoding = FILE_NAME_ENCODING,
+    ): ByteArray {
         val bytes = fileName.trim().toByteArray(Charsets.UTF_8)
         require(bytes.isNotEmpty()) { "文件名不能为空" }
-        val hexValue = encodeFileNameHex(fileName).toByteArray(Charsets.US_ASCII)
-        val declaredLength = if (FILE_NAME_TLV_LENGTH_AS_HEX_CHARS) {
-            hexValue.size
+        val value = when (encoding) {
+            HuaweiFileNameEncoding.RAW -> bytes
+            HuaweiFileNameEncoding.HEX -> encodeFileNameHex(fileName).toByteArray(Charsets.US_ASCII)
+        }
+        val declaredLength = if (encoding == HuaweiFileNameEncoding.HEX && FILE_NAME_TLV_LENGTH_AS_HEX_CHARS) {
+            value.size
         } else {
             bytes.size
         }
         val lengthBytes = HuaweiTlvCodec.writeVarInt(declaredLength)
-        val out = ByteArray(1 + lengthBytes.size + hexValue.size)
+        val out = ByteArray(1 + lengthBytes.size + value.size)
         out[0] = TAG_FILE_NAME.toByte()
         lengthBytes.copyInto(out, 1)
-        hexValue.copyInto(out, 1 + lengthBytes.size)
+        value.copyInto(out, 1 + lengthBytes.size)
         return out
     }
 

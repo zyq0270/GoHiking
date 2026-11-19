@@ -318,6 +318,12 @@ internal fun huaweiTestSession(
     refreshResponseTimeoutMs: Long = HuaweiSession.FETCH_RESPONSE_TIMEOUT_MS,
     refreshTotalBudgetMs: Long = HuaweiSession.REFRESH_TOTAL_BUDGET_MS,
     fileOutputDir: File? = null,
+    /**
+     * ⭐ **「文件名命令」（`0x0A01`）要不要发**（**默认 = 关** = 官方睡眠路径）。
+     *
+     * ⚠ **可注入** ⇒ 单测能断言两条流程（关 / 开）。
+     */
+    fileNameCommandEnabled: Boolean = HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT,
 ): HuaweiSession = HuaweiSession(
     device = HealthDevice(
         deviceId = "huawei-1",
@@ -344,4 +350,5 @@ internal fun huaweiTestSession(
     refreshResponseTimeoutMs = refreshResponseTimeoutMs,
     refreshTotalBudgetMs = refreshTotalBudgetMs,
     fileOutputDir = fileOutputDir,
+    fileNameCommandEnabled = fileNameCommandEnabled,
 )
