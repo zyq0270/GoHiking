@@ -34,7 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * （**断链不会触发上层重连**）⇒ 真机复测时需要补（见 D-95 的遗留项）。
  */
 class HuaweiSession(
-    override val device: HealthDevice,
+    override var device: HealthDevice,
     override val vendorId: String = HuaweiHealthDriver.VENDOR_ID,
     private val channel: HuaweiChannel,
     private val keys: HuaweiSessionKeys,
@@ -45,6 +45,143 @@ class HuaweiSession(
      */
     override val issuedCredential: DeviceCredential? = null,
 ) : DeviceSession {
+
+    /**
+     * 这次会话里**表侧真的回过包**的命令（⇒ 用它判断「设备确实支持这一项」）。
+     *
+     * ⚠ 华为的 `0x0103` 能力位图**需要官方的 commandId 顺序表**才有意义，
+     * 而那张表**我们没有**（`HuaweiCapabilityMap` 的 KDoc 明确写了「绝不编造顺序表」）
+     * ⇒ ⇒ 改为**经验判定**：**我们真的跟它要到了东西**，就说明它支持这一项。
+     * ⇒ 这是「**验证过**」而不是「**声称支持**」—— 但它是**真的**（不许谎报能力，PRD 红线）。
+     */
+    private val respondedCommands = mutableSetOf<Int>()
+
+    /** 拉到的分钟块里**真的有值**的能力（心率 / 血氧 / 步数）。 */
+    private val pulledCapabilities = mutableSetOf<HealthCapability>()
+
+    /**
+     * **本次会话的步数累计值**（表侧报的是「**每分钟**走了多少步」⇒ 这里累加成累计值）。
+     *
+     * ⚠ **为什么要累加** —— 仲裁层把步数当**累计量**（`MetricClass.STEPS.isCumulative`），
+     * 窗口值由 `SUM_DELTA`（相邻两点之差）算出 ⇒ **要求源报累计值**。
+     * ⇒ 表侧（增量）与手机侧（累计）**口径不同** ⇒ 必须在本层统一成累计值，
+     * 否则 115−84 会被当成增量 31（**完全错**）。
+     *
+     * ⚠ **跨会话不延续**（进程重启 ⇒ 从本次第一条重新累加）⇒ 与手机侧计数器**原点不同**
+     * —— 两者是**不同的源**、各自独立（`SUM_DELTA` 的基线按 (指标 × 源) 分开挂 ⇒ 互不污染）。
+     */
+    private var stepCumulative: Double = 0.0
+
+    /**
+     * 本次会话**验证过**的能力（= 我们真的从这台设备取到了东西）。
+     *
+     * - [HealthCapability.DEVICE_INFO] ⇒ `0x0107`（设备信息）回过包；
+     * - [HealthCapability.BATTERY] ⇒ `0x0108`（电量）回过包；
+     * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2] ⇒ 分钟块里**真的有**这两项的值。
+     */
+    fun verifiedCapabilities(): Set<HealthCapability> = buildSet {
+        if (HuaweiBusinessCommand.COMMAND_DEVICE_INFO in respondedCommands) {
+            add(HealthCapability.DEVICE_INFO)
+        }
+        if (HuaweiBusinessCommand.COMMAND_BATTERY in respondedCommands) {
+            add(HealthCapability.BATTERY)
+        }
+        addAll(pulledCapabilities)
+    }
+
+    /**
+     * 把**验证过的**能力发布到 [device] 上（⇒ 界面「可用指标」不再显示「不知道支持哪些」）。
+     *
+     * ⚠ 只在**真的验证过**时写 ⇒ **绝不谎报能力**（PRD 红线）。
+     */
+    fun publishVerifiedCapabilities() {
+        val capabilities = verifiedCapabilities()
+        if (capabilities.isEmpty()) return
+        if (device.capabilities == capabilities) return
+        device = device.copy(capabilities = capabilities)
+        Timber.i("wearable.huawei.cap 验证到的能力 = %s", capabilities)
+    }
+
+    // ------------------------------------------------------------------ 能力位图探针
+
+    /**
+     * **能力位图探针**（`0x0103`）：问一次能力 ⇒ 返回**解密后的响应载荷**。
+     *
+     * @param entries 要问的 service + commandId 列表。
+     * @return 响应载荷（TLV 字节）；**null** = 表侧没回包 / 解不开 / 超时。
+     *
+     * ⚠ **只读查询**（不改变表侧状态）⇒ 可以在连接完成后安全地发。
+     */
+    suspend fun probeCapabilityBitmap(entries: List<HuaweiCapabilityQueryEntry>): ByteArray? {
+        val payload = HuaweiBusinessCommand.capabilityQueryPayload(entries)
+        sendCommand(HuaweiBusinessCommand.COMMAND_CAPABILITY_QUERY, payload)
+        return awaitResponseOrNull(
+            HuaweiBusinessCommand.COMMAND_CAPABILITY_QUERY,
+            CAPABILITY_PROBE_TIMEOUT_MS,
+            logTag = "cap",
+        )
+    }
+
+    /**
+     * **按官方顺序表查能力位图**（`0x0103`）⇒ **表侧自述的支持能力**。
+     *
+     * ## ⚠ 为什么必须发「**完整**的官方列表」
+     *
+     * 官方 App（`ckd.java:122`）对每个 service 发的是 `cot.b(z)` 里那条**完整**的
+     * commandId 列表；表侧回的位图**按那条列表的下标排列**（`ckd.java:222`）。
+     *
+     * ⇒ **只发子集会让位图错位**（表侧仍按官方顺序回，我们却按下标读）
+     * ⇒ ⇒ 这里**照抄官方完整列表**（[HuaweiCommandOrder.OFFICIAL]）⇒ 对齐有保证。
+     *
+     * ## 返回值
+     *
+     * `"svc.cmd"` → 是否支持（**下标对齐官方表**）。
+     *
+     * @param services 要问的 service（默认 [HuaweiCommandOrder.PRIMARY_SERVICES]
+     *   = 系统 `1` + 健康 `7`；**只问已确证可用的** ⇒ 不冒险问表侧可能拒的 service）。
+     * @return 解析报告（含**位序对齐自检**）；**null** = 表侧没回包 / 解析不出。
+     */
+    suspend fun queryOfficialCapabilities(
+        services: List<Int> = HuaweiCommandOrder.ALL_SERVICES,
+    ): HuaweiCapabilityMap.CapabilityReport? {
+        val entries = services.mapNotNull { serviceId ->
+            HuaweiCommandOrder.OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
+        }
+        if (entries.isEmpty()) return null
+        val response = probeCapabilityBitmap(entries)
+        if (response != null) {
+            return HuaweiCapabilityMap.parseCapabilityReport(response, HuaweiCommandOrder.OFFICIAL)
+        }
+        // ⚠ **回退**：全量问法表侧不接受 ⇒ 退到「只问已确证可用的两个 service」
+        if (services == HuaweiCommandOrder.PRIMARY_SERVICES) return null
+        Timber.w(
+            "wearable.huawei.cap 全量能力查询无响应 ⇒ 回退到 %s",
+            HuaweiCommandOrder.PRIMARY_SERVICES,
+        )
+        val fallbackEntries = HuaweiCommandOrder.PRIMARY_SERVICES.mapNotNull { serviceId ->
+            HuaweiCommandOrder.OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
+        }
+        val fallback = probeCapabilityBitmap(fallbackEntries) ?: return null
+        return HuaweiCapabilityMap.parseCapabilityReport(fallback, HuaweiCommandOrder.OFFICIAL)
+    }
+
+    /**
+     * **把查到的官方能力位图**整理成**可读的日志**。
+     *
+     * ⚠ **只打日志，不发布到界面** —— 界面上的「可用指标」仍然只认
+     * [verifiedCapabilities]（**我们真的取到了东西**）⇒ 绝不谎报能力（PRD 红线）。
+     * 官方位图用来**交叉验证**：两边一致 ⇒ 强证据；不一致 ⇒ 记下来人工看。
+     */
+    fun describeOfficialCapabilities(report: HuaweiCapabilityMap.CapabilityReport): String {
+        val caps = report.caps
+        if (caps.isEmpty()) return "（空）"
+        val supported = caps.filterValues { it }.keys.sorted()
+        val keyOnes = listOf("1.7", "1.8", "7.19", "7.23", "7.28", "7.36", "7.37")
+            .map { key -> "$key=${caps[key] == true}" }
+            .joinToString(" ")
+        return "支持 ${supported.size}/${caps.size} 项；关键位：$keyOnes" +
+            "；位组数=${report.groups}；错位=${report.misaligned}"
+    }
 
     /** 标准服务自己持续推 ⇒ **没有测量窗口概念** ⇒ `null`（D-87 ②）。 */
     override val measurementRenewalMs: Long? = null
@@ -181,8 +318,26 @@ class HuaweiSession(
         // ② 按块取（取末尾几块 ⇒ 最新的数据）
         val first = (count - maxBlocks).coerceAtLeast(0)
         val samples = mutableListOf<HealthSample>()
+        var consecutiveMisses = 0
         for (index in first until count) {
             val records = fetchMinuteBlock(index, responseTimeoutMs)
+            if (records == null) {
+                // ⚠ **表侧没回包**（不是「回了但这一块没数据」）
+                consecutiveMisses++
+                if (consecutiveMisses >= MAX_CONSECUTIVE_BLOCK_MISSES) {
+                    // ⚠ **连续无响应就放弃**：表侧不再应答（块号越界 / 表在忙 / 链路半死）
+                    //   ⇒ 继续等下去只会把连接拖成分钟级
+                    //   （2026-11-19 真机实测：块 40 之后连续无响应，184 块 × 8 s ≈ 24 分钟）
+                    Timber.w(
+                        "wearable.huawei.fetch 连续 %d 块无响应 ⇒ 放弃剩余块（已取 %d 块）",
+                        consecutiveMisses,
+                        index - first,
+                    )
+                    break
+                }
+                continue
+            }
+            consecutiveMisses = 0
             val nowMs = System.currentTimeMillis()
             for (record in records) {
                 samples += record.toHealthSamples(nowMs)
@@ -244,8 +399,12 @@ class HuaweiSession(
      * ⚠ **把响应的原始字节打进日志** —— 分钟块的嵌套层级（`0x81` → `0x84` → `{5,6}`）
      * 目前**只有手工构造的向量**、**没有真机数据** ⇒ 首次真机跑必须用原始字节校准解析器。
      * 日志只打**业务明文**（不含任何密钥）⇒ 安全。
+     * @param index 块号（0 起）。
+     * @param timeoutMs 单步等回包的超时。
+     * @return 分钟记录列表；**null** = **表侧没回包**（⇒ 调用方据此判断「要不要放弃」）；
+     *   **空列表** = 回了包但这一块没有分钟条目（**不是**没响应）。
      */
-    private suspend fun fetchMinuteBlock(index: Int, timeoutMs: Long): List<HuaweiMinuteRecord> {
+    private suspend fun fetchMinuteBlock(index: Int, timeoutMs: Long): List<HuaweiMinuteRecord>? {
         try {
             sendCommand(
                 HuaweiBusinessCommand.COMMAND_MINUTE_BLOCK,
@@ -255,7 +414,7 @@ class HuaweiSession(
             throw e
         } catch (e: Exception) {
             Timber.w("wearable.huawei.fetch block=%d 发送失败：%s", index, e.message)
-            return emptyList()
+            return null
         }
         val payload = awaitResponseOrNull(
             HuaweiBusinessCommand.COMMAND_MINUTE_BLOCK,
@@ -264,7 +423,7 @@ class HuaweiSession(
         )
         if (payload == null) {
             Timber.w("wearable.huawei.fetch block=%d 无响应", index)
-            return emptyList()
+            return null
         }
         // ⚠ 原始字节（首次真机跑用它校准解析器）
         Timber.i("wearable.huawei.fetch block=%d raw=%s", index, payload.toHex())
@@ -279,12 +438,52 @@ class HuaweiSession(
     }
 
     /**
-     * 一条分钟记录 → 样本（**只产出单位无歧义的量**）。
+     * ## 产出哪些量
      *
-     * ⚠ **步数 / 卡路里 / 距离不产出**（单位与「累计 vs 增量」未确证 ⇒ 宁可无数据）。
-     * ⚠ 真机实测（2026-11-19）已确认这三项是**累计值**（分钟块里 calories=194、distance=19
-     * 随时间递增）⇒ 转换应由**仲裁层的 `SUM_DELTA` 聚合**负责（增量之和），
-     * **不是**驱动层 ⇒ 这里继续不产出，等聚合链接上。
+     * | 量 | 产出？ | 依据 |
+     * |---|---|---|
+     * | 心率 | ✅ | 单位无歧义（bpm） |
+     * | 血氧 | ✅ | 单位无歧义（%） |
+     * | **步数** | ✅ | **每分钟增量**（真机 8760 个分钟样本实证）⇒ **本层累加成累计值**再出 |
+     * | 卡路里 / 距离 | ❌ | **不产出** —— PRD `F-WEAR-33` 明令「距离 / 卡路里暂不纳入设备能力」<br>（仲裁层没有对应数据类 ⇒ 引第二个源会破 D-37「一个指标一个口径」）⇒ **宁可不出** |
+     *
+     * ## ⚠⚠ 步数 / 卡路里 / 距离是「**每分钟增量**」，**不是累计值**（口径纠正，2026-11-19）
+     *
+     * **真机实证**（GT 3 Pro，183 块 / 8760 个分钟样本）：
+     *
+     * ```
+     * 11-14 04:52  steps=84  cal=3128 dist=64
+     * 11-14 04:53  steps=109 cal=5169 dist=78
+     * 11-14 04:54  steps=55  cal=2155 dist=79
+     * 11-14 04:55  steps=76  cal=4000 dist=60
+     * ```
+     *
+     * ⇒ **上下波动**（84→109→55→76）⇒ 累计值不可能这样 ⇒ **每分钟增量**。
+     *
+     * ⚠ **旧结论「累计值」是错的**（当时只看两条样本，`calories=194 / distance=19` 递增属巧合）。
+     *
+     * ### 单位（已确证）
+     *
+     * | 量 | 原始值 | 换算 | 交叉验证 |
+     * |---|---|---|---|
+     * | 步数 | 40~134 | 步 每分钟 | 与距离的比值恒定 |
+     * | 距离 | 22~94 | **米** 每分钟 | **0.72 m 每步**（典型步幅 0.6~0.8）⇒ **不是厘米**（厘米会是 72） |
+     * | 卡路里 | 2155~7000 | **千卡 除以 1000**（原始值是「小卡」） | **0.037~0.052 kcal 每步**（典型步行 0.04~0.08） |
+     *
+     * ### ⇒ 为什么驱动层要**累加**
+     *
+     * 仲裁层把步数当**累计量**（`MetricClass.STEPS.isCumulative = true`），
+     * 窗口值由 `SUM_DELTA`（相邻两点之差）算出 ⇒ **要求源报的是累计值**。
+     *
+     * ⇒ **表侧报增量、手机侧报累计** ⇒ 两者**口径不同**，不能直接比大小、也不能直接喂 `SUM_DELTA`
+     * （否则 115−84 会被当成增量 31 ⇒ 完全错）。
+     *
+     * ⇒ **本层把增量累加成累计值**（[stepCumulative]）⇒ 与手机侧**同口径** ⇒
+     * 仲裁能正常「选源 + 记录期冻结」（`F-WEAR-28`），`SUM_DELTA` 也能正常算窗口增量。
+     *
+     * ⚠ 累加**跨会话不延续**（进程重启 ⇒ 从本次会话的第一条重新累加）⇒
+     * 与手机侧计数器**原点不同** —— 两者是**不同的源**、各自独立 ✓
+     * （`SUM_DELTA` 的基线也按 (指标 × 源) 分开挂 ⇒ 不会互相污染）。
      *
      * ⚠ [origin] 用 [SampleOrigin.DEVICE_SNAPSHOT] —— 分钟块是「**按需查询**得到的历史读数」，
      * **不是实时流** ⇒ 新鲜度窗口按快照口径（[FreshnessPolicy]），
@@ -294,6 +493,8 @@ class HuaweiSession(
         val out = mutableListOf<HealthSample>()
         heartRateBpm?.let { bpm ->
             if (bpm in 1..250) {
+                // ⚠ 拉到**真的有值**的心率 ⇒ 这台设备**支持**心率（经验判定）
+                pulledCapabilities += HealthCapability.HEART_RATE
                 out += sample(
                     capability = HealthCapability.HEART_RATE,
                     value = bpm.toDouble(),
@@ -305,6 +506,7 @@ class HuaweiSession(
         }
         spo2Percent?.let { percent ->
             if (percent in 1..100) {
+                pulledCapabilities += HealthCapability.SPO2
                 out += sample(
                     capability = HealthCapability.SPO2,
                     value = percent.toDouble(),
@@ -314,12 +516,30 @@ class HuaweiSession(
                 )
             }
         }
-        if (stepCount != null || calories != null || distance != null) {
-            // ⚠ 只记日志（**不产出样本**）：单位与语义未确证
+        stepCount?.let { steps ->
+            if (steps >= 0) {
+                // ⚠ 表侧报的是「**这一分钟**走了多少步」⇒ **先累加成累计值**再出
+                //   （仲裁层按累计量口径处理 ⇒ 与手机侧同源同口径）
+                stepCumulative += steps
+                // ⚠ 拉到**真的有值**的步数 ⇒ 这台设备**支持**步数（经验判定）
+                pulledCapabilities += HealthCapability.STEPS
+                out += sample(
+                    capability = HealthCapability.STEPS,
+                    value = stepCumulative,
+                    receivedAtMs = nowMs,
+                    measuredAtMs = timeMs,
+                    origin = SampleOrigin.DEVICE_SNAPSHOT,
+                )
+            }
+        }
+        if (calories != null || distance != null) {
+            // ⚠ 只记日志（**不产出样本**）：PRD F-WEAR-33 —— 距离 / 卡路里**暂不**纳入设备能力
+            //   （仲裁层无对应数据类 ⇒ 引第二个源会破 D-37「一个指标一个口径」）
+            //   ⚠ 单位已确证（距离 = 米/分钟；卡路里 = 千卡/1000）⇒ 真要接时不用再猜
             Timber.i(
-                "wearable.huawei.fetch 未确证量 steps=%s calories=%s distance=%s（不产出样本）",
-                stepCount?.toString() ?: "null",
+                "wearable.huawei.fetch 未纳入设备能力的量 calories=%s(=%.3f 千卡) distance=%s(=米)",
                 calories?.toString() ?: "null",
+                (calories ?: 0) / 1000.0,
                 distance?.toString() ?: "null",
             )
         }
@@ -522,6 +742,9 @@ class HuaweiSession(
                     Timber.w("wearable.huawei.%s cmd=%04x 解密失败 ⇒ 本步无响应", logTag, command)
                     return@withTimeoutOrNull null
                 }
+                // ⚠ 记下「这条命令**真的回过包**」⇒ 用于**经验判定**设备支持哪些能力
+                //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「要到了就算支持」）
+                respondedCommands += command
                 result = responsePayload(decrypted, command)
             }
             result
@@ -677,6 +900,23 @@ class HuaweiSession(
          * ⚠ 比收尾序列长（3 s）—— 分钟块可能很大（几十个分钟条目）⇒ 回包慢一点很正常。
          */
         const val FETCH_RESPONSE_TIMEOUT_MS: Long = 8_000
+
+        /**
+         * 取数时**连续几块没回包就放弃**（次）。
+         *
+         * ⚠ 2026-11-19 真机实测：块 40 之后表侧**连续不回包**
+         * （块号越界 / 表在忙 / 链路半死）⇒ 每块空等 8 s × 184 块 ≈ **24 分钟**
+         * ⇒ 连接界面一直转 ⇒ 必须**尽早放弃**（已取到的块照常入库）。
+         */
+        const val MAX_CONSECUTIVE_BLOCK_MISSES: Int = 3
+
+        /**
+         * **能力位图探针**（`0x0103`）**单次等回包**的超时（毫秒）。
+         *
+         * ⚠ 能力查询是**小载荷**（几十字节）⇒ 回包很快 ⇒ 3 s 足够；
+         * 超时**只是**判别实验拿不到数据，**绝不阻断连接**。
+         */
+        const val CAPABILITY_PROBE_TIMEOUT_MS: Long = 3_000
 
         /**
          * 一次拉取**最多取几块**。

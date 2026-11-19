@@ -34,9 +34,61 @@ class HuaweiCapabilityMapTest {
     }
 
     @Test
-    fun `没有 commandOrder 时不编造顺序表`() {
-        // ⚠ 官方顺序表在 cot 里，我们没有 ⇒ 没有它就不展开
-        assertTrue(HuaweiCapabilityMap.parseCapabilityMap(capabilityResponse()).isEmpty())
+    fun `默认用官方顺序表展开`() {
+        // ⚠ 官方表已找到（华为运动健康 App 的 cot.java）⇒ 默认就用它，不再是「没有表就不展开」
+        val caps = HuaweiCapabilityMap.parseCapabilityMap(capabilityResponse())
+
+        // 官方表 service 7 的前 5 位 = commandId 1 / 3 / 5 / 7 / 8
+        // 夹具的 service 7 位图 = 01 01 00 00 00
+        assertEquals(true, caps["7.1"])
+        assertEquals(true, caps["7.3"])
+        assertEquals(false, caps["7.5"])
+        assertEquals(false, caps["7.7"])
+        // 官方表 service 1 的前 5 位 = commandId 4 / 7 / 8 / 9 / 10
+        // 夹具的 service 1 位图 = 01 00 00 00 00
+        assertEquals(true, caps["1.4"])
+        assertEquals(false, caps["1.7"])
+        assertEquals(false, caps["1.8"])
+    }
+
+    @Test
+    fun `位图组数与官方列表长度不等时标出错位`() {
+        // ⚠ 夹具的位图只有 5 组，而官方 service 7 是 27 个、service 1 是 30 个
+        //   ⇒ 位序对不上 ⇒ 必须**如实标出**（不能静默给出错误结论）
+        val report = HuaweiCapabilityMap.parseCapabilityReport(capabilityResponse())
+
+        assertEquals(listOf(1, 7), report.misaligned.sorted())
+        assertEquals(5, report.groups[7])
+        assertEquals(5, report.groups[1])
+    }
+
+    @Test
+    fun `位图组数与官方列表长度相等时不错位`() {
+        // 造一份**长度刚好**的位图：service 7 = 27 组、service 1 = 30 组
+        val bitmap7 = "01".repeat(27)
+        val bitmap1 = "01".repeat(30)
+        val child7 = HuaweiTlvCodec.build(
+            listOf(
+                HuaweiTlv(0x02, byteArrayOf(0x07)),
+                HuaweiTlv(0x04, bitmap7.toByteArray(Charsets.US_ASCII)),
+            ),
+        )
+        val child1 = HuaweiTlvCodec.build(
+            listOf(
+                HuaweiTlv(0x02, byteArrayOf(0x01)),
+                HuaweiTlv(0x04, bitmap1.toByteArray(Charsets.US_ASCII)),
+            ),
+        )
+        val payload = HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, child7 + child1)))
+
+        val report = HuaweiCapabilityMap.parseCapabilityReport(payload)
+
+        assertTrue(report.misaligned.isEmpty())
+        // 全 1 ⇒ 官方 service 7 的每一个 commandId 都「支持」
+        assertEquals(true, report.caps["7.23"])
+        assertEquals(true, report.caps["7.37"])
+        assertEquals(true, report.caps["1.7"])
+        assertEquals(true, report.caps["1.8"])
     }
 
     @Test

@@ -145,6 +145,21 @@ class HuaweiHealthDriver(
                 // ⚠ 超时 / 任意异常都吞掉：连接照常用（链路已通）
                 Timber.w(e, "wearable.huawei.fail 关联收尾失败（不阻断连接）")
             }
+            // ⚠ **按官方顺序表查能力位图**（`0x0103`）⇒ 拿到**表侧自述**的支持能力。
+            //   ⚠ **必须排在取数之前** —— 取数要独占通道（184 块 × 每步 8 s 超时），
+            //   排在后面就永远轮不到（2026-11-19 真机实测踩过）。
+            //   ⚠ **只打日志、不发布到界面**（界面只认「我们真的取到了东西」⇒ 绝不谎报能力）。
+            try {
+                withTimeout(HuaweiSession.CAPABILITY_PROBE_TIMEOUT_MS * 2) {
+                    val official = session.queryOfficialCapabilities()
+                    Timber.i(
+                        "wearable.huawei.cap 官方位图：%s",
+                        official?.let { session.describeOfficialCapabilities(it) } ?: "（无响应）",
+                    )
+                }
+            } catch (e: Exception) {
+                Timber.w(e, "wearable.huawei.fail 能力位图查询失败（不阻断连接）")
+            }
             // ⚠ **主动拉一次分钟数据**：华为健康数据**不走实时流**
             //   （官方 App 是「查计数 0x070A → 按块拉 0x070B」）⇒ 只读帧永远等不到心率。
             //   拉到的样本**先放进会话缓冲** ⇒ 上层订阅样本流时立刻能拿到。
@@ -155,6 +170,9 @@ class HuaweiHealthDriver(
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
             }
+            // ⚠ **发布验证过的能力** ⇒ 界面「可用指标」不再显示「不知道这台设备支持哪些指标」
+            //   （华为的能力位图需要官方顺序表才有意义 ⇒ 我们改用「**要到了就算支持**」）
+            session.publishVerifiedCapabilities()
             session
         } catch (e: Throwable) {
             // ⚠ **认领失败前必须释放传输层**（否则下一次试别的驱动会连不上）
@@ -192,6 +210,14 @@ class HuaweiHealthDriver(
          * ⚠ 真机实测：183 块（≈ 6 天）全部拉完约需 25 s ⇒ 90 s 留足余量。
          */
         const val FETCH_TOTAL_TIMEOUT_MS: Long = 90_000
+
+        /**
+         * **能力位图探针**的探针数量（位序判别实验用）。
+         *
+         * ⚠ 用来给探针**整轮**封顶（每个探针自己也有 3 s 的单步超时）⇒
+         * 最坏情况连接多花 [PROBE_COUNT] × 3 s；实测回包是毫秒级 ⇒ 实际可忽略。
+         */
+        const val PROBE_COUNT: Int = 4
     }
 }
 

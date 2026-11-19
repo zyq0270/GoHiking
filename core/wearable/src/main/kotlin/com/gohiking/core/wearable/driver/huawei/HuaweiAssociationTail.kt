@@ -57,7 +57,10 @@ data class HuaweiAssociationStep(
  *
  * | 命令 | 处理 |
  * |---|---|
- * | `0x0103` | **官方条目表没有** ⇒ 默认发**空列表**（只发标记字节与长度 0） |
+ * | `0x0103` | **收尾仍发空列表**（只发标记字节与长度 0）—— 官方条目表**已找到**
+ *   （[HuaweiCommandOrder.OFFICIAL]），但**收尾这一串已经真机验证过能让表离开配对界面**
+ *   ⇒ **不动它**（零风险）；能力位图在**连接完成后单独查**
+ *   （[HuaweiSession.queryOfficialCapabilities]）⇒ 查坏了也不影响关联。 |
  * | `0x0131` | 位图**只能来自 `0x0137` 的响应** ⇒ 这里留空占位，由执行器在拿到响应后重建 |
  * | `0x0130` | **三组同意子 TLV 的语义未确证** ⇒ 整条跳过（不发假值） |
  * | `0x1A01` | **空账号时官方整个不发**（`msc.java:34-39`）⇒ 由 [HuaweiBusinessCommand.shouldSendAccount] 判定 |
@@ -96,7 +99,8 @@ object HuaweiAssociationTail {
      * @param deviceName 主设备名（`0x013E` 的 TLV2）。
      * @param serviceIds `0x0102` 要声明的服务号（默认 `1` / `7`）。
      * @param capabilityEntries `0x0103` 要问的能力条目；**默认空列表**
-     *   （官方条目表在 `cot` 类里，我们没有 ⇒ **不编造 commandId**）。
+     *   （⚠ 官方条目表**已找到** ⇒ [HuaweiCommandOrder.OFFICIAL]；
+     *   但**收尾保持空列表** ⇒ 不动已验证过的关联流程；能力位图另行查询）。
      * @param nowUnixSeconds 写设备时间用的 unix 秒（默认当前时间；测试可注入）。
      * @param timezoneOffsetHours 时区小时（默认取系统时区）。
      */

@@ -24,9 +24,10 @@ class HuaweiBusinessCommandTest {
             listOf(HuaweiCapabilityQueryEntry(serviceId = 7, commandIds = listOf(23))),
         )
 
-        // 11 06 | 02 01 07 | 03 01 17
-        //   └ totalSize = 6（service 条目区的字节数）
-        assertArrayEquals(hex("1106020107030117"), payload)
+        // 01 02 81 06 | 02 01 07 03 01 17
+        //   └ 01 = 外层 TLV tag；02 = 长度（标记 1 字节 + varint 1 字节）；81 = 官方标记字节
+        //   └ 06 = totalSize（service 条目区字节数）
+        assertArrayEquals(hex("01028106020107030117"), payload)
     }
 
     @Test
@@ -38,8 +39,8 @@ class HuaweiBusinessCommandTest {
             ),
         )
 
-        // 11 0d | 02 01 07 03 02 17 1c | 02 01 01 03 01 08   （totalSize = 7 + 6 = 13）
-        assertArrayEquals(hex("110d0201070302171c020101030108"), payload)
+        // 01 02 81 0d | 02 01 07 03 02 17 1c | 02 01 01 03 01 08   （totalSize = 7 + 6 = 13）
+        assertArrayEquals(hex("0102810d0201070302171c020101030108"), payload)
     }
 
     @Test
@@ -53,8 +54,10 @@ class HuaweiBusinessCommandTest {
             listOf(HuaweiCapabilityQueryEntry(serviceId = 7, commandIds = List(486) { 23 })),
         )
 
-        assertArrayEquals(hex("11836c"), payload.copyOfRange(0, 3))
-        assertEquals(3 + 492, payload.size)
+        // ⚠ totalSize ≥ 128 ⇒ varint 占 2 字节 ⇒ **长度字节 = 3**
+        //   ⇒ 这一串与官方 `put(1).put(3).put(0x81).put(varint(size))` **逐字节相同**
+        assertArrayEquals(hex("010381836c"), payload.copyOfRange(0, 5))
+        assertEquals(5 + 492, payload.size)
     }
 
     @Test

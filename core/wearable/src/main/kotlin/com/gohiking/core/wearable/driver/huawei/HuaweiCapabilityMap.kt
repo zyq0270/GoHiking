@@ -16,19 +16,19 @@ import com.gohiking.core.wearable.domain.HealthCapability
  * ```
  *
  * - **每 2 个 hex 字符 = 1 个 commandId 的支持位**；值 `01` = **支持**。
- * - ⚠ **某个 service 的 commandId 顺序表**官方放在 `cot` 里，**我们没有**
- *   ⇒ **绝不编造顺序表** ⇒ [parseCapabilityBitmaps] 只给
- *   「serviceId → 位图串」，[parseCapabilityMap] **只有调用方传入
- *   [parseCapabilityMap] 的 `commandOrder` 时**才展开成 `"svc.cmd"` 键。
+ * - ⚠ **第 i 位对应哪个 commandId ⇒ 由官方顺序表决定**
+ *   （[HuaweiCommandOrder.OFFICIAL]，来自华为 App 的 `cot.java`）
+ *   ⇒ **按下标映射**：`位图第 i 组` ↔ `ORDER[serviceId][i]`。
+ *   ⚠ **不是**「bit 序号 = commandId 值」—— 实现时**必须照抄列表顺序**（列表尾部是乱序的）。
  *
  * ## 能力映射（我们的 [HealthCapability] ← 官方位图 key）
  *
- * | 我们的能力 | 官方位图 key |
- * |---|---|
- * | [HealthCapability.HEART_RATE] | `7.23`（心率测量开关）/ `7.28`（持续心率）/ `7.19`（心率区间） |
- * | [HealthCapability.SPO2] | `7.36`（血氧周期测量）/ `7.37`（血氧偏低提醒） |
- * | [HealthCapability.BATTERY] | `1.8`（取电量） |
- * | [HealthCapability.DEVICE_INFO] | `1.7`（取固件版本） |
+ * | 我们的能力 | 官方位图 key | 官方语义（`ckz.java`） |
+ * |---|---|---|
+ * | [HealthCapability.HEART_RATE] | `7.23` / `7.28` / `7.19` | 心率测量开关 / 持续心率 / 心率区间 |
+ * | [HealthCapability.SPO2] | `7.36` / `7.37` | 血氧周期测量 / 血氧偏低提醒 |
+ * | [HealthCapability.BATTERY] | `1.8` | 取电量 |
+ * | [HealthCapability.DEVICE_INFO] | `1.7` | 取固件版本 |
  *
  * ⚠ **口径：任一关键位为真 ⇒ 该能力可用；全假 ⇒ 不声明**
  * ⇒ **绝不谎报能力**（PRD 红线）。
@@ -77,29 +77,64 @@ object HuaweiCapabilityMap {
     /**
      * 解析能力位图响应 ⇒ **`"serviceId.commandId"` → 是否支持**。
      *
-     * ⚠ **没有 `commandOrder` ⇒ 返回空表**（**不编造顺序表**，宁可空着）。
-     *
      * @param payload 响应载荷（**命令字之后**的 TLV 字节；**已解密**）。
-     * @param commandOrder 每个 service 的 **commandId 顺序表**（**由调用方提供**；
-     *   官方那张表在 `cot` 里，**我们没有**）。
+     * @param commandOrder 每个 service 的 **commandId 顺序表**（默认 [HuaweiCommandOrder.OFFICIAL]
+     *   = 官方 App 的 `cot.java` 那张表）。
      * @return `"svc.cmd"` → `true`（位图串里该位 = `01`）/ `false`。
+     *
+     * ⚠ **位序对齐的前提**：请求时必须发**完整**的官方列表
+     * ⇒ 只发子集会让位图错位（表侧按官方顺序回，我们按下标读）。
+     * ⇒ 用 [parseCapabilityReport] 可以查出是否错位。
      */
     fun parseCapabilityMap(
         payload: ByteArray,
-        commandOrder: Map<Int, List<Int>>? = null,
-    ): Map<String, Boolean> {
-        if (commandOrder == null) return emptyMap()
+        commandOrder: Map<Int, List<Int>> = HuaweiCommandOrder.OFFICIAL,
+    ): Map<String, Boolean> = parseCapabilityReport(payload, commandOrder).caps
+
+    /**
+     * 解析能力位图响应 ⇒ **能力表 + 位序对齐自检**。
+     *
+     * @property caps `"svc.cmd"` → 是否支持。
+     * @property misaligned **位序对不上的 service**（位图组数 ≠ 官方列表长度）
+     *   ⇒ 这些 service 的解读**不可信**（⇒ 调用方应当丢弃或只当诊断）。
+     * @property groups 每个 service 的位图组数（= 支持位个数）。
+     */
+    data class CapabilityReport(
+        val caps: Map<String, Boolean>,
+        val misaligned: List<Int>,
+        val groups: Map<Int, Int>,
+    )
+
+    /**
+     * 解析能力位图响应 ⇒ **能力表 + 位序对齐自检**。
+     *
+     * ## ⚠ 为什么必须自检
+     *
+     * 位图的**第 i 组**对应 `commandOrder[serviceId][i]` ⇒ 只有当**位图组数 == 官方列表长度**
+     * 时才对得上。组数不等 ⇒ 说明**请求的列表和回包位图不匹配**（例如只发了子集）
+     * ⇒ 解读出来的能力**可能是错的** ⇒ 这里**如实标出来**（不静默出错误结论）。
+     */
+    fun parseCapabilityReport(
+        payload: ByteArray,
+        commandOrder: Map<Int, List<Int>> = HuaweiCommandOrder.OFFICIAL,
+    ): CapabilityReport {
         val bitmaps = parseCapabilityBitmaps(payload)
-        val result = LinkedHashMap<String, Boolean>()
+        val caps = LinkedHashMap<String, Boolean>()
+        val misaligned = mutableListOf<Int>()
+        val groups = LinkedHashMap<Int, Int>()
         for ((serviceId, order) in commandOrder) {
             val bitmap = bitmaps[serviceId] ?: continue
-            val groups = bitmapGroups(bitmap)
+            val groupsOfService = bitmapGroups(bitmap)
+            groups[serviceId] = groupsOfService.size
+            if (groupsOfService.size != order.size) {
+                misaligned += serviceId
+            }
             order.forEachIndexed { index, commandId ->
-                val group = groups.getOrNull(index)
-                result["$serviceId.$commandId"] = group != null && group.equals("01", ignoreCase = true)
+                val group = groupsOfService.getOrNull(index)
+                caps["$serviceId.$commandId"] = group != null && group.equals("01", ignoreCase = true)
             }
         }
-        return result
+        return CapabilityReport(caps = caps, misaligned = misaligned, groups = groups)
     }
 
     /**

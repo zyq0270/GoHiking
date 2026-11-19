@@ -267,8 +267,22 @@ object HuaweiBusinessCommand {
 
     // ------------------------------------------------------------------ 固定常量
 
-    /** 能力位图查询载荷的**标记字节**（`0x11`）。 */
-    const val CAPABILITY_QUERY_MARKER: Int = 0x11
+    /**
+     * 能力位图查询载荷的**外层 TLV tag**（`0x01`）。
+     *
+     * ⚠ 官方源码（`ckd.java:138`）：`put((byte) 1).put((byte) 3).put(cph.f(0x81)).put(varint(size))`
+     * ⇒ `0x01` + 长度 + `0x81` + varint(size)。
+     */
+    const val CAPABILITY_QUERY_TAG: Int = 0x01
+
+    /**
+     * 能力位图查询载荷的**标记字节**（`0x81`）。
+     *
+     * ⚠ 官方写的是 `cph.f(TsExtractor.TS_STREAM_TYPE_AC3)`，
+     * 而 `TS_STREAM_TYPE_AC3 = 129 = 0x81`（ExoPlayer 常量表里借用的常量池），
+     * `cph.f()` 取**最短大端字节** ⇒ 单字节 `0x81`。
+     */
+    const val CAPABILITY_QUERY_MARKER: Int = 0x81
 
     /** 写设备时间的载荷长度（字节）—— **6**（4 字节秒 + 2 字节时区）。 */
     const val SET_DEVICE_TIME_PAYLOAD_BYTES: Int = 6
@@ -323,22 +337,29 @@ object HuaweiBusinessCommand {
     // ------------------------------------------------------------------ 0x0103 能力位图查询
 
     /**
-     * **能力位图查询**（`0x0103`）的明文载荷。
+     * **能力位图查询**（`0x0103`）的明文载荷（**官方字节级对齐**）。
      *
      * ```
-     * 0x11 <varint totalSize> <service 条目…>
+     * 0x01 0x0L 0x81 <varint totalSize> <service 条目…>
      *
      * service 条目 = 0x02 0x01 <varint svcId>
      *             + 0x03 <varint n> <varint cmdId…>
      * ```
      *
-     * ⚠ `totalSize` = **后面 service 条目区的字节数**（与 TLV 的长度同义）。
-     * ⚠ `0x03` 后的 VarInt 是 **commandId 的个数**（不是字节数）。
-     * ⚠ `0x02 0x01` 是**固定两字节**（`0x01` 不是长度）——
-     *   对 `svcId < 128` 而言它与「TLV(tag=0x02, len=1, value=svcId)」**字节相同**。
+     * - `0x01` = 外层 TLV 的 **tag**；`0x0L` = **长度**（= `1 + varint(totalSize).size`）；
+     * - `0x81` = 官方的**标记字节**（官方源码写的是 `cph.f(TsExtractor.TS_STREAM_TYPE_AC3)`，
+     *   而 `TS_STREAM_TYPE_AC3 = 129 = 0x81`，`cph.f()` 取其**最短大端字节** ⇒ 单字节 `0x81`）；
+     * - `totalSize` = **service 条目区**的字节数（官方：`* 3 + list.size() + 2` 逐 service 累加）。
      *
-     * @param entries 每个 service 要问的 commandId 列表（**官方顺序表在 `cot` 里，我们没有**
-     *   ⇒ 由调用方给出；**不编造**）。
+     * ⚠ **官方源码把长度字节写死成 `0x03`**（`ckd.java:138`）⇒ 它发请求时 `totalSize`
+     * **必然 ≥ 128**（varint 占 2 字节）⇒ 我们的长度按**实际 varint 长度**算，
+     * 在 `totalSize ≥ 128` 时与官方**逐字节相同**。
+     *
+     * ⚠ 2026-11-19 真机实测：**载荷头错了表侧就不回包**（之前我们发的是 `0x11 <varint>`，
+     * 缺了 `0x01` 外壳、标记字节也错 ⇒ `0x0103` 始终无响应）。
+     *
+     * @param entries 每个 service 要问的 commandId 列表（**必须是官方顺序表的完整列表**
+     *   —— 见 [HuaweiCommandOrder.OFFICIAL]；**只发子集会让位图错位**）。
      */
     fun capabilityQueryPayload(entries: List<HuaweiCapabilityQueryEntry>): ByteArray {
         val region = ByteArrayOutputStream()
@@ -359,9 +380,13 @@ object HuaweiBusinessCommand {
             }
         }
         val body = region.toByteArray()
+        val sizeVar = HuaweiTlvCodec.writeVarInt(body.size)
         val out = ByteArrayOutputStream()
+        out.put(CAPABILITY_QUERY_TAG)
+        // ⚠ 长度 = 标记字节(1) + varint(totalSize) 的字节数（官方写死 3 ⇒ 它那里 varint 是 2 字节）
+        out.put(1 + sizeVar.size)
         out.put(CAPABILITY_QUERY_MARKER)
-        out.put(HuaweiTlvCodec.writeVarInt(body.size))
+        out.put(sizeVar)
         out.put(body)
         return out.toByteArray()
     }
@@ -1130,7 +1155,11 @@ object HuaweiBusinessCommand {
  * **能力位图查询里的一个 service 条目**。
  *
  * @property serviceId 服务号（1 字节；如 `7` = 健康服务）。
- * @property commandIds 要问的 commandId（**按官方顺序表的顺序**；我们没有该表 ⇒ 调用方给）。
+ * @property commandIds 要问的 commandId（**顺序必须与官方顺序表一致**）。
+ *
+ * ⚠ **顺序不能自己排** —— 表侧回的位图按**它自己的官方顺序**排列
+ * ⇒ 我们发出去的列表若不是官方那张表的完整列表 ⇒ **位图会错位**。
+ * ⇒ 用 [HuaweiCommandOrder.OFFICIAL]。
  */
 data class HuaweiCapabilityQueryEntry(
     val serviceId: Int,
