@@ -286,11 +286,40 @@ class HuaweiSession(
     /**
      * **拉一次分钟数据**（`0x070A` 查块数 → `0x070B` 按块取）⇒ 产出样本。
      *
-     * ## 取**末尾**几块（不是开头）
+     * ## ⚠⚠ 按块取是「**降序**」（先取最新的）—— 2026-11-19 真机实测的 P0 修复
      *
-     * 块号与时间的对应关系（哪一头是最新）**尚未真机确证** ⇒ 这里取**末尾**的
-     * [maxBlocks] 块，并把**每块的起始秒**打进日志 ⇒ 真机跑一轮就能看出方向
-     * （末尾块起始秒 ≈ 现在 ⇒ 块号越大越新）。
+     * ### 关键事实：**块号越大 = 时间越新**（真机 184 块实测）
+     *
+     * ```
+     * block   0  start=11-12 13:13   ← 最旧
+     * block 176  start=11-19 07:50
+     * block 183  start=11-19 13:26   ← 最新
+     * ```
+     *
+     * ### 旧实现（**升序**）为什么是 P0 故障
+     *
+     * 升序 ⇒ **先取最旧的** ⇒ 表只要**中途不再应答**，我们手里剩下的就是**最旧的那批**：
+     *
+     * | 轮次 | 取到的块 | 覆盖时段 | 产出样本 |
+     * |---|---|---|---|
+     * | 13:29 | 0…183 | 11-12 ~ 11-19 | 860 ✓ |
+     * | 14:00 | 0…47（表在第 48 块起不再应答） | 11-12 ~ 11-13（那时表没戴） | **0** ✗ |
+     *
+     * ⇒ 健康页一个数都没有 ⇒「每项显示来源」也一起消失。
+     *
+     * ⇒ 改成**降序** ⇒ 表在第 N 块断掉时，手里仍是**最近**的数据。
+     *
+     * ### 「连续 N 块无响应就放弃」的语义**正好反过来**
+     *
+     * 降序下放弃的是**更旧的**块（[MAX_CONSECUTIVE_BLOCK_MISSES] 的值保持不变）
+     * ⇒ 语义正确：**宁可少拿历史，也要有最近的**。
+     *
+     * ### ⚠ 产出样本时仍按**时间升序**
+     *
+     * **请求顺序**是降序（为了「先拿到最近的」），但**样本产出顺序必须回到升序** ——
+     * 步数 / 卡路里 / 距离在驱动层是**累加出来的累计值**（见 [toHealthSamples]），
+     * 仲裁层的 `SUM_DELTA` 又按**相邻两点之差**算增量 ⇒ 顺序反了增量会**变成负数**。
+     * ⇒ 取完块后**按块起始秒排序**再产出（**块集合不变、样本总数不变**，只是取块方向变了）。
      *
      * ## ⚠ 单位未确证的量**不产出样本**
      *
@@ -305,7 +334,8 @@ class HuaweiSession(
      * @param responseTimeoutMs 单步等回包的超时。
      * @return 样本列表（**可能为空** —— 表侧没有数据 / 不认这个命令）。
      */
-    suspend fun fetchMinuteSamples(        startUnixSeconds: Long,
+    suspend fun fetchMinuteSamples(
+        startUnixSeconds: Long,
         endUnixSeconds: Long,
         maxBlocks: Int = MAX_FETCH_BLOCKS,
         responseTimeoutMs: Long = FETCH_RESPONSE_TIMEOUT_MS,
@@ -335,38 +365,58 @@ class HuaweiSession(
         Timber.i("wearable.huawei.fetch count=%s", count?.toString() ?: "null")
         if (count == null || count <= 0) return emptyList()
 
-        // ② 按块取（取末尾几块 ⇒ 最新的数据）
+        // ② 按块取（**降序**：先取最新的 ⇒ 表中途断掉时手里仍是最近的数据）
+        // ⚠ `first` 的含义不变：「**最多取 maxBlocks 块**」⇒ 只是**遍历方向**反过来
         val first = (count - maxBlocks).coerceAtLeast(0)
-        val samples = mutableListOf<HealthSample>()
+        val blocks = mutableListOf<HuaweiFetchedBlock>()
         var consecutiveMisses = 0
-        for (index in first until count) {
-            val records = fetchMinuteBlock(index, responseTimeoutMs)
-            if (records == null) {
+        for (index in (count - 1) downTo first) {
+            val block = fetchMinuteBlock(index, responseTimeoutMs)
+            if (block == null) {
                 // ⚠ **表侧没回包**（不是「回了但这一块没数据」）
                 consecutiveMisses++
                 if (consecutiveMisses >= MAX_CONSECUTIVE_BLOCK_MISSES) {
-                    // ⚠ **连续无响应就放弃**：表侧不再应答（块号越界 / 表在忙 / 链路半死）
+                    // ⚠ **连续无响应就放弃**：降序下放弃的是**更旧的**块
+                    //   （表侧不再应答：块号越界 / 表在忙 / 链路半死 / 表息屏）
                     //   ⇒ 继续等下去只会把连接拖成分钟级
-                    //   （2026-11-19 真机实测：块 40 之后连续无响应，184 块 × 8 s ≈ 24 分钟）
+                    //   （2026-11-19 真机实测：184 块 × 8 s ≈ 24 分钟）
                     Timber.w(
-                        "wearable.huawei.fetch 连续 %d 块无响应 ⇒ 放弃剩余块（已取 %d 块）",
+                        "wearable.huawei.fetch 连续 %d 块无响应 ⇒ 放弃更旧的块（已取 %d 块）",
                         consecutiveMisses,
-                        index - first,
+                        blocks.size,
                     )
                     break
                 }
                 continue
             }
             consecutiveMisses = 0
-            val nowMs = System.currentTimeMillis()
-            for (record in records) {
+            blocks += block
+        }
+
+        // ③ 产出样本（**按块起始秒升序** ⇒ 累计量口径与旧实现完全一致）
+        val ordered = blocks.sortedWith(
+            compareBy({ it.startSeconds ?: Long.MAX_VALUE }, { it.index }),
+        )
+        val nowMs = System.currentTimeMillis()
+        val samples = mutableListOf<HealthSample>()
+        for (block in ordered) {
+            for (record in block.records) {
                 samples += record.toHealthSamples(nowMs)
             }
         }
+
+        // ⚠ **日志要能自证方向**：块号范围（**新 → 旧**）+ 最新块的起始**毫秒**
+        //   （⚠ **不拼绝对时间戳** ⇒ 时区 / 可读性无关）
+        val newestIndex = blocks.maxOfOrNull { it.index }
+        val oldestIndex = blocks.minOfOrNull { it.index }
+        val range = if (newestIndex == null) "-" else "$newestIndex..$oldestIndex"
+        val newestMs = blocks.mapNotNull { it.startSeconds }.maxOrNull()?.times(1000)
         Timber.i(
-            "wearable.huawei.fetch done blocks=%d samples=%d",
-            (count - first).coerceAtLeast(0),
+            "wearable.huawei.fetch done blocks=%d range=%s samples=%d newestMs=%s",
+            blocks.size,
+            range,
             samples.size,
+            newestMs?.toString() ?: "-",
         )
         return samples
     }
@@ -419,12 +469,15 @@ class HuaweiSession(
      * ⚠ **把响应的原始字节打进日志** —— 分钟块的嵌套层级（`0x81` → `0x84` → `{5,6}`）
      * 目前**只有手工构造的向量**、**没有真机数据** ⇒ 首次真机跑必须用原始字节校准解析器。
      * 日志只打**业务明文**（不含任何密钥）⇒ 安全。
-     * @param index 块号（0 起）。
+     * @param index 块号（0 起；**越大越新** —— 2026-11-19 真机实测）。
      * @param timeoutMs 单步等回包的超时。
-     * @return 分钟记录列表；**null** = **表侧没回包**（⇒ 调用方据此判断「要不要放弃」）；
-     *   **空列表** = 回了包但这一块没有分钟条目（**不是**没响应）。
+     * @return 这一块（**含块起始秒** —— 用来定「哪一块更新」）；**null** = **表侧没回包**
+     *   （⇒ 调用方据此判断「要不要放弃」）；**records 为空** = 回了包但这一块没有分钟条目。
      */
-    private suspend fun fetchMinuteBlock(index: Int, timeoutMs: Long): List<HuaweiMinuteRecord>? {
+    private suspend fun fetchMinuteBlock(
+        index: Int,
+        timeoutMs: Long,
+    ): HuaweiFetchedBlock? {
         try {
             sendCommand(
                 HuaweiBusinessCommand.COMMAND_MINUTE_BLOCK,
@@ -448,13 +501,15 @@ class HuaweiSession(
         // ⚠ 原始字节（首次真机跑用它校准解析器）
         Timber.i("wearable.huawei.fetch block=%d raw=%s", index, payload.toHex())
         val records = HuaweiMinuteData.parseBlock(payload)
+        // ⚠ **块起始秒**（表侧给的）⇒ 用来判「哪一块更新」（日志里的 newestMs）
+        val startSeconds = HuaweiBusinessCommand.parseMinuteBlockStartSeconds(payload)
         Timber.i(
             "wearable.huawei.fetch block=%d minutes=%d start=%s",
             index,
             records.size,
             records.firstOrNull()?.timeMs?.toString() ?: "null",
         )
-        return records
+        return HuaweiFetchedBlock(index = index, startSeconds = startSeconds, records = records)
     }
 
     /**
@@ -607,120 +662,198 @@ class HuaweiSession(
      * 握手只完成「互相认证」；手表要收到设备信息 / 时间 / 能力 / 位图 / 账号 /
      * 主设备 / 表状态这一串业务命令，才会离开「扫描手表二维码添加设备」的配对界面。
      *
+     * ## ⚠⚠ **逐条发、逐条等**（2026-11-19 真机实测的 P1 修复）
+     *
+     * ### 旧实现为什么让「结果码」**永远读不到**
+     *
+     * 旧实现前几步 `awaitResponse = false` ⇒ `0x0107` / `0x0105` / `0x0102` / `0x0103`
+     * 在 **4 ms 内连发**，然后才去等 `0x0137` 的回包 ⇒
+     * **表侧其实每条都回了**（真机 raw 帧可见），但那些回包在等 `0x0137` 时
+     * 被当成「非响应帧」**丢掉**：
+     *
+     * ```
+     * tail 跳过非响应帧 cmd=0102（等 0137）
+     * tail 跳过非响应帧 cmd=0107（等 0137）
+     * tail 跳过非响应帧 cmd=0105（等 0137）
+     * tail 跳过非响应帧 cmd=0105（等 0137）
+     * tail 跳过非响应帧 cmd=0103（等 0137）
+     * ```
+     *
+     * ⇒ 结果码**从来没被读到** ⇒ `tail done steps=13 ok=0` 永远是 0
+     * ⇒ 收尾的成功 / 失败判定**完全失真**。
+     *
+     * ⇒ 现在**每条命令发完就等它自己的回包**（官方时序本身就是「请求 → 响应」链）
+     * ⇒ 顺带解决了「乱序回包对不上号」的问题（一次只发一条 ⇒ 回包只可能属于它）。
+     *
+     * ### ⚠ 代价：整串会变慢 ⇒ **必须封顶**
+     *
+     * - **单步超时** [ASSOCIATION_STEP_TIMEOUT_MS]（1.5 s）—— 逐条等 ⇒ **表息屏时每步都超时**；
+     * - **整串上限** [ASSOCIATION_TOTAL_TIMEOUT_MS]（18 s）—— 驱动侧另有 20 s 的外层兜底；
+     * - **收尾失败绝不阻断连接**（见 [HuaweiHealthDriver.connect]）。
+     *
      * ## 容错（**收尾失败绝不阻断连接**）
      *
      * - 写失败 ⇒ 记日志、**继续下一条**；
-     * - `awaitResponse` 的命令**等不到回包**（超时 / 读帧失败）⇒ 记
-     *   `wearable.huawei.tail cmd=%04x timeout`、**不抛异常**、继续；
+     * - 等不到回包（超时 / 读帧失败）⇒ 记 `wearable.huawei.tail cmd=%04x timeout`、
+     *   **不抛异常**、继续；
      * - `0x0131` 的位图**只能来自 `0x0137` 的响应** ⇒ 拿不到就**跳过并 warn**，
-     *   **绝不编造位图**。
+     *   **绝不编造位图**；
+     * - 整串超时 ⇒ **没跑完的步骤不再执行**（如实记账：正在等回包的那一步记
+     *   「整串超时（等回包时被掐断）」、后面的记「整串超时未执行」）⇒
+     *   **绝不超上限**、**也绝不假装跑过**。
      *
      * @param accountId 华为账号 ID（`huid`；`null` = 没登录）。
      * @param deviceName 主设备名（`0x013E` 用）。
-     * @param responseTimeoutMs 单步等回包的超时（默认 [ASSOCIATION_RESPONSE_TIMEOUT_MS]）。
+     * @param responseTimeoutMs 单步等回包的超时（默认 [ASSOCIATION_STEP_TIMEOUT_MS]）。
+     * @param totalTimeoutMs **整串**的时限（默认 [ASSOCIATION_TOTAL_TIMEOUT_MS]）。
      * @return 每一步的执行结果（**包括被跳过的步骤**）。
      */
     suspend fun runAssociation(
         accountId: String?,
         deviceName: String,
-        responseTimeoutMs: Long = ASSOCIATION_RESPONSE_TIMEOUT_MS,
+        responseTimeoutMs: Long = ASSOCIATION_STEP_TIMEOUT_MS,
+        totalTimeoutMs: Long = ASSOCIATION_TOTAL_TIMEOUT_MS,
     ): List<HuaweiAssociationOutcome> {
         val outcomes = mutableListOf<HuaweiAssociationOutcome>()
         // `0x0137` 响应里的位图（原始字节）—— 给 `0x0131` 用；没拿到就保持 null
         var bitmap: ByteArray? = null
         val steps = HuaweiAssociationTail.steps(accountId = accountId, deviceName = deviceName)
-        Timber.i("wearable.huawei.tail start steps=%d", steps.size)
+        // ⚠ **当前**正在执行的步下标（整串超时时用它算「还剩几步没记账」）
+        var currentPosition = 0
+        Timber.i(
+            "wearable.huawei.tail start steps=%d stepTimeout=%dms totalTimeout=%dms",
+            steps.size,
+            responseTimeoutMs,
+            totalTimeoutMs,
+        )
 
-        for (step in steps) {
-            // ⚠ `0x0131` 的载荷在 steps() 里只是占位（位图来自响应）
-            val payload = if (step.command == HuaweiBusinessCommand.COMMAND_SET_BITMAP) {
-                val known = bitmap
-                if (known == null || known.isEmpty()) {
-                    Timber.w(
-                        "wearable.huawei.tail cmd=%04x skipped（0x0137 没给位图 ⇒ 不编造）",
-                        step.command,
-                    )
+        // ⚠⚠ **整串封顶**：外层 `withTimeoutOrNull` 到点就把整串掐断
+        //   ⇒ **表息屏（每步都等超时）也不会超过 [totalTimeoutMs]**。
+        // ⚠ 用 `withTimeoutOrNull`（不是 `withTimeout`）⇒ 超时是**预期分支**，不抛异常。
+        val finished = withTimeoutOrNull(totalTimeoutMs) {
+            for ((position, step) in steps.withIndex()) {
+                currentPosition = position
+                // ⚠ `0x0131` 的载荷在 steps() 里只是占位（位图来自响应）
+                val payload = if (step.command == HuaweiBusinessCommand.COMMAND_SET_BITMAP) {
+                    val known = bitmap
+                    if (known == null || known.isEmpty()) {
+                        Timber.w(
+                            "wearable.huawei.tail cmd=%04x skipped（0x0137 没给位图 ⇒ 不编造）",
+                            step.command,
+                        )
+                        outcomes += HuaweiAssociationOutcome(
+                            command = step.command,
+                            resultCode = null,
+                            skipped = true,
+                            reason = "无 0x0137 位图",
+                        )
+                        continue
+                    }
+                    HuaweiBusinessCommand.setBitmapPayload(known)
+                } else {
+                    step.payload
+                }
+
+                try {
+                    sendCommand(step.command, payload)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // ⚠ 单步写失败 ⇒ 记日志后继续（不阻断整串收尾）
+                    Timber.w("wearable.huawei.tail cmd=%04x write failed：%s", step.command, e.message)
                     outcomes += HuaweiAssociationOutcome(
                         command = step.command,
                         resultCode = null,
-                        skipped = true,
-                        reason = "无 0x0137 位图",
+                        skipped = false,
+                        reason = "写失败：${e.message}",
                     )
                     continue
                 }
-                HuaweiBusinessCommand.setBitmapPayload(known)
-            } else {
-                step.payload
-            }
 
-            try {
-                sendCommand(step.command, payload)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // ⚠ 单步写失败 ⇒ 记日志后继续（不阻断整串收尾）
-                Timber.w("wearable.huawei.tail cmd=%04x write failed：%s", step.command, e.message)
-                outcomes += HuaweiAssociationOutcome(
-                    command = step.command,
-                    resultCode = null,
-                    skipped = false,
-                    reason = "写失败：${e.message}",
-                )
-                continue
-            }
+                if (!step.awaitResponse) {
+                    // 官方明确不回包（`0x013E`）⇒ 发了就当成了
+                    outcomes += HuaweiAssociationOutcome(step.command, null, skipped = false, reason = null)
+                    continue
+                }
 
-            if (!step.awaitResponse) {
-                // 官方不回包 / 未确证有响应 ⇒ 发了就当成了
-                outcomes += HuaweiAssociationOutcome(step.command, null, skipped = false, reason = null)
-                continue
-            }
-
-            val response = awaitResponseOrNull(step.command, responseTimeoutMs)
-            if (response == null) {
-                Timber.w("wearable.huawei.tail cmd=%04x timeout", step.command)
-                outcomes += HuaweiAssociationOutcome(
-                    command = step.command,
-                    resultCode = null,
-                    skipped = false,
-                    reason = "无响应（超时 / 读帧失败）",
-                )
-                continue
-            }
-
-            val resultCode = HuaweiBusinessCommand.parseResultCode(response)
-            if (step.command == HuaweiBusinessCommand.COMMAND_EXTENDED_BITMAP) {
-                // ⚠ 解析只用于**诊断与校验**：真正给 0x0131 的是原始位图字节
-                val bits = HuaweiBusinessCommand.parseExtendedBitmap(response)
-                val bytes = bitmapBytesOf(response)
-                if (bytes == null || bytes.isEmpty()) {
-                    Timber.w(
-                        "wearable.huawei.tail cmd=%04x 响应里没有位图 ⇒ 0x0131 将被跳过",
-                        step.command,
+                // ⚠ **逐条等自己的回包**（旧的「连发 5 条再等最后一条」会把回包全丢掉）
+                val response = awaitResponseOrNull(step.command, responseTimeoutMs)
+                if (response == null) {
+                    Timber.w("wearable.huawei.tail cmd=%04x timeout", step.command)
+                    outcomes += HuaweiAssociationOutcome(
+                        command = step.command,
+                        resultCode = null,
+                        skipped = false,
+                        reason = "无响应（超时 / 读帧失败）",
                     )
-                } else {
-                    bitmap = bytes
-                    Timber.i(
-                        "wearable.huawei.tail cmd=%04x bitmap len=%d bits=%d",
-                        step.command,
-                        bytes.size,
-                        bits.size,
+                    continue
+                }
+
+                val resultCode = HuaweiBusinessCommand.parseResultCode(response)
+                if (step.command == HuaweiBusinessCommand.COMMAND_EXTENDED_BITMAP) {
+                    // ⚠ 解析只用于**诊断与校验**：真正给 0x0131 的是原始位图字节
+                    val bits = HuaweiBusinessCommand.parseExtendedBitmap(response)
+                    val bytes = bitmapBytesOf(response)
+                    if (bytes == null || bytes.isEmpty()) {
+                        Timber.w(
+                            "wearable.huawei.tail cmd=%04x 响应里没有位图 ⇒ 0x0131 将被跳过",
+                            step.command,
+                        )
+                    } else {
+                        bitmap = bytes
+                        Timber.i(
+                            "wearable.huawei.tail cmd=%04x bitmap len=%d bits=%d",
+                            step.command,
+                            bytes.size,
+                            bits.size,
+                        )
+                    }
+                }
+                outcomes += HuaweiAssociationOutcome(
+                    command = step.command,
+                    resultCode = resultCode,
+                    skipped = false,
+                    // ⚠ **收到回包 ≠ 判定成功**：结果码约定**按命令不同**
+                    //   （实测：`0x0135` / `0x0717` / `0x0724` 回 `7f 04 00 01 86 a0` = 100000；
+                    //   而 `0x013D` 回 `01 01 02` ⇒ 没有 `0x7F` 形态的结果码）
+                    // ⇒ 解不出结果码时**如实记下**，不假装成功、也不假装失败。
+                    reason = if (resultCode == null) {
+                        "有响应，但该命令的结果码不是 0x7F 形态（无法判定成功与否）"
+                    } else {
+                        null
+                    },
+                )
+            }
+            true
+        } ?: false
+
+        if (!finished) {
+            // ⚠ 整串超时 ⇒ **没跑完的步骤不再执行**（如实记账，绝不假装跑过）
+            // ⚠ `currentPosition` 这一步**正在等回包**时被掐断 ⇒ 它**已经发出去了**
+            //   但没拿到结果 ⇒ 记成「超时未完成」（**不是**「被跳过」）。
+            val cancelled = currentPosition.coerceIn(0, steps.size - 1)
+            if (cancelled < steps.size) {
+                Timber.w(
+                    "wearable.huawei.tail 整串超时（%dms）⇒ 第 %d 步未完成、剩余 %d 步不再执行",
+                    totalTimeoutMs,
+                    cancelled,
+                    (steps.size - cancelled - 1).coerceAtLeast(0),
+                )
+                outcomes += HuaweiAssociationOutcome(
+                    command = steps[cancelled].command,
+                    resultCode = null,
+                    skipped = false,
+                    reason = "整串超时（等回包时被掐断）",
+                )
+                for (rest in steps.drop(cancelled + 1)) {
+                    outcomes += HuaweiAssociationOutcome(
+                        command = rest.command,
+                        resultCode = null,
+                        skipped = true,
+                        reason = "整串超时未执行",
                     )
                 }
             }
-            outcomes += HuaweiAssociationOutcome(
-                command = step.command,
-                resultCode = resultCode,
-                skipped = false,
-                // ⚠ **收到回包 ≠ 判定成功**：结果码约定**按命令不同**
-                //   （实测：`0x0135` / `0x0717` / `0x0724` 回 `7f 04 00 01 86 a0` = 100000；
-                //   而 `0x013D` 回 `01 01 02` ⇒ 没有 `0x7F` 形态的结果码）
-                // ⇒ 解不出结果码时**如实记下**，不假装成功、也不假装失败。
-                reason = if (resultCode == null) {
-                    "有响应，但该命令的结果码不是 0x7F 形态（无法判定成功与否）"
-                } else {
-                    null
-                },
-            )
         }
         return outcomes
     }
@@ -933,8 +1066,30 @@ class HuaweiSession(
 
     companion object {
 
-        /** 收尾序列**单步等回包**的默认超时（毫秒）。 */
-        const val ASSOCIATION_RESPONSE_TIMEOUT_MS: Long = 3_000
+        /**
+         * 收尾序列**单步等回包**的默认超时（毫秒）。
+         *
+         * ## ⚠⚠ 必须是 **1.5 s**（2026-11-19 真机实测的 P1 修复）
+         *
+         * 收尾改成「**逐条发、逐条等**」⇒ 整串耗时 = Σ(每步等回包的时间)
+         * ⇒ **表息屏时（业务命令不回应）每一步都会等满这个超时**
+         * ⇒ 单步超时太长 ⇒ 整串顶到上限（连接界面一直转）。
+         *
+         * ⚠ 真机实测：表侧对收尾命令的回应是**毫秒级**（`0x0107` / `0x0105` / `0x0102`
+         * / `0x0103` 的回包在 4 ms 内连发）⇒ **1.5 s 绰绰有余**。
+         */
+        const val ASSOCIATION_STEP_TIMEOUT_MS: Long = 1_500
+
+        /**
+         * **整串**关联收尾的时限（毫秒）。
+         *
+         * ## ⚠ 必须**小于**驱动侧的外层兜底（[HuaweiHealthDriver.ASSOCIATION_TIMEOUT_MS] = 20 s）
+         *
+         * ⇒ 逐条等回包 + 表息屏 ⇒ 最坏情况整串会顶到上限 ⇒ 这里给 **18 s**，
+         * 留 2 s 给驱动侧的 `withTimeout` 兜底 ⇒ **收尾绝不拖过 20 s**
+         * ⇒ **收尾失败绝不阻断连接**。
+         */
+        const val ASSOCIATION_TOTAL_TIMEOUT_MS: Long = 18_000
 
         /**
          * 取数（`0x070A` / `0x070B`）**单步等回包**的默认超时（毫秒）。
@@ -1069,6 +1224,19 @@ object HuaweiHealthCommands {
         return PARSERS[command]?.invoke(payload) ?: emptyList()
     }
 }
+
+/**
+ * **取到的一块分钟数据**（`0x070B` 响应的解析结果）。
+ *
+ * @property index 块号（**越大越新** —— 2026-11-19 真机 184 块实测确证）。
+ * @property startSeconds 块起始 unix 秒（**表侧给的**；解不出 ⇒ null）。
+ * @property records 这一块的分钟记录（**块内按时间升序**）。
+ */
+private data class HuaweiFetchedBlock(
+    val index: Int,
+    val startSeconds: Long?,
+    val records: List<HuaweiMinuteRecord>,
+)
 
 /**
  * **关联收尾序列里一步的结果**。

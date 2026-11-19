@@ -203,10 +203,15 @@ class HuaweiHealthDriver(
         const val CLAIM_HINT_SCORE: Int = 100
 
         /**
-         * **整串关联收尾**的总超时（毫秒）。
+         * **整串关联收尾**的总超时（毫秒）—— **外层兜底**。
          *
          * ⚠ 序列里有几条**确实不回包**的命令（`0x013E` 等）⇒ 不能无限等；
          * 20 s 用完就放弃收尾，但**连接照常返回**。
+         *
+         * ⚠⚠ 收尾改成「**逐条发、逐条等**」（2026-11-19 真机实测的 P1 修复）⇒
+         * 会话层自己有一个**更短**的整串时限
+         * （[HuaweiSession.ASSOCIATION_TOTAL_TIMEOUT_MS] = **18 s**）
+         * ⇒ 本兜底只在会话层**整个卡死**时才生效 ⇒ **收尾绝不拖过 20 s**。
          */
         const val ASSOCIATION_TIMEOUT_MS: Long = 20_000
 

@@ -15,7 +15,8 @@ import java.util.TimeZone
  * @property command 命令字（`serviceId << 8 | commandId`）。
  * @property payload 明文载荷（TLV；**不含命令字**）。
  * @property awaitResponse 这一条**要不要等表侧回包**。
- *   ⚠ 只有**已确证有响应**的命令才置 `true`：等不到回包会白等一个超时窗口。
+ *   ⚠ 2026-11-19 真机实测：**除 `0x013E`（官方不回包）外全部为 `true`** ——
+ *   收尾是「**逐条发、逐条等**」⇒ 不等回包 ⇒ 回包被后面的等待丢掉 ⇒ 结果码读不到。
  */
 data class HuaweiAssociationStep(
     val command: Int,
@@ -74,19 +75,34 @@ object HuaweiAssociationTail {
     val DEFAULT_SERVICE_IDS: List<Int> = listOf(1, 7)
 
     /**
-     * **确证有响应**、需要等回包的命令。
+     * **已确证有响应**、需要等回包的命令（**收尾序列里的全部命令，除 `0x013E` 外**）。
      *
-     * - `0x0137`：响应里的**位图**要给 `0x0131` 用；
-     * - `0x013D`：官方 `queryWearStatus` 有响应（见 `COMMANDS_WITH_RESPONSE`）；
-     * - `0x0108`：电量查询必须有响应才有意义。
+     * ## ⚠⚠ 2026-11-19 真机实测的订正
      *
-     * ⚠ `0x013E`（主设备）**官方不回包** ⇒ 永不进这个集合。
+     * 旧集合只登记了 3 条（`0x0137` / `0x013D` / `0x0108`）⇒ 其余命令的回包被
+     * **当成「非响应帧」丢掉** ⇒ 结果码从来没被读到 ⇒ `tail done steps=13 ok=0` 永远是 0。
+     *
+     * 真机 raw 帧可见：**表侧对收尾序列里的每条命令都回了包**
+     * （`0x0107` / `0x0105` / `0x0102` / `0x0103` / `0x0137` …）
+     * ⇒ 只有 `0x013E`（主设备）**官方明确不回包**。
+     *
+     * ⚠ **本集合只用于文档 / 诊断**；接线口径见 [awaitsResponse]。
      */
-    val AWAITING_RESPONSE: Set<Int> = setOf(
-        HuaweiBusinessCommand.COMMAND_EXTENDED_BITMAP,
-        HuaweiBusinessCommand.COMMAND_WEAR_STATUS,
-        HuaweiBusinessCommand.COMMAND_BATTERY,
-    )
+    val AWAITING_RESPONSE: Set<Int> = HuaweiBusinessCommand.ASSOCIATION_TAIL_COMMANDS
+        .filter { it !in HuaweiBusinessCommand.COMMANDS_WITHOUT_RESPONSE }
+        .toSet()
+
+    /**
+     * **这条命令要不要等表侧回包**。
+     *
+     * ## ⚠⚠ 除 `0x013E` 外**一律要等**（2026-11-19 真机实测的 P1 修复）
+     *
+     * 收尾改成「**逐条发、逐条等**」（见 [HuaweiSession.runAssociation]）⇒
+     * 只有**官方明确不回包**的命令才不等 ⇒ 别的命令都要等它自己的回包，
+     * **否则回包会被后面的等待丢掉 ⇒ 结果码读不到 ⇒ 成功/失败判定失真**。
+     */
+    private fun awaitsResponse(command: Int): Boolean =
+        command !in HuaweiBusinessCommand.COMMANDS_WITHOUT_RESPONSE
 
     /** `0x0131` 占位载荷为空的原因（执行器据此重建载荷 / 跳过）。 */
     const val BITMAP_PLACEHOLDER_REASON: String = "位图只来自 0x0137 响应"
@@ -119,7 +135,7 @@ object HuaweiAssociationTail {
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_DEVICE_INFO,
             payload = HuaweiBusinessCommand.deviceInfoPayload(),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_DEVICE_INFO),
         )
 
         // 0x0105 写设备时间（4 字节 unix 秒 + 2 字节时区）
@@ -129,14 +145,14 @@ object HuaweiAssociationTail {
                 unixSeconds = nowUnixSeconds,
                 timezoneOffsetHours = timezoneOffsetHours,
             ),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_SET_DEVICE_TIME),
         )
 
         // 0x0102 声明支持的服务（本仓既有口径：1 = 系统、7 = 健康）
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_SUPPORTED_SERVICES,
             payload = HuaweiBusinessCommand.supportedServicesPayload(serviceIds),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_SUPPORTED_SERVICES),
         )
 
         // 0x0103 能力位图查询
@@ -147,7 +163,7 @@ object HuaweiAssociationTail {
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_CAPABILITY_QUERY,
             payload = HuaweiBusinessCommand.capabilityQueryPayload(capabilityEntries),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_CAPABILITY_QUERY),
         )
 
         // 0x0137 扩展位图（响应里的位图留给 0x0131）
@@ -161,7 +177,7 @@ object HuaweiAssociationTail {
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_ACCOUNT_SEND,
             payload = HuaweiBusinessCommand.sendAccountPayload(accountId ?: ""),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_ACCOUNT_SEND),
         )
 
         // 0x0131 设置位图
@@ -169,14 +185,14 @@ object HuaweiAssociationTail {
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_SET_BITMAP,
             payload = ByteArray(0),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_SET_BITMAP),
         )
 
         // 0x0135 关联信息（只照抄形态：置一个开关为开，具体开关未找到）
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_LINKAGE_INFO,
             payload = HuaweiBusinessCommand.linkageInfoPayload(),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_LINKAGE_INFO),
         )
 
         // 0x013E 设为主设备（**官方不回包** ⇒ 绝不等）
@@ -202,7 +218,7 @@ object HuaweiAssociationTail {
             steps += HuaweiAssociationStep(
                 command = HuaweiBusinessCommand.COMMAND_ACCOUNT,
                 payload = HuaweiBusinessCommand.accountPayload(normalized),
-                awaitResponse = false,
+                awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_ACCOUNT),
             )
         } else {
             Timber.i("wearable.huawei.tail cmd=1a01 skipped（账号为空 / 非法 ⇒ 官方整条不发）")
@@ -224,12 +240,12 @@ object HuaweiAssociationTail {
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_AUTO_HEART_RATE,
             payload = HuaweiBusinessCommand.autoHeartRatePayload(true),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_AUTO_HEART_RATE),
         )
         steps += HuaweiAssociationStep(
             command = HuaweiBusinessCommand.COMMAND_AUTO_SPO2,
             payload = HuaweiBusinessCommand.autoSpo2Payload(true),
-            awaitResponse = false,
+            awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_AUTO_SPO2),
         )
 
         return steps
