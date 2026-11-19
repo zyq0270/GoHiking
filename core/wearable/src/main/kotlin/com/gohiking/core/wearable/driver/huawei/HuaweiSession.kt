@@ -238,7 +238,7 @@ class HuaweiSession(
      * `"svc.cmd"` → 是否支持（**下标对齐官方表**）。
      *
      * @param services 要问的 service（默认 [HuaweiCommandOrder.PRIMARY_SERVICES]
-     *   = 系统 `1` + 健康 `7`；**只问已确证可用的** ⇒ 不冒险问表侧可能拒的 service）。
+     *   = 系统 `1` + 健康 `7` + **维护 `10`（探针）**；**只问已确证可用的** ⇒ 不冒险问表侧可能拒的 service）。
      * @return 解析报告（含**位序对齐自检**）；**null** = 表侧没回包 / 解析不出。
      */
     suspend fun queryOfficialCapabilities(
@@ -254,7 +254,20 @@ class HuaweiSession(
     ): HuaweiCapabilityMap.CapabilityReport? {
         val report = probeCapabilityMapOf(services)
         if (report != null) return report
-        // ⚠ **第二轮：按官方那次实际问的 26 个 service 问**
+        // ⚠⚠ **安全网**：按「**不含探针**」的旧口径（`1` + `7`）再问一次
+        //   ⇒ 万一表侧因为 service 10 **整包拒收**（仓库纪律：问多了表侧可能拒）
+        //     ⇒ 我们**至少**还能拿到 system / health 的位图（**别把既有探针弄坏**）。
+        val withoutProbe = services - HuaweiCommandOrder.SERVICE_MAINTENANCE
+        if (withoutProbe != services) {
+            Timber.w(
+                "wearable.huawei.cap %s 无响应 ⇒ 先按「不含 service 10」的旧口径（%s）再问一次",
+                services,
+                withoutProbe,
+            )
+            val legacy = probeCapabilityMapOf(withoutProbe)
+            if (legacy != null) return legacy
+        }
+        // ⚠ **第三轮：按官方那次实际问的 26 个 service 问**
         //   （条目区 = 291 字节 ⇒ 与官方抓包逐字节同长 ⇒ 最接近官方口径）
         Timber.w(
             "wearable.huawei.cap %s 无响应 ⇒ 改问官方那 %s 个 service",
@@ -268,9 +281,8 @@ class HuaweiSession(
     private suspend fun probeCapabilityMapOf(
         services: List<Int>,
     ): HuaweiCapabilityMap.CapabilityReport? {
-        val entries = services.mapNotNull { serviceId ->
-            HuaweiCommandOrder.OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
-        }
+        // ⚠ **条目 = 官方顺序表里那一整条**（少发会让位图错位 ⇒ 绝不裁剪）
+        val entries = HuaweiCommandOrder.capabilityEntries(services)
         if (entries.isEmpty()) return null
         val response = probeCapabilityBitmap(entries) ?: return null
         return HuaweiCapabilityMap.parseCapabilityReport(response, HuaweiCommandOrder.OFFICIAL)
@@ -282,12 +294,25 @@ class HuaweiSession(
      * ⚠ **只打日志，不发布到界面** —— 界面上的「可用指标」仍然只认
      * [verifiedCapabilities]（**我们真的取到了东西**）⇒ 绝不谎报能力（PRD 红线）。
      * 官方位图用来**交叉验证**：两边一致 ⇒ 强证据；不一致 ⇒ 记下来人工看。
+     *
+     * ## ⭐ 日志里为什么多出 `10.1` / `10.9` / `10.10`
+     *
+     * service 10 = **维护 / 文件传输**（睡眠数据走这条通道）⇒
+     * **`10.10`（`configureMaintenanceGetData`）那一位 = 表侧放不放行文件下载**
+     * ⇒ ⇒ 真机**一眼**就能看出「睡眠这条路通不通」。
+     *
+     * ⚠⚠ **只打日志**：**绝不**据此声明任何 [HealthCapability]
+     * （还没拿到任何睡眠数据 ⇒ 声明就是谎报 ⇒ PRD 红线）。
      */
     fun describeOfficialCapabilities(report: HuaweiCapabilityMap.CapabilityReport): String {
         val caps = report.caps
         if (caps.isEmpty()) return "（空）"
         val supported = caps.filterValues { it }.keys.sorted()
-        val keyOnes = listOf("1.7", "1.8", "7.19", "7.23", "7.28", "7.36", "7.37")
+        val keyOnes = listOf(
+            "1.7", "1.8", "7.19", "7.23", "7.28", "7.36", "7.37",
+            // ⚠ service 10 = 维护 / 文件传输（**探针**）⇒ `10.10` = 表侧放不放行文件下载
+            "10.1", "10.9", "10.10",
+        )
             .map { key -> "$key=${caps[key] == true}" }
             .joinToString(" ")
         return "支持 ${supported.size}/${caps.size} 项；关键位：$keyOnes" +

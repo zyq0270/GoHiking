@@ -52,6 +52,17 @@ import com.gohiking.core.wearable.domain.HealthCapability
  *
  * ⚠ **口径：任一关键位为真 ⇒ 该能力可用；全假 ⇒ 不声明**
  * ⇒ **绝不谎报能力**（PRD 红线）。
+ *
+ * ## ⭐ service 10（维护 / 文件传输）= **探针**，**不是**能力
+ *
+ * | 官方位图 key | 官方语义（`ckz.java:1249-1271`） |
+ * |---|---|
+ * | `10.1` | `configureMaintenance`（支持维护 / 文件传输通道） |
+ * | `10.9` | `configureMaintenanceInTime`（维护及时性） |
+ * | `10.10` | ⭐ `configureMaintenanceGetData`（**可取维护数据**） |
+ *
+ * ⚠⚠ **只加映射与日志**：**绝不**据此声明任何 [HealthCapability]
+ * （睡眠数据**一个字节都还没拿到** ⇒ 声明就是谎报 ⇒ PRD 红线）。
  */
 object HuaweiCapabilityMap {
 
@@ -72,6 +83,40 @@ object HuaweiCapabilityMap {
 
     /** 设备信息的关键位。 */
     val DEVICE_INFO_KEYS: Set<String> = setOf("1.7")
+
+    /**
+     * **service 10（维护 / 文件传输）的三个语义位**（`serviceId.commandId`）。
+     *
+     * ## ⭐ 官方出处（官方 App 反编译 `ckz.java:1249-1271`）
+     *
+     * | key | commandId | 官方 setter 名 | 语义 |
+     * |---|---|---|---|
+     * | `10.1` | 1 | `configureMaintenance` | 支持维护 / 文件传输通道 |
+     * | `10.9` | 9 | `configureMaintenanceInTime` | 维护及时性 |
+     * | `10.10` | 10 | `configureMaintenanceGetData` | ⭐ **可取维护数据** |
+     *
+     * ⚠ **下标 ↔ commandId 的对应**见 [HuaweiCommandOrder.OFFICIAL] 的 service 10
+     *   （`listOf(1, 9, 10)` ⇒ **第 3 组就是 `10.10`**）。
+     *
+     * ## ⭐ 为什么关心 `10.10`
+     *
+     * 睡眠数据（`sleep_state.bin`（文件类型 14）/ `sleep_data.bin`（文件类型 15））走
+     * **HiChain 的「维护 / 文件传输」service 10**（命令族 `0x0A`）⇒ **纯表侧**
+     * （不碰账号、不碰云）
+     * ⇒ ⇒ **表侧放不放行文件下载 = `10.10` 这一个位** ⇒ 一条 `0x0103` 就能读出来。
+     *
+     * ⚠⚠ **只作探针与日志**：**绝不**据此声明任何 [HealthCapability]
+     *   （**还没拿到任何睡眠数据** ⇒ 声明就是谎报 ⇒ PRD 红线）。
+     */
+    val MAINTENANCE_KEYS: Set<String> = setOf("10.1", "10.9", "10.10")
+
+    /**
+     * ⭐ **表侧放不放行「文件下载」的判定位**（`configureMaintenanceGetData`）。
+     *
+     * ⚠ **它为 true 只说明「表侧愿意给我们维护数据」** ⇒ **不等于**我们真的拿到了睡眠数据
+     * ⇒ ⇒ 仍然**不声明**任何 [HealthCapability]（PRD 红线）。
+     */
+    const val MAINTENANCE_GET_DATA_KEY: String = "10.10"
 
     /**
      * 解析能力位图响应 ⇒ **serviceId → 位图 hex 串**。

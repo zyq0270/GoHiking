@@ -157,12 +157,45 @@ object HuaweiCommandOrder {
      * **我们关心的几个 service**（`0x0103` 查询用）。
      *
      * - `1` = 系统（`0x0107` 设备信息 / `0x0108` 电量都在这儿）；
-     * - `7` = 健康（分钟数据 / 心率 / 血氧都在这儿）。
+     * - `7` = 健康（分钟数据 / 心率 / 血氧都在这儿）；
+     * - `10` = **维护 / 文件传输** ⭐ **探针**（睡眠数据走这条通道 ⇒ 要读 `10.10`）。
      *
-     * ⚠ 官方 App 是问「表侧支持的 service 列表」（来自 `0x0102`）里的每一项
-     * ⇒ 我们**目前只问这两个已确证可用的**（问多了表侧可能拒 ⇒ 不冒险）。
+     * ⚠ **service 1 与 7 保持不变**（已确证可用 ⇒ 不动）。
+     *
+     * ## ⭐ 为什么加问 service 10（**探针**，不是功能）
+     *
+     * 睡眠数据（`sleep_state.bin`（文件类型 14）/ `sleep_data.bin`（文件类型 15））走
+     * **HiChain 的「维护 / 文件传输」service 10**（命令族 `0x0A`）⇒ **纯表侧**
+     * （不碰账号、不碰云）
+     * ⇒ ⇒ **表侧放不放行文件下载 = 官方位图的 `10.10`（`configureMaintenanceGetData`）那一位**
+     * ⇒ ⇒ 一条 `0x0103` 就能读出来（**≈ 100 行代码**）。
+     *
+     * ⚠ **位图是按 service 独立**的（`ckd.java:222`）⇒ **多问一个 service 不会**让
+     *   service 1 / 7 的位序错位 ⇒ ⇒ **只加这一个**（问多了表侧可能拒 ⇒ 不冒险）。
      */
-    val PRIMARY_SERVICES: List<Int> = listOf(1, 7)
+    val PRIMARY_SERVICES: List<Int> = listOf(1, 7, SERVICE_MAINTENANCE)
+
+    /**
+     * **service 10 = 维护 / 文件传输**（HiChain 的 `0x0A` 命令族）。
+     *
+     * ⚠ **睡眠数据走这条通道**（`sleep_state.bin` / `sleep_data.bin`）
+     * ⇒ ⇒ `10.10`（`configureMaintenanceGetData`）= **表侧放不放行文件下载**。
+     */
+    const val SERVICE_MAINTENANCE: Int = 10
+
+    /**
+     * **要问的 service → `0x0103` 的 service 条目**（官方顺序表里**那一整条**）。
+     *
+     * ⚠ **必须是官方顺序表的完整列表** ⇒ 少发会让位图错位（见 [OFFICIAL]）。
+     * ⚠ 官方表里**没有**的 service ⇒ **跳过**（不编造顺序 ⇒ 绝不猜位序）。
+     *
+     * @param services 要问的 serviceId 列表（如 [PRIMARY_SERVICES]）。
+     * @return 每个 service 的查询条目（**顺序 = 入参顺序**）。
+     */
+    fun capabilityEntries(services: List<Int>): List<HuaweiCapabilityQueryEntry> =
+        services.mapNotNull { serviceId ->
+            OFFICIAL[serviceId]?.let { HuaweiCapabilityQueryEntry(serviceId, it) }
+        }
 
     /**
      * **官方那次实际问的 26 个 service**（`0x0103` 的条目区 = **291 字节** ⇒ 与官方抓包逐字节同长）。
@@ -257,5 +290,9 @@ object HuaweiCommandOrder {
         "7.41" to "下发中高强度心率区间",
         "7.42" to "温度开关",
         "15.3" to "气压推送",
+        // ⚠ service 10 = 维护 / 文件传输（`ckz.java:1249-1271`）
+        "10.1" to "维护 / 文件传输通道",
+        "10.9" to "维护及时性",
+        "10.10" to "可取维护数据",
     )
 }
