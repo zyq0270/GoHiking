@@ -174,8 +174,15 @@ class HealthRepositoryImpl @Inject constructor(
             sourceName = source.sourceName,
         )
         scope.launch(Dispatchers.IO) {
-            runCatching { db.healthSampleDao().insert(entity) }
-                .onFailure { Timber.w(it, "健康样本常态落库失败") }
+            runCatching {
+                // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
+                //   ⇒ 照落 ⇒ 同一条测量值被反复落库（库按重连次数线性膨胀）。
+                //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
+                val dao = db.healthSampleDao()
+                if (dao.existsAt(entity.capability, entity.sourceId, entity.timestamp) == 0) {
+                    dao.insert(entity)
+                }
+            }.onFailure { Timber.w(it, "健康样本常态落库失败") }
         }
     }
 

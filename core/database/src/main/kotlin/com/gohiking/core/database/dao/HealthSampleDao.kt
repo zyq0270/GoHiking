@@ -104,6 +104,26 @@ interface HealthSampleDao {
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
 
     /**
+     * **该（能力 + 来源 + 时刻）是否已落过库**（常态落库去重用）。
+     *
+     * ## ⚠ 为什么需要它
+     *
+     * 华为的分钟块是**一次性拉回**的 ⇒ 每次重连都会把**同一批历史**再拉一遍
+     * ⇒ 若照落 ⇒ **同一条测量值被反复落库**（库按重连次数线性膨胀，
+     * 而这些行的测量时刻与值**完全相同** ⇒ 是纯粹的重复）。
+     *
+     * ⚠ **不用唯一索引**：实时推流设备（戒指 1 Hz）**同一秒可能来两条**（能力 + 来源 + 时刻相同）
+     * ⇒ 唯一索引会把它们**静默丢掉一条**（数据丢失）⇒ 改成**写入前查一次**。
+     *
+     * @return 已存在 ⇒ true（跳过写入）；没有 ⇒ false。
+     */
+    @Query(
+        "SELECT COUNT(*) FROM health_sample " +
+            "WHERE capability = :capability AND sourceId = :sourceId AND timestamp = :timestamp",
+    )
+    suspend fun existsAt(capability: String, sourceId: String, timestamp: Long): Int
+
+    /**
      * **全部**样本（常态样本 + 行程样本都算）按时间范围查（健康页画历史曲线用）。
      *
      * ⚠ **不按 `tripId` 过滤**：健康页要的是「这台设备这段时间测过什么」⇒

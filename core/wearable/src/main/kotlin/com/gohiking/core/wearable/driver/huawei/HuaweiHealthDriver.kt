@@ -150,7 +150,7 @@ class HuaweiHealthDriver(
             //   拉到的样本**先放进会话缓冲** ⇒ 上层订阅样本流时立刻能拿到。
             //   ⚠ **失败绝不阻断连接**（与关联收尾同一口径）。
             try {
-                val fetched = withTimeout(FETCH_TOTAL_TIMEOUT_MS) { session.fetchTodaySamples() }
+                val fetched = withTimeout(FETCH_TOTAL_TIMEOUT_MS) { session.fetchRecentSamples() }
                 session.offerFetchedSamples(fetched)
             } catch (e: Exception) {
                 Timber.w(e, "wearable.huawei.fail 取数失败（不阻断连接）")
@@ -186,10 +186,12 @@ class HuaweiHealthDriver(
         /**
          * **取数整轮**的总超时（毫秒）。
          *
-         * ⚠ 取数 = 1 次查计数 + 最多 8 次拉块 ⇒ 每步都有 8 s 的等回包上限
-         * ⇒ 不封顶的话最坏能拖几十秒（连接界面会一直转）⇒ 这里给 **30 s 硬上限**。
+         * ⚠ 取数 = 1 次查计数 + 最多 [HuaweiSession.MAX_FETCH_BLOCKS] 次拉块 ⇒
+         * 每步都有 8 s 的等回包上限 ⇒ 不封顶会拖到几十秒（连接界面一直转）⇒ 这里给 **90 s 硬上限**。
+         *
+         * ⚠ 真机实测：183 块（≈ 6 天）全部拉完约需 25 s ⇒ 90 s 留足余量。
          */
-        const val FETCH_TOTAL_TIMEOUT_MS: Long = 30_000
+        const val FETCH_TOTAL_TIMEOUT_MS: Long = 90_000
     }
 }
 
