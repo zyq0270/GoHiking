@@ -272,7 +272,9 @@ class HealthRepositoryImpl @Inject constructor(
         settings.clearWearDevice()
         _boundDevice.value = null
         _connection.value = HealthConnection(DeviceConnectionState.IDLE)
-        // ⚠ 已写入行程的健康样本**不受影响**（数据属于行程，不属于设备，F-WEAR-19）
+        // ⚠ **解绑 ⇒ 历史缓冲清空**（这台设备不再属于本机了 ⇒ 它的曲线也不该再留着）
+        //   ⚠ 但**已写入行程**的健康样本**不受影响**（数据属于行程，不属于设备，F-WEAR-19）
+        _history.value = emptyMap()
         HealthResult.Success
     }
 
@@ -357,6 +359,12 @@ class HealthRepositoryImpl @Inject constructor(
      */
     private fun bindSession(opened: DeviceSession, epoch: Int) {
         session = opened
+        // ⚠ **换设备** ⇒ 历史缓冲清空：曲线上的点必须**都属于同一台设备**
+        //   （混着画会让人以为是一台表测的）⇒ 断链**不清**（测量值不因断链失效），换设备才清。
+        val previousDeviceId = connectedDevice?.deviceId
+        if (previousDeviceId != null && previousDeviceId != opened.device.deviceId) {
+            _history.value = emptyMap()
+        }
         connectedDevice = opened.device
         _connection.value = HealthConnection(
             state = DeviceConnectionState.READY,
@@ -610,13 +618,20 @@ class HealthRepositoryImpl @Inject constructor(
      * 停采集 / 巡检 / 维护并关闭会话，清空快照。
      *
      * ⚠ **保留 [connectedDevice]**：断链重连还要靠它重建连接。
-     * ⚠ **历史缓冲也清空**：它是**本次会话**收到的样本 ⇒ 换设备 / 重连后
-     * 新旧样本混在一条曲线上会**分不清是哪台设备测的** ⇒ 逐场重建（与仲裁状态同一纪律）。
+     *
+     * ## ⚠⚠ **历史缓冲**这里**不清空**（2026-11-19 真机实测改的）
+     *
+     * 此前「逐场重建」⇒ 断链即清空 ⇒ **刚采到的测量值被自己抹掉了**
+     * （实测：11:28 采到 38 条，11:30 手表断链 ⇒ 界面回到「无数据」，
+     * 而那些**心率是真实测量过的**）。
+     *
+     * ⇒ **测量值不会因为链路断了就失效** —— 它是**过去某一刻测出来的**，
+     * 断链只意味着「**拿不到新的**」，不影响已有的。
+     * ⇒ 真正的清空时机是**换设备**（见 [attachSession]）与**解绑**（见 [unbind]）。
      */
     private fun stopSession() {
         collectJob?.cancel()
         collectJob = null
-        _history.value = emptyMap()
         freshnessJob?.cancel()
         freshnessJob = null
         maintenanceJob?.cancel()

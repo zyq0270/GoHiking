@@ -146,6 +146,13 @@ fun WearMetricChart(
 ) {
     // ⚠ 缺测处切段 ⇒ 每段一条线（Vico 2.1.4 不支持空值断线 ⇒ 自己切）
     val segments = remember(points) { points.splitAtGaps() }
+    // ⚠ **跨天时横轴要带日期**（2026-11-19 真机实测的反馈）：
+    //   一天的曲线横跨「昨天 23:50 → 今天 11:28」⇒ 只写 HH:mm 会让整段看着像**昨天的数据**
+    //   ⇒ 跨天就显示「MM-dd HH:mm」。
+    val spansDays = remember(points) {
+        points.firstOrNull()?.timestampMs?.toLocalDate() != points.lastOrNull()?.timestampMs?.toLocalDate()
+    }
+    val axisFormat = if (spansDays) DATE_TIME_FORMAT else HM_FORMAT
     val producer = remember { CartesianChartModelProducer() }
     LaunchedEffect(segments) {
         producer.runTransaction {
@@ -167,7 +174,7 @@ fun WearMetricChart(
                 valueFormatter = CartesianValueFormatter { _, value, _ ->
                     Instant.ofEpochMilli(value.toLong())
                         .atZone(ZoneId.systemDefault())
-                        .format(HM_FORMAT)
+                        .format(axisFormat)
                 },
             ),
         ),
@@ -178,6 +185,10 @@ fun WearMetricChart(
     )
 }
 
+/** 取某个毫秒时刻的**本地日期**（判跨天用）。 */
+private fun Long.toLocalDate(): java.time.LocalDate =
+    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+
 /**
  * 曲线最少点数（少于它不画曲线 —— 两三个点连成线没有意义，反而误导）。
  *
@@ -187,3 +198,6 @@ const val MIN_CHART_POINTS: Int = 3
 
 /** 横轴时间格式（时:分）。 */
 private val HM_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+/** 横轴时间格式（**跨天**时用：月-日 时:分）。 */
+private val DATE_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
