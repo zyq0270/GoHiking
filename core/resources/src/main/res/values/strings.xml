@@ -784,12 +784,11 @@
     <string name="wear_device_identifier_desc">MAC address, serial number and similar identifiers stay on this phone. They are never exported or uploaded.</string>
     <string name="wear_capability_section">Available metrics</string>
 
-    <!-- Continuous collection (PRD F-WEAR-35): a SETTING => it lives in
-         Settings > Health devices > Device detail, not on the health data page. -->
+    <!-- Continuous collection (PRD F-WEAR-35): a GLOBAL setting (not per-device) => it lives in
+         the privacy group at the top level of Settings. Not implemented yet (background
+         collection needs a foreground service) => permanently greyed out. -->
     <string name="wear_ambient_collect_title">Continuous collection</string>
-    <string name="wear_ambient_collect_disabled">Continuous collection is not enabled yet (background collection needs a foreground service). Data collected during recording is not affected.</string>
-    <string name="wear_ambient_collect_next_step">Once the device supports a metric, it will appear in the Health tab.</string>
-    <string name="wear_ambient_last_sample">Last sample</string>
+    <string name="wear_ambient_collect_disabled">Continuous collection is not enabled yet (background collection needs a foreground service). Data collected during recording is not affected; once the device supports a metric, it will appear in the Health tab.</string>
     <string name="wear_capability_none_title">This device has no health metrics</string>
     <string name="wear_capability_none_desc">It connects, but there is no health data we can read.</string>
     <string name="wear_capability_unknown_title">Capabilities unknown</string>

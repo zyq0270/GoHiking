@@ -392,6 +392,9 @@ private fun GroupDivider() {
 private fun SwitchRow(item: SettingItemUi.Switch, onChecked: (Boolean) -> Unit) {
     // 从属开关（requires）：主开关关着 ⇒ 置灰不可点 + 提示（WEARABLE §9.6）
     val locked = item.requires != null && !item.requiresChecked
+    // ⚠ `enabled = false` ⇒ **恒定**置灰（功能还没实现，如常态采集要前台服务）
+    val disabled = !item.enabled
+    val greyed = locked || disabled
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +405,7 @@ private fun SwitchRow(item: SettingItemUi.Switch, onChecked: (Boolean) -> Unit) 
             Text(
                 text = stringResource(item.titleRes),
                 fontSize = 15.sp,
-                color = if (locked) {
+                color = if (greyed) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
                     MaterialTheme.colorScheme.onSurface
@@ -412,7 +415,7 @@ private fun SwitchRow(item: SettingItemUi.Switch, onChecked: (Boolean) -> Unit) 
             Switch(
                 checked = item.checked,
                 onCheckedChange = onChecked,
-                enabled = !locked,
+                enabled = !greyed,
             )
         }
         // 说明行：置灰时给"先开主开关"的提示；否则按开关状态切「说明 / 已关闭」

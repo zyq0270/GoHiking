@@ -1,7 +1,6 @@
 package com.gohiking.feature.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,17 +67,6 @@ fun WearDeviceDetailScreen(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val known by viewModel.knownDevices.collectAsStateWithLifecycle()
-    val lastSampleAtMs by viewModel.lastSampleAtMs.collectAsStateWithLifecycle()
-    // 「最近采集时间」（时:分；**数字中立格式** ⇒ 不随语言变）
-    // ⚠ 占位符要在组合期取（`stringResource` 不能在 `remember` 的普通 lambda 里调用）
-    val samplePlaceholder = stringResource(CoreR.string.wear_metric_placeholder)
-    val lastSampleText = remember(lastSampleAtMs, samplePlaceholder) {
-        lastSampleAtMs?.let {
-            java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-                .withLocale(java.util.Locale.ROOT)
-                .format(java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()))
-        } ?: samplePlaceholder
-    }
     var showUnbindConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -95,7 +82,14 @@ fun WearDeviceDetailScreen(
     val device = deviceId?.let { known[it] }
     val name = bound?.displayName ?: connection.deviceName.orEmpty()
     val trusted = connection.state == DeviceConnectionState.READY
-    val capabilities = device?.capabilities?.filter { it != HealthCapability.UNKNOWN }.orEmpty()
+    val capabilities = (
+        // ⚠ **优先用「会话验证过的能力」**（连接后驱动复核的结果）
+        //   ⇒ 界面不再显示「不知道这台设备支持哪些指标」
+        //   ⇒ 没有验证过（没连上 / 驱动没报）⇒ 退回发现阶段的那份（可能也是空的）
+        bound?.capabilities?.takeIf { it.isNotEmpty() } ?: device?.capabilities
+        )
+        ?.filter { it != HealthCapability.UNKNOWN }
+        .orEmpty()
     // 单位在 UI 层由枚举映射（core 不写死 "bpm" / "%"）
     val hrUnit = HealthCapability.HEART_RATE.unitText()
     val spo2Unit = HealthCapability.SPO2.unitText()
@@ -259,59 +253,6 @@ fun WearDeviceDetailScreen(
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 10.dp),
-                    )
-                }
-            }
-        }
-        // ---- 常态采集（PRD F-WEAR-35）：**设置项** ⇒ 放这里（设备级），**不在健康数据页** ----
-        //
-        // ⚠ 「健康」页只管**看数据**；开关类的东西一律在设置里（所有者 2026-11-19 指示）。
-        WearSectionTitle(stringResource(CoreR.string.wear_ambient_collect_title))
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        // ① 为什么不可用（事实）② 这不影响什么（别让人以为健康数据页废了）
-                        Text(
-                            text = stringResource(CoreR.string.wear_ambient_collect_disabled),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(CoreR.string.wear_ambient_collect_next_step),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    // ⚠ **禁用态**：常态采集需要「前台服务 + 常驻通知」（尚未实现）
-                    //   ⇒ 画一个**拨不动**的开关，而不是接一个假装能用的开关。
-                    Switch(checked = false, onCheckedChange = null, enabled = false)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(CoreR.string.wear_ambient_last_sample),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = lastSampleText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
                     )
                 }
             }

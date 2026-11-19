@@ -34,6 +34,14 @@ sealed interface SettingItemUi {
         val requiresChecked: Boolean = true,
         /** 置灰时显示的提示（主开关关时）。 */
         val lockedHintRes: Int? = null,
+        /**
+         * **这一项是否可用**（false ⇒ 恒定置灰不可点）。
+         *
+         * ⚠ 与 [requires] 的区别：[requires] 是「主开关关着 ⇒ 暂时置灰」（主开关打开就能用）；
+         * 而这里是「**功能还没实现** ⇒ 一直置灰」（例如常态采集要前台服务，尚未实现）。
+         * ⇒ 置灰时**必须**有说明（[descRes]），否则用户会以为 App 坏了。
+         */
+        val enabled: Boolean = true,
     ) : SettingItemUi
 
     /**
@@ -349,6 +357,17 @@ class SettingsViewModel(
                     key = "wear_identifier",
                     titleRes = R.string.wear_privacy_identifier,
                     descRes = R.string.wear_privacy_identifier_desc,
+                ),
+                // ⚠ **常态采集**（PRD F-WEAR-35）：**全局行为**（不是某台设备专属）
+                //   ⇒ 放在设置最外层的隐私组（所有者 2026-11-19 指示）。
+                //   ⚠ 功能**尚未实现**（后台常驻采集要前台服务 + 常驻通知）⇒ **恒定置灰**，
+                //   而不是画一个能拨、但什么也不做的开关（那比不画更糟）。
+                SettingItemUi.Switch(
+                    key = "wear_ambient_collect",
+                    titleRes = R.string.wear_ambient_collect_title,
+                    checked = false,
+                    descRes = R.string.wear_ambient_collect_disabled,
+                    enabled = false,
                 ),
             ),
         ),
