@@ -14,6 +14,8 @@ import com.gohiking.core.data.repository.HealthResult
 import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.data.repository.HealthSourceStat
 import com.gohiking.core.data.repository.HealthSummaryBySource
+import com.gohiking.core.data.repository.ImmediateFetchOutcome
+import com.gohiking.core.data.repository.immediateFetchOutcomeOf
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
 import com.gohiking.core.wearable.arbitration.GranularityScenario
@@ -347,6 +349,15 @@ class HealthRepositoryImpl @Inject constructor(
     private var maintenanceJob: Job? = null
     /** **常态取数的周期循环**（PRD `F-WEAR-48` ②；周期 = 生效颗粒度）。 */
     private var fetchLoopJob: Job? = null
+    /**
+     * **当前的取数循环实例**（手动刷新要用它「立刻取一次」；PRD `F-WEAR-49` ②）。
+     *
+     * ⚠ **null = 没有取数循环** ⇒ 要么**没连上**，要么这台设备是**推流型**
+     *   （戒指 / 心率带自己推 ⇒ 压根没有「按需取一次」这回事 ⇒ 见 [requestImmediateFetch]）。
+     * ⚠ **断链时置 null**（见 [stopSession]）⇒ 迟到的手动刷新不会打到旧会话上。
+     */
+    @Volatile
+    private var fetchLoop: AmbientFetchLoop? = null
     private var reconnectJob: Job? = null
 
     /** 最近一次成功连接用的设备（含握手复核出的身份）—— 断链后据此重建连接。 */
@@ -702,19 +713,67 @@ class HealthRepositoryImpl @Inject constructor(
      */
     private fun startFetchLoop(opened: DeviceSession, epoch: Int) {
         // ⚠ **本驱动不支持按需刷新**（戒指 / 心率带自己推流）⇒ 不起循环（省电、无噪声）
-        if (!opened.supportsSnapshotRefresh) return
-        fetchLoopJob?.cancel()
-        fetchLoopJob = scope.launch {
-            AmbientFetchLoop(
-                // ⚠ 每轮读一次 ⇒ 颗粒度改了下一轮就生效
-                intervalMs = { ambientPlanner.fetchIntervalMs() },
-                trigger = { opened.refreshSnapshot() },
-                onFetchMissed = { nextAtMs ->
-                    // ⚠ 缺测是常态（表息屏）⇒ 只记日志，**不重试、不报错**
-                    Timber.w("健康设备本轮取数没取到 ⇒ 等下个周期（下次 %d）", nextAtMs)
-                },
-            ).run()
+        if (!opened.supportsSnapshotRefresh) {
+            fetchLoop = null
+            return
         }
+        // ⚠ **循环实例留一份**（手动刷新靠它「立刻取一次」⇒ 与周期轮**共用同一个触发器**）
+        val loop = AmbientFetchLoop(
+            // ⚠ 每轮读一次 ⇒ 颗粒度改了下一轮就生效
+            intervalMs = { ambientPlanner.fetchIntervalMs() },
+            trigger = { opened.refreshSnapshot() },
+            onFetchMissed = { nextAtMs ->
+                // ⚠ 缺测是常态（表息屏）⇒ 只记日志，**不重试、不报错**
+                Timber.w("健康设备本轮取数没取到 ⇒ 等下个周期（下次 %d）", nextAtMs)
+            },
+        )
+        fetchLoop = loop
+        fetchLoopJob?.cancel()
+        fetchLoopJob = scope.launch { loop.run() }
+    }
+
+    /**
+     * **请求一次即时取数**（手动刷新用；PRD `F-WEAR-49` ②）。
+     *
+     * ## ⚠ 它复用的是什么
+     *
+     * **复用 [AmbientFetchLoop] 的那个触发器**（`DeviceSession.refreshSnapshot`）
+     * ⇒ 手动刷新与周期取数**走同一条命令**、**同一个锁** ⇒ 不会并发发两轮。
+     *
+     * ## ⚠ 三种「没取到」的成因要分清（否则界面只能给一句含糊的话）
+     *
+     * - **没连上** ⇒ [ImmediateFetchOutcome.NOT_CONNECTED]（页头已有连接状态 ⇒ 界面不必再提示）；
+     * - **推流型设备**（戒指 / 心率带自己推）⇒ [ImmediateFetchOutcome.NOT_SUPPORTED]
+     *   ⇒ 数据本来就在实时进来 ⇒ **不是失败**；
+     * - **连上了但这一轮没取到**（表息屏 ⇒ 命令不回包）⇒ [ImmediateFetchOutcome.MISSED]
+     *   ⇒ 这一轮**确实失败** ⇒ 界面要提示（PRD `F-WEAR-49` ③）。
+     *
+     * ⚠ **不得抛异常**（与驱动的 `refreshSnapshot` 同口径）⇒ 调用方不必写 try/catch。
+     */
+    override suspend fun requestImmediateFetch(): ImmediateFetchOutcome {
+        val connected = _connection.value.state == DeviceConnectionState.READY
+        val loop = fetchLoop
+        if (loop == null) {
+            // ⚠ 没有取数循环 ⇒ 推流型设备（数据本来就在实时进来）或没连上
+            return immediateFetchOutcomeOf(
+                connected = connected,
+                supportsFetch = false,
+                fetched = false,
+            )
+        }
+        val fetched = try {
+            loop.fetchNow()
+        } catch (c: CancellationException) {
+            throw c // ⚠ 取消要照传（不能被「取数失败」的兜底吞掉）
+        } catch (t: Throwable) {
+            Timber.w(t, "健康设备即时取数异常")
+            false
+        }
+        return immediateFetchOutcomeOf(
+            connected = connected,
+            supportsFetch = true,
+            fetched = fetched,
+        )
     }
 
     /**
@@ -1004,6 +1063,9 @@ class HealthRepositoryImpl @Inject constructor(
         // ⚠ 取数循环也停（断链 ⇒ 没有会话可拉了 ⇒ 等重连成功再由 [startCollecting] 重开）
         fetchLoopJob?.cancel()
         fetchLoopJob = null
+        // ⚠⚠ **循环实例也要清**（手动刷新靠它「立刻取一次」⇒ 留着旧实例 ⇒
+        //   迟到的手动刷新会打到**已经关掉的旧会话**上 ⇒ 白等一轮超时）
+        fetchLoop = null
         session?.let { runCatching { it.close() } }
         session = null
         lastHeartRate = null

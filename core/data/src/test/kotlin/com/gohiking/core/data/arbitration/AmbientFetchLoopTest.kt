@@ -1,11 +1,13 @@
 package com.gohiking.core.data.arbitration
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -138,5 +140,80 @@ class AmbientFetchLoopTest {
 
         // ⚠ 每一轮没取到都回调一次，且给的是**下一轮**的计划时刻
         assertEquals(listOf(60_000L, 120_000L, 180_000L), missed)
+    }
+
+    // ————————————————————— 立刻取一次（PRD F-WEAR-49 ②） —————————————————————
+
+    @Test
+    fun `立刻取一次 不用等下一个周期`() = runTest {
+        val triggers = mutableListOf<Long>()
+
+        val loop = AmbientFetchLoop(
+            intervalMs = { 30 * 60_000L },
+            trigger = {
+                triggers += currentTime
+                true
+            },
+            nowMs = { currentTime },
+        )
+
+        // ⚠ 循环还没起 ⇒ 现在就手动取一次
+        assertTrue("这一轮应当取到了", loop.fetchNow())
+        assertEquals(listOf(0L), triggers)
+
+        // ⚠ 再取一次（**不等** 30 分钟的周期）
+        advanceTimeBy(1_000L)
+        assertTrue(loop.fetchNow())
+        assertEquals(listOf(0L, 1_000L), triggers)
+    }
+
+    @Test
+    fun `立刻取一次 取不到返回 false 不抛`() = runTest {
+        val loop = AmbientFetchLoop(
+            intervalMs = { 60_000L },
+            trigger = { false },
+            nowMs = { currentTime },
+        )
+
+        assertFalse("没取到就是没取到（不抛异常）", loop.fetchNow())
+    }
+
+    @Test
+    fun `立刻取一次 触发器抛异常当失败 不抛出去`() = runTest {
+        val loop = AmbientFetchLoop(
+            intervalMs = { 60_000L },
+            trigger = { throw IllegalStateException("表息屏 ⇒ 命令不回包") },
+            nowMs = { currentTime },
+        )
+
+        assertFalse("异常当失败处理", loop.fetchNow())
+    }
+
+    @Test
+    fun `立刻取一次 与周期轮串行 不会并发发两轮`() = runTest {
+        var running = 0
+        var overlapped = false
+
+        val loop = AmbientFetchLoop(
+            intervalMs = { 60_000L },
+            trigger = {
+                // ⚠ 同一时刻只允许有一轮在飞（同一台设备扛不住两轮命令）
+                if (running > 0) overlapped = true
+                running++
+                delay(100L)
+                running--
+                true
+            },
+            nowMs = { currentTime },
+        )
+
+        val job = launch { loop.run(startAtMs = 0L) }
+        // ⚠ 周期轮正在取的时候手动插一次 ⇒ 两者必须**排队**，不能并发
+        advanceTimeBy(10L)
+        loop.fetchNow()
+        advanceTimeBy(200L)
+        job.cancel()
+
+        assertFalse("手动取数不能和周期轮并发", overlapped)
     }
 }

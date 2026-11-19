@@ -257,6 +257,31 @@ interface HealthRepository {
      */
     val ambientPersisted: Flow<AmbientPersistRound>
         get() = emptyFlow()
+
+    /**
+     * **请求一次即时取数**（手动刷新用；PRD `F-WEAR-49` ②）。
+     *
+     * ## 它解决什么
+     *
+     * 常态取数是**周期化**的（`AmbientFetchLoop`；周期 = 生效颗粒度 ⇒ 1 分钟 / 30 分钟）
+     * ⇒ 用户在健康页**下拉刷新**时，最新的那一轮可能要等**半个钟头**。
+     * ⇒ 本方法给界面一个「**现在拉一次**」的入口 ⇒ **不必等下一个周期**。
+     *
+     * ## ⚠ 三种「没取到」要分清（别混成一个布尔）
+     *
+     * - [ImmediateFetchOutcome.FETCHED] = 这一轮**取到了**；
+     * - [ImmediateFetchOutcome.NOT_SUPPORTED] = 设备是**推流型**（戒指 / 心率带自己推）
+     *   ⇒ 压根没有「按需取一次」这回事 ⇒ 数据本来就在实时进来（**不是失败**）；
+     * - [ImmediateFetchOutcome.MISSED] = 连上了但**这一轮没取到**（表息屏 ⇒ 命令不回包）
+     *   ⇒ 这一轮**确实失败** ⇒ 界面要提示（PRD `F-WEAR-49` ③「失败也要给出提示」）；
+     * - [ImmediateFetchOutcome.NOT_CONNECTED] = **没连上** ⇒ 没有可取的设备。
+     *
+     * ⚠ **本方法不得抛异常**（与驱动的 `refreshSnapshot` 同口径）⇒ 调用方不必写 try/catch。
+     *
+     * ⚠ 默认实现返回 [ImmediateFetchOutcome.NOT_CONNECTED]
+     *   （没有取数能力的实现方 ⇒ 界面照常按「没取到」处理，**不崩**）。
+     */
+    suspend fun requestImmediateFetch(): ImmediateFetchOutcome = ImmediateFetchOutcome.NOT_CONNECTED
 }
 
 /**

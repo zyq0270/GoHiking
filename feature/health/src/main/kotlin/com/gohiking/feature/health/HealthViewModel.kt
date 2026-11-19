@@ -8,13 +8,17 @@ import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -132,6 +136,63 @@ class HealthViewModel(
             if (rows.isNotEmpty()) loaded[capability] = rows
         }
         storedHistory.value = loaded
+    }
+
+    // ————————————————————————————————— 手动刷新（PRD F-WEAR-49） —————————————————————————————————
+
+    /**
+     * **手动刷新中**（下拉指示器；PRD `F-WEAR-49` ③）。
+     *
+     * ⚠ **单独一个流**（不塞进 [state]）⇒ [state] 的 `combine` 已经有五路了
+     *   ⇒ 再加一路就得换成数组版 ⇒ 收益不抵可读性损失。
+     */
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    /**
+     * **手动刷新的提示**（一次性事件；PRD `F-WEAR-49` ③「失败也要收起并给出提示」）。
+     *
+     * ⚠ 用 [Channel] 而不是 `StateFlow` ⇒ 提示**只发一次**
+     *   （`StateFlow` 会一直拿着旧值 ⇒ 旋屏 / 切页时会重复弹）。
+     */
+    private val refreshNotices = Channel<HealthRefreshNotice>(Channel.BUFFERED)
+    val refreshNotice: Flow<HealthRefreshNotice> = refreshNotices.receiveAsFlow()
+
+    /**
+     * **手动刷新**（PRD `F-WEAR-49` ②）。
+     *
+     * ## 它真的做三件事
+     *
+     * 1. **重读库** —— 当天与历史天的数值 / 来源 / 曲线；
+     * 2. **设备已连接时请求一次即时取数** —— **不必等下一个周期**；
+     * 3. 结束后**重读一次**（取回来的数据落库后才进得了曲线）。
+     *
+     * ## ⚠ 不取代自动刷新
+     *
+     * 落库完成信号（[HealthRepository.ambientPersisted]）那条路**照旧**（PRD `F-WEAR-44` ⑦）
+     * ⇒ 手动刷新与自动刷新**并存** ⇒ 手动刷完不必再等自动那一轮。
+     *
+     * ## ⚠⚠ 不许把界面卡在「刷新中」
+     *
+     * ⚠ [runHealthRefresh] **不抛异常**（取消除外）⇒ 无论成功、失败、取数超时，
+     *   [_refreshing] 都会在 `finally` 里**落回 false** ⇒ 指示器**一定收起**。
+     */
+    fun refresh() {
+        // ⚠ **已经在刷就忽略**（用户连着下拉 ⇒ 不排队、不并发发两轮取数）
+        if (_refreshing.value) return
+        _refreshing.value = true
+        viewModelScope.launch {
+            try {
+                val notice = runHealthRefresh(
+                    requestImmediateFetch = { repo.requestImmediateFetch() },
+                    reloadStoredHistory = { reloadStoredHistory() },
+                )
+                if (notice != null) refreshNotices.trySend(notice)
+            } finally {
+                // ⚠⚠ **不论成功还是失败都要收起**（PRD `F-WEAR-49` ③）
+                _refreshing.value = false
+            }
+        }
     }
 
     /**

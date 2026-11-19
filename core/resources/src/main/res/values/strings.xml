@@ -896,4 +896,9 @@
     <!-- 息屏提示（PRD F-WEAR-48：表息屏 ⇒ 业务命令不回包 ⇒ 界面要告诉用户去点亮屏幕） -->
     <string name="wear_wakeup_notice_title">Turn on the watch screen</string>
     <string name="wear_wakeup_notice">A watch with its screen off does not answer. Turn the screen on to read its data.</string>
+
+    <!-- 健康页「下拉手动刷新」（PRD F-WEAR-49：下拉 ⇒ 重新读库 + 请求一次即时取数）。
+         ⚠ 「设备没回数据」那一支**复用** wear_wakeup_notice（设备详情页同一口径）⇒ 不造第二份说法。 -->
+    <string name="wear_health_refreshing">Refreshing</string>
+    <string name="wear_health_refresh_failed">Refresh failed. Pull down to try again.</string>
 </resources>

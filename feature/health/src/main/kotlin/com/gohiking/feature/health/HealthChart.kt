@@ -36,7 +36,7 @@ data class HealthChartPoint(
 )
 
 /**
- * **该能力的曲线步长**（毫秒）= **落库窗口的长度**（= 生效颗粒度）。
+ * **该能力的曲线步长**（毫秒）= **该天该指标落库行里「占多数」的那个窗口长度**（= 生效颗粒度）。
  *
  * ## ⚠⚠ 为什么不能写死 1 分钟（2026-11-19 真机「曲线画不出来」的根因）
  *
@@ -44,24 +44,46 @@ data class HealthChartPoint(
  * 曲线若按 **1 分钟**的网格补齐时间轴 ⇒ 每个窗口行只占 1 个点、其余 29 分钟全是 `null`
  * ⇒ [splitAtGaps] 把它切成一堆**孤立点** ⇒ Vico 连不成线 ⇒ **用户看着就是「没图」**。
  *
- * ## 步长从**数据本身**推导（与落库同一份口径）
+ * ## ⚠⚠ 为什么取「**占多数**的窗口」而不是「最新的那一行」（PRD `F-WEAR-44` ⑧）
  *
- * ⚠ 聚合行**自带窗口长度**（`windowEndMs - windowStartMs`）⇒ 直接用它
- *   ⇒ 曲线步长**恒等于**落库窗口 ⇒ 界面与库里**同一口径**（D-37）。
- * ⚠ **用户改了颗粒度 ⇒ 下一批落库行的窗口就变了 ⇒ 步长自动跟着变**（不用另配一份设置）。
- * ⚠ 取**最新**那一行的窗口（历史行可能是旧颗粒度留下的）。
+ * ⚠ **同一天可能混有两种窗口**：记录进行中用「运动」套（缺省 **1 分钟**）、
+ *   不记录时用「日常」套（缺省 **30 分钟**）⇒ **同一天的行窗口长度不一致**。
+ * ⇒ 若按「**最新**那一行」取步长：最新那行恰好是 1 分钟的行 ⇒ 步长 = 1 分钟
+ *   ⇒ 那天的 30 分钟行**每 30 分钟才占 1 个点**、其余全是 `null`
+ *   ⇒ 被切成**一堆孤立点** ⇒ **主体那组连不成线**（用户看着仍然是「没图」）。
+ * ⇒ ⇒ 步长取「**该天该指标所有行里占多数的窗口长度**」⇒ **主体那组连成线**。
  *
- * @return 步长（毫秒）；**样本里没有窗口信息**（老版本落的原始行 / 实时缓冲里的原始样本）
- *   ⇒ `null` ⇒ 由调用方兜底（那类数据本身就是分钟级 ⇒ 兜底 1 分钟）。
+ * ## ⚠ 并列时取**更细**的那个（步长小 ⇒ 分辨率高）
+ *
+ * 例：1 分钟 3 行 + 30 分钟 3 行 ⇒ 主体不明确 ⇒ 取 **1 分钟**
+ * ⇒ 1 分钟的行能连成线；30 分钟的行会落进相邻的格子里（**取每格最后一条**）
+ * ⇒ 主体仍在、图不空 ⇒ **宁可密不可断**。
+ *
+ * ## ⚠ 没有窗口信息的行**不参与**统计
+ *
+ * 老版本落下的原始行 / 实时缓冲里的原始样本**没有窗口列** ⇒ 推不出窗口
+ * ⇒ 既不当成「某个窗口」，也不影响别人的计数（否则 100 条原始行会把口径带偏）。
+ *
+ * @return 步长（毫秒）；**所有行都没有窗口信息** ⇒ `null`
+ *   ⇒ 由调用方兜底（那类数据本身就是分钟级 ⇒ 兜底 1 分钟）。
  */
 fun chartStepMsOf(samples: List<HealthSample>): Long? {
-    val newest = samples
-        .filter { it.windowStartMs != null && it.windowEndMs != null }
-        .maxByOrNull { it.windowStartMs!! }
-        ?: return null
-    val start = newest.windowStartMs!!
-    val end = newest.windowEndMs!!
-    return (end - start).takeIf { it > 0 }
+    // ⚠ 按窗口长度**计数**（只数「带窗口信息」的行）
+    val counts = HashMap<Long, Int>()
+    for (sample in samples) {
+        val start = sample.windowStartMs ?: continue
+        val end = sample.windowEndMs ?: continue
+        val window = end - start
+        // ⚠ 窗口长度非正 = 坏数据 ⇒ 不参与统计（否则会算出一个 0 步长 ⇒ 整条曲线画不出来）
+        if (window <= 0L) continue
+        counts[window] = (counts[window] ?: 0) + 1
+    }
+    if (counts.isEmpty()) return null
+    // ⚠ **占多数**的窗口；并列时取**更细**的（key 小 = 步长小 = 分辨率高）
+    return counts.entries
+        .sortedWith(compareByDescending<Map.Entry<Long, Int>> { it.value }.thenBy { it.key })
+        .first()
+        .key
 }
 
 /**

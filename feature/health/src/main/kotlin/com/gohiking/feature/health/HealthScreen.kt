@@ -1,9 +1,11 @@
 package com.gohiking.feature.health
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,21 +22,31 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -115,6 +127,22 @@ private fun HealthContent(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // ⚠ **手动刷新中**（下拉指示器；PRD `F-WEAR-49` ③）
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+
+    // ⚠⚠ **失败也要收起并给出提示**（PRD `F-WEAR-49` ③）⇒ 提示走一次性事件（Toast）
+    //   ⚠ 用仓库既有的 **Toast** 口径（与设置页 / 历史页一致）⇒ 不新增交互语言。
+    val context = LocalContext.current
+    LaunchedEffect(viewModel) {
+        viewModel.refreshNotice.collect { notice ->
+            val textRes = when (notice) {
+                // ⚠ **复用既有的「息屏提示」键**（设备详情页同一口径）⇒ 不造第二份说法
+                HealthRefreshNotice.NO_DEVICE_DATA -> CoreR.string.wear_wakeup_notice
+                HealthRefreshNotice.FAILED -> CoreR.string.wear_health_refresh_failed
+            }
+            Toast.makeText(context, context.getString(textRes), Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // ⚠ 单位与来源名**只能在这里取**（`stringResource` 需要 Compose 环境），
     // 组装逻辑本身是纯函数 ⇒ 见 buildDayEntries 的 KDoc。
@@ -168,7 +196,18 @@ private fun HealthContent(
 
         if (days.isEmpty()) {
             // 一天数据都没有 ⇒ 给一个**不吓人**的降级说明，而不是画一屏「—」
-            EmptyCurrentCard(modifier = Modifier.padding(horizontal = 18.dp))
+            // ⚠⚠ **这一支也要能下拉刷新**（PRD `F-WEAR-49` ①）
+            //   ⇒ 「一项数据都没有」恰恰是**最想刷新**的时候
+            //   ⚠ 下拉手势需要**一个可滚动容器**当嵌套滚动的起点 ⇒ 这里给一个纵向滚动容器。
+            HealthPullToRefresh(
+                refreshing = refreshing,
+                onRefresh = { viewModel.refresh() },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    EmptyCurrentCard(modifier = Modifier.padding(horizontal = 18.dp))
+                }
+            }
         } else {
             HorizontalPager(
                 state = pagerState,
@@ -178,10 +217,59 @@ private fun HealthContent(
                     group = days[page],
                     display = display,
                     contentPadding = PaddingValues(bottom = 12.dp),
+                    refreshing = refreshing,
+                    onRefresh = { viewModel.refresh() },
                 )
             }
         }
     }
+}
+
+/**
+ * **下拉手动刷新**的外壳（PRD `F-WEAR-49` ①）。
+ *
+ * ## ⚠ 为什么套在「内容」外面、而不是整页
+ *
+ * 下拉手势靠**嵌套滚动**实现 ⇒ 必须有一个**可滚动的子节点**当起点
+ * ⇒ 把刷新节点放在**离列表最近**的位置 ⇒ 链条最短（列表 → 刷新节点 → 分页器）
+ * ⇒ 分页器不会抢走下拉的位移。
+ *
+ * ## ⚠ 用 Material 3 自带的（PRD `F-WEAR-09`「不新增视觉语言」）
+ *
+ * ⚠ 指示器 / 手势 / 阈值 **全是系统那一套**（[PullToRefreshBox]）⇒ 不自造。
+ * ⚠ 只额外补一条**读屏标签**（默认指示器没有 `contentDescription`
+ *   ⇒ 读屏用户听不到「正在刷新」）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HealthPullToRefresh(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val pullState = rememberPullToRefreshState()
+    val refreshingLabel = stringResource(CoreR.string.wear_health_refreshing)
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
+        state = pullState,
+        modifier = modifier,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = refreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .semantics {
+                        // ⚠ **只在真的在刷新时才报「正在刷新」**
+                        //   （空闲时指示器缩在屏幕外 ⇒ 别让读屏念一个**假状态**）
+                        if (refreshing) contentDescription = refreshingLabel else hideFromAccessibility()
+                    },
+            )
+        },
+        content = content,
+    )
 }
 
 /** 标题 + 连接状态卡（**不随分页滚动**）。 */
@@ -305,6 +393,8 @@ private fun DayPage(
     group: HealthDayGroup,
     display: MetricDisplay,
     contentPadding: PaddingValues,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
 ) {
     // ⚠ 每项的**测量时刻**用「该天的最后一条」⇒ 历史页显示的是那天测的时刻，不是今天的
     //   ⚠ `measuredAtText` 是 @Composable ⇒ **不能**写在 `let` 里（lambda 不是组合上下文）
@@ -359,48 +449,58 @@ private fun DayPage(
     var showNoData by rememberSaveable(group.day) { mutableStateOf(false) }
     val noDataText = stringResource(CoreR.string.wear_metric_no_data)
 
-    LazyColumn(contentPadding = contentPadding) {
-        withData.groupedByMetricGroup().forEach { (metricGroup, groupEntries) ->
-            item(key = "group-${metricGroup.name}") {
-                WearMetricGroupTitle(
-                    group = metricGroup,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            }
-            groupEntries.forEach { entry ->
-                item(key = "metric-${entry.metric.name}") {
-                    WearMetricRow(
-                        entry = entry,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+    // ⚠⚠ **下拉手动刷新**（PRD `F-WEAR-49` ①）
+    //   ⚠ 套在**这一页的列表**外面（不是套整页）⇒ 嵌套滚动链条最短
+    //     （列表 → 刷新节点 → 分页器）⇒ 分页器不会抢走下拉的位移。
+    //   ⚠ 刷新期间**列表照常能滑**（指示器只是叠在上面）⇒ 不会把人锁死。
+    HealthPullToRefresh(
+        refreshing = refreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(contentPadding = contentPadding) {
+            withData.groupedByMetricGroup().forEach { (metricGroup, groupEntries) ->
+                item(key = "group-${metricGroup.name}") {
+                    WearMetricGroupTitle(
+                        group = metricGroup,
+                        modifier = Modifier.padding(horizontal = 18.dp),
                     )
                 }
-                // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
-                val points = seriesByMetric[entry.metric].orEmpty()
-                if (points.count { it.value != null } >= MIN_CHART_POINTS) {
-                    item(key = "chart-${entry.metric.name}") {
-                        WearMetricChart(
-                            points = points,
-                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+                groupEntries.forEach { entry ->
+                    item(key = "metric-${entry.metric.name}") {
+                        WearMetricRow(
+                            entry = entry,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
                         )
+                    }
+                    // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
+                    val points = seriesByMetric[entry.metric].orEmpty()
+                    if (points.count { it.value != null } >= MIN_CHART_POINTS) {
+                        item(key = "chart-${entry.metric.name}") {
+                            WearMetricChart(
+                                points = points,
+                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
-        if (withoutData.isNotEmpty()) {
-            item(key = "fold") {
-                Column(modifier = Modifier.padding(horizontal = 18.dp)) {
-                    WearMetricFoldRow(
-                        count = withoutData.size,
-                        expanded = showNoData,
-                        onToggle = { showNoData = !showNoData },
-                    )
-                    if (showNoData) {
-                        withoutData.forEach { entry ->
-                            WearMetricRow(
-                                entry = entry,
-                                emptyText = noDataText,
-                                modifier = Modifier.padding(vertical = 5.dp),
-                            )
+            if (withoutData.isNotEmpty()) {
+                item(key = "fold") {
+                    Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+                        WearMetricFoldRow(
+                            count = withoutData.size,
+                            expanded = showNoData,
+                            onToggle = { showNoData = !showNoData },
+                        )
+                        if (showNoData) {
+                            withoutData.forEach { entry ->
+                                WearMetricRow(
+                                    entry = entry,
+                                    emptyText = noDataText,
+                                    modifier = Modifier.padding(vertical = 5.dp),
+                                )
+                            }
                         }
                     }
                 }
