@@ -29,7 +29,7 @@ sealed interface AppPage {
 
 class AppNavState {
 
-    /** 主 Tab：map / plan / history / me */
+    /** 主 Tab：map / plan / history / health / me（health = 健康页 P-25 / F-WEAR-36） */
     var currentTab by mutableStateOf("map")
 
     private val stack = mutableStateListOf<AppPage>()

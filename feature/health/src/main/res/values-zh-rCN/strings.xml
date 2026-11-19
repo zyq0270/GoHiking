@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  健康页（P-25 / F-WEAR-36）中文文案。
+
+  ⚠ 文案纪律：统一说「连接」，「配对」是旧说法，本页不得出现；
+  没有数据就写「无数据」（由 core 的 wear_metric_no_data / wear_metric_placeholder 承担）。
+-->
+<resources>
+    <string name="health_title">健康</string>
+
+    <string name="health_metrics_title">指标全集</string>
+
+    <!-- 区块标题：有值的项在「当前数据」，没值的收在「其它指标」一条折叠行里 -->
+    <string name="health_current_title">当前数据</string>
+    <string name="health_pending_title">其它指标</string>
+
+    <!-- 「当前数据」一项都没有时的降级说明（正常的初始状态，不是故障） -->
+    <string name="health_empty_title">还没有采到数据</string>
+    <string name="health_empty_hint">连接设备后，采集到的数据会显示在这里</string>
+
+    <string name="health_ambient_title">常态采集</string>
+    <string name="health_ambient_disabled_hint">常态采集尚未启用（后台采集需前台服务）。记录过程中的健康数据不受影响。</string>
+    <string name="health_ambient_next_step">设备支持相应指标后，会自动出现在上方列表中。</string>
+    <string name="health_last_sample_time">最近采集时间</string>
+
+    <string name="health_unavailable">健康数据暂不可用</string>
+</resources>

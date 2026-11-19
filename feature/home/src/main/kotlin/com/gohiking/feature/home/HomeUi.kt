@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material.icons.filled.LocationOn
@@ -378,7 +379,7 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
 val TabBarHeight = 64.dp
 
 /**
- * P-02/07/10/14 底部 Tab 导航（原型 tabbar：地图/计划/记录/我的）。
+ * P-02/07/10/14/25 底部 Tab 导航（原型 tabbar：地图/计划/记录/健康/我的）。
  * 仅主 Tab 页显示；子页面（选点/详情/照片地图/关于）不显示。
  */
 @Composable
@@ -391,6 +392,8 @@ fun MainTabBar(
         Triple("map", Icons.Filled.LocationOn, CoreR.string.common_tab_map),
         Triple("plan", Icons.Filled.Route, CoreR.string.common_tab_plan),
         Triple("history", Icons.Filled.History, CoreR.string.common_tab_history),
+        // F-WEAR-36 / P-25：健康板块（第 5 个 Tab），落在「记录」与「我的」之间
+        Triple("health", Icons.Filled.FavoriteBorder, CoreR.string.common_tab_health),
         Triple("me", Icons.Filled.Person, CoreR.string.common_tab_me),
     )
     Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxWidth()) {

@@ -1,0 +1,143 @@
+package com.gohiking.feature.health
+
+import com.gohiking.core.data.repository.HealthConnection
+import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.designsystem.component.wear.WearMetricEntry
+import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.domain.DeviceConnectionState
+import com.gohiking.core.wearable.domain.HealthCapability
+import com.gohiking.core.wearable.domain.HealthSample
+import kotlin.math.roundToInt
+
+/**
+ * 指标行的**单位与已本地化来源名**（纯函数需要的、唯一来自资源的那部分输入）。
+ *
+ * 为什么把它单独抽出来而不是让纯函数自己去取资源：
+ * 单位（`wear_unit_bpm` …）与来源名（「本机气压计」/ 设备自述名）**必须本地化**，
+ * 只能在 Compose 侧用 `stringResource` / [com.gohiking.core.designsystem.component.wear.wearSourceLabel]
+ * 拿到；而组装逻辑要能被 JVM 单测覆盖 ⇒ 把「取文案」留在 UI、把「怎么排、放哪个值」留给纯函数。
+ *
+ * ⚠ 全部可空：`null` = 没有可显示的文案（**绝不**在纯函数里补一个硬编码中文 / 「未知来源」）。
+ *
+ * @property heartRateUnit 心率单位（`bpm`）。
+ * @property spo2Unit 血氧单位（`%`）。
+ * @property batteryUnit 电量单位（`%`）。
+ * @property stepsUnit 步数单位（`步` / `steps`）。
+ * @property heartRateSource 心率来源显示名（设备名快照 / 「本机…」），null ⇒ 不显示来源。
+ * @property spo2Source 血氧来源显示名。
+ * @property batterySource 电量来源显示名。
+ * @property stepsSource 步数来源显示名（来自样本流的 `sourceName` 快照）。
+ */
+data class MetricDisplay(
+    val heartRateUnit: String? = null,
+    val spo2Unit: String? = null,
+    val batteryUnit: String? = null,
+    val stepsUnit: String? = null,
+    val heartRateSource: String? = null,
+    val spo2Source: String? = null,
+    val batterySource: String? = null,
+    val stepsSource: String? = null,
+)
+
+/**
+ * 健康页（P-25 / `F-WEAR-36`）的**指标全集**组装：13 项一个不少，逐项带「当前值 + 来源」。
+ *
+ * ## 列什么
+ *
+ * 遍历 [MetricClass.entries]（= 指标全集的**唯一口径**，13 项，顺序 = PRD 表格顺序），
+ * **不是**「设备这次报了什么」——缺项也要出行，界面用「—」表示无数据（PRD §9.0.4）。
+ *
+ * ## 值从哪来
+ *
+ * - [MetricClass.HEART_RATE] / [MetricClass.SPO2] / [MetricClass.BATTERY] ⇒ [HealthSnapshot]
+ *   的实时值，来源取快照里各自带的 [com.gohiking.core.wearable.arbitration.SampleSource]
+ *   （与落库口径同源，界面上显示的来源与记录详情里对得上）；
+ * - [MetricClass.STEPS] ⇒ [latestSamples] 里 `HealthCapability.STEPS` 的**最新一条**
+ *   （步数不在快照里，只能从原始样本流收敛）；
+ * - 其余 9 项（体温 / 压力 / 睡眠 / 设备信息 / 气压 / 海拔 / 爬升 / 配速 / 速度）**当前没有数据来源**
+ *   ⇒ 一律 `value = null`，**不编造数值**（温度 36.5 / 气压 1013 这类「看起来合理」的假数比空白更有害）。
+ *
+ * ## ⚠ 非 READY ⇒ 所有值一律 null（PRD §9.0.4）
+ *
+ * 未连接 / 连接中 / 同步时钟 / 断链重连中 / 不可用 —— 这些状态下**设备侧的数都不可信**：
+ * 快照里的旧值、样本流里的上一条都是**冻结值**，显示出来就是骗人（§9.0.4「绝不显示冻结值」）。
+ * ⇒ 只有 [DeviceConnectionState.READY] 才放行取值；非 READY 连 **value 与 source 一起清空**
+ * （来源描述的是「这个数哪来的」，没有数就不该有来源）。
+ *
+ * ⚠ 本函数**不发命令、不订阅**，只是一个纯映射 ⇒ 可被 JVM 单测直接覆盖（无 Compose / Context）。
+ *
+ * @param connection 当前连接状态（唯一可信判据）。
+ * @param snapshot 实时指标快照（心率 / 血氧 / 电量 + 各自来源）。
+ * @param latestSamples 样本流收敛出的「每个能力的最新一条」（可能为空：样本流是 `SharedFlow(replay = 0)`，
+ *   页面进入后收到第一条之前就是空 —— 这时步数显示「无数据」）。
+ * @param display 单位与已本地化来源名。
+ * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
+ */
+fun buildWearMetricEntries(
+    connection: HealthConnection,
+    snapshot: HealthSnapshot,
+    latestSamples: Map<HealthCapability, HealthSample>,
+    display: MetricDisplay,
+): List<WearMetricEntry> {
+    // ⚠ PRD §9.0.4：非 READY（未连接 / 连接中 / 同步时钟 / 断链）⇒ 设备侧的值一律不可信。
+    // 这是**显式判断**而不是「顺手而为」：快照与样本流在断链后都还留着最后一个值，
+    // 直接渲染就是冻结值 —— 界面上看着像实时数据，实际早就不是了。
+    val trusted = connection.state == DeviceConnectionState.READY
+
+    val heartRate = if (trusted) snapshot.heartRateBpm?.toMetricValue() else null
+    val spo2 = if (trusted) snapshot.spo2Percent?.toMetricValue() else null
+    val battery = if (trusted) snapshot.batteryPercent?.toString() else null
+    // 步数只来自样本流；负值 / 非有限值视为无效（不猜、不纠正）
+    val stepsSample = latestSamples[HealthCapability.STEPS]
+    val steps = if (trusted) {
+        stepsSample?.value?.takeIf { it.isFinite() && it >= 0 }?.roundToInt()?.toString()
+    } else {
+        null
+    }
+
+    return MetricClass.entries.map { metric ->
+        when (metric) {
+            MetricClass.HEART_RATE -> WearMetricEntry(
+                metric = metric,
+                value = heartRate,
+                unit = display.heartRateUnit,
+                source = display.heartRateSource.takeIf { heartRate != null },
+            )
+            MetricClass.SPO2 -> WearMetricEntry(
+                metric = metric,
+                value = spo2,
+                unit = display.spo2Unit,
+                source = display.spo2Source.takeIf { spo2 != null },
+            )
+            MetricClass.BATTERY -> WearMetricEntry(
+                metric = metric,
+                value = battery,
+                unit = display.batteryUnit,
+                source = display.batterySource.takeIf { battery != null },
+            )
+            MetricClass.STEPS -> WearMetricEntry(
+                metric = metric,
+                value = steps,
+                unit = display.stepsUnit,
+                source = display.stepsSource.takeIf { steps != null },
+            )
+            // —— 以下 9 项：当前**没有数据来源** ——
+            // 设备侧（体温 / 压力 / 睡眠 / 设备信息）驱动尚未上报到快照；
+            // 手机侧（气压 / 海拔 / 爬升 / 配速 / 速度）的权威口径属于**行程**（`TripEntity` / PRD `F-WEAR-33`），
+            // 健康页不是行程页，没有行程上下文 ⇒ 这里**不给值**，交给记录详情去算（同一指标不做第二份口径）。
+            MetricClass.TEMPERATURE,
+            MetricClass.STRESS,
+            MetricClass.SLEEP,
+            MetricClass.DEVICE_INFO,
+            MetricClass.PRESSURE,
+            MetricClass.ALTITUDE,
+            MetricClass.ASCENT,
+            MetricClass.PACE,
+            MetricClass.SPEED,
+            -> WearMetricEntry(metric = metric, value = null, source = null)
+        }
+    }
+}
+
+/** 小数指标（心率 / 血氧）取整显示：72.6 → 73，避免把 6 位小数丢给用户。 */
+private fun Double.toMetricValue(): String = roundToInt().toString()

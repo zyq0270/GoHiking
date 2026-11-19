@@ -82,6 +82,7 @@ import com.gohiking.feature.blindwalk.BlindDistanceTier
 import com.gohiking.feature.blindwalk.BlindStartDialog
 import com.gohiking.feature.blindwalk.BlindWalkScreen
 import com.gohiking.feature.blindwalk.BlindWalkViewModel
+import com.gohiking.feature.health.HealthScreen
 import com.gohiking.feature.history.HistoryListScreen
 import com.gohiking.feature.history.TripDetailScreen
 import com.gohiking.feature.home.MainTabBar
@@ -698,6 +699,11 @@ private fun Root(
                         onStartRecording = { nav.setTab("map") },
                         onBatchExport = { ids -> io.onBatchExport(ids) },
                         trackPointDao = trackPointDao,
+                        extraBottomPadding = TabBarHeight,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // P-25 / F-WEAR-36：健康板块（第 5 个 Tab）；Repository 由 feature 内部 @EntryPoint 取，壳层不注入
+                    "health" -> HealthScreen(
                         extraBottomPadding = TabBarHeight,
                         modifier = Modifier.fillMaxSize(),
                     )
