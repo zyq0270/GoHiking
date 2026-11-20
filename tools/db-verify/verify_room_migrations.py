@@ -13,6 +13,13 @@ Room 在运行时会拿迁移后的真实 schema 与 exportSchema 生成的 N.js
 最典型的翻车是**索引名对不上**（Room 的命名规则是 `index_<表名>_<列名>`，
 复合索引用 `_` 连接列名，顺序敏感）。
 
+⚠⚠ **唯一性 / 外键同样在 Room 的校验范围内**
+（Room 的 `TableInfo` 逐项比对索引的 `unique`、以及表的 `foreignKeys`；
+   ⚠ 多一条索引、漏一条外键 ⇒ 一样是"升级即崩溃"）
+⇒ ⇒ 本脚本**必须**比这两项，否则闸门是**假绿**：
+    - 索引的 `unique` ⇒ 从索引的 `sql` 判断（`CREATE UNIQUE INDEX` ⇒ True）；
+    - 表的外键 ⇒ `PRAGMA foreign_key_list(<表>)` ⇒ 序列化成稳定结构后比对。
+
 本脚本用 Python 自带的 sqlite3 复现这条校验链路，不需要 Android：
     按 (N-1).json 建库 → 执行 Migrations.kt 里的 SQL → 与 N.json 逐项比对
 
@@ -89,6 +96,37 @@ def build_db(schema: dict) -> sqlite3.Connection:
 
 # ------------------------------------------------------------- 读取实际库 ----
 
+def is_unique_index(sql: str | None) -> bool:
+    """索引是否**唯一**（从索引自己的 `sql` 判断）。
+
+    ⚠ 为什么不能靠「表有没有 UNIQUE 约束」反推：Room 的唯一索引是
+      `CREATE UNIQUE INDEX`（独立语句）⇒ **必须**看索引自己的 SQL。
+    """
+    return bool(re.search(r"\bCREATE\s+UNIQUE\s+INDEX\b", sql or "", re.IGNORECASE))
+
+
+def read_foreign_keys(con: sqlite3.Connection, table: str) -> list[dict]:
+    """读一张表的**外键**（`PRAGMA foreign_key_list`）⇒ 序列化成**稳定可比对**的结构。
+
+    ⚠ `PRAGMA foreign_key_list` 的行 = (id, seq, table, from, to, on_update, on_delete, match)
+      ⇒ 这里的 `from`/`to` 是「子列 / 父列」。
+    ⚠ 排序：**外键的声明顺序不该影响结论** ⇒ 按 (父表, 子列, 父列) 排序。
+    """
+    out = []
+    for r in con.execute(f"PRAGMA foreign_key_list(`{table}`)").fetchall():
+        out.append(
+            {
+                "table": r[2],
+                "from": r[3],
+                "to": r[4],
+                "onUpdate": (r[5] or "NO ACTION").upper(),
+                "onDelete": (r[6] or "NO ACTION").upper(),
+            }
+        )
+    out.sort(key=lambda fk: (fk["table"], fk["from"], fk["to"]))
+    return out
+
+
 def read_db(con: sqlite3.Connection) -> dict:
     """读出当前库的实际 schema，归一化为可比对的结构。"""
     tables = {}
@@ -101,7 +139,12 @@ def read_db(con: sqlite3.Connection) -> dict:
             # r = (cid, name, type, notnull, dflt_value, pk)
             cols[r[1]] = {"affinity": r[2].upper(), "notNull": bool(r[3])}
         pk = [r[1] for r in con.execute(f"PRAGMA table_info(`{name}`)").fetchall() if r[5]]
-        tables[name] = {"columns": cols, "primaryKey": sorted(pk)}
+        tables[name] = {
+            "columns": cols,
+            "primaryKey": sorted(pk),
+            # ⚠ 表级外键：Room 的 `TableInfo` 逐项比对 ⇒ 漏一条外键 = 升级即崩溃
+            "foreignKeys": read_foreign_keys(con, name),
+        }
 
     indices = {}
     for iname, tname, sql in con.execute(
@@ -112,8 +155,33 @@ def read_db(con: sqlite3.Connection) -> dict:
         col_list = []
         if m:
             col_list = [c.strip().strip("`").strip('"') for c in m.group(1).split(",")]
-        indices[iname] = {"table": tname, "columns": col_list}
+        indices[iname] = {
+            "table": tname,
+            "columns": col_list,
+            # ⚠ 唯一性：**去重键就是靠它兜底** ⇒ 漏了它 ⇒ 闸门假绿
+            "unique": is_unique_index(sql),
+            # ⚠ 外键（表级的 ⇒ 挂在该表的每个索引条目上 ⇒ 便于逐项比对）
+            "foreignKeys": read_foreign_keys(con, tname),
+        }
     return {"tables": tables, "indices": indices}
+
+
+def expected_foreign_keys(entity: dict) -> list[dict]:
+    """从 Room 导出的 schema JSON 推导**期望**的外键（与实际侧结构一致）。"""
+    out = []
+    for fk in entity.get("foreignKeys", []):
+        for col, ref in zip(fk.get("columns", []), fk.get("referencedColumns", [])):
+            out.append(
+                {
+                    "table": fk["table"],
+                    "from": col,
+                    "to": ref,
+                    "onUpdate": (fk.get("onUpdate") or "NO ACTION").upper(),
+                    "onDelete": (fk.get("onDelete") or "NO ACTION").upper(),
+                }
+            )
+    out.sort(key=lambda fk: (fk["table"], fk["from"], fk["to"]))
+    return out
 
 
 def expected_from_schema(schema: dict) -> dict:
@@ -129,11 +197,19 @@ def expected_from_schema(schema: dict) -> dict:
         tables[e["tableName"]] = {
             "columns": cols,
             "primaryKey": sorted(e.get("primaryKey", {}).get("columnNames", [])),
+            "foreignKeys": expected_foreign_keys(e),
         }
     indices = {}
     for e in schema["entities"]:
+        fks = expected_foreign_keys(e)
         for idx in e.get("indices", []):
-            indices[idx["name"]] = {"table": e["tableName"], "columns": list(idx["columnNames"])}
+            indices[idx["name"]] = {
+                "table": e["tableName"],
+                "columns": list(idx["columnNames"]),
+                # ⚠ 唯一性（Room 导出的 JSON 里自带 `unique` 字段）
+                "unique": bool(idx.get("unique", False)),
+                "foreignKeys": fks,
+            }
     return {"tables": tables, "indices": indices}
 
 
@@ -161,15 +237,35 @@ def diff(actual: dict, expected: dict) -> list[str]:
                         )
             if a_t[t]["primaryKey"] != e_t[t]["primaryKey"]:
                 problems.append(f"{t} 主键 {a_t[t]['primaryKey']} != 期望 {e_t[t]['primaryKey']}")
+            # ⚠⚠ **外键**：漏一条 / 多一条 / 动作不同 ⇒ Room 校验失败 ⇒ 升级即崩溃
+            if a_t[t].get("foreignKeys", []) != e_t[t].get("foreignKeys", []):
+                problems.append(
+                    f"{t} 外键 {a_t[t].get('foreignKeys', [])} != 期望 {e_t[t].get('foreignKeys', [])}"
+                )
 
     a_i, e_i = actual["indices"], expected["indices"]
     for i in sorted(set(e_i)):
         if i not in a_i:
             problems.append(f"缺索引 {i}（Room 期望在 {e_i[i]['table']}({','.join(e_i[i]['columns'])})）")
-        elif a_i[i]["columns"] != e_i[i]["columns"]:
+            continue
+        if a_i[i]["columns"] != e_i[i]["columns"]:
             problems.append(
                 f"索引 {i} 列 {a_i[i]['columns']} != 期望 {e_i[i]['columns']}（顺序敏感）"
             )
+        # ⚠⚠ **唯一性**：去重键就是靠它兜底 ⇒ 唯一索引写成普通索引 ⇒ 闸门必须报
+        if a_i[i].get("unique", False) != e_i[i].get("unique", False):
+            problems.append(
+                f"索引 {i} 唯一性 {a_i[i].get('unique', False)} != 期望 {e_i[i].get('unique', False)}"
+            )
+        # ⚠⚠ **外键**（挂在索引条目上逐项比 ⇒ 漏一条外键立刻暴露）
+        if a_i[i].get("foreignKeys", []) != e_i[i].get("foreignKeys", []):
+            problems.append(
+                f"索引 {i} 所属表 {e_i[i]['table']} 的外键 "
+                f"{a_i[i].get('foreignKeys', [])} != 期望 {e_i[i].get('foreignKeys', [])}"
+            )
+    # ⚠⚠ **多出索引**：Room 的 `TableInfo` 比的是**索引集合** ⇒ 多一条也一样校验失败
+    for i in sorted(set(a_i) - set(e_i)):
+        problems.append(f"多出索引 {i}（Room 不允许 ⇒ 校验会失败）")
     return problems
 
 

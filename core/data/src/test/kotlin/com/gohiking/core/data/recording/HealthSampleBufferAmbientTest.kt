@@ -11,8 +11,9 @@ import org.junit.Test
  * 健康样本缓冲的**常态采集**与**落库白名单**的单测。
  *
  * - `tripId = null` ⇒ **常态采集样本**（不挂行程；PRD `F-WEAR-35`）；
- * - 白名单扩到「健康指标」（心率 / 血氧 / 体温 / 压力 / 睡眠 / 步数），
- *   但**设备状态**（电量 / 设备信息）与未知能力仍然不落库（F-WEAR-09）。
+ * - 白名单是「健康指标」（心率 / 血氧 / 体温 / 压力 / 步数），
+ *   但**设备状态**（电量 / 设备信息）与未知能力仍然不落库（F-WEAR-09）；
+ * - ⚠ **睡眠也不落库**（它走独立通道 `sleep_night` / `sleep_segment`）。
  */
 class HealthSampleBufferAmbientTest {
 
@@ -45,11 +46,10 @@ class HealthSampleBufferAmbientTest {
     }
 
     @Test
-    fun `体温压力睡眠步数都进缓冲`() {
+    fun `体温压力步数都进缓冲`() {
         listOf(
             HealthCapability.TEMPERATURE to 36.5,
             HealthCapability.STRESS to 42.0,
-            HealthCapability.SLEEP to 420.0,
             HealthCapability.STEPS to 1_200.0,
         ).forEach { (capability, value) ->
             assertTrue(
@@ -62,7 +62,24 @@ class HealthSampleBufferAmbientTest {
                 ),
             )
         }
-        assertEquals(4, buffer.size)
+        assertEquals(3, buffer.size)
+    }
+
+    @Test
+    fun `睡眠不进缓冲因为它走独立通道`() {
+        // ⚠⚠ 睡眠走 `sleep_night` / `sleep_segment` 两表（+ `SleepRepository`）⇒
+        //   ⇒ `health_sample`（能力 + 窗口 + 标量值）**装不下「一夜多段」**
+        //   ⇒ ⇒ 睡眠样本**一律不落这张表**（红线：别让它悄悄流回老通道）。
+        assertFalse(
+            buffer.offer(
+                capability = HealthCapability.SLEEP,
+                value = 420.0,
+                measuredAtMs = base,
+                receivedAtMs = base,
+            ),
+        )
+        assertEquals(0, buffer.size)
+        assertTrue(buffer.toEntities(tripId = "t1").isEmpty())
     }
 
     @Test

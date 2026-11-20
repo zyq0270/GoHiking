@@ -22,6 +22,11 @@ class ArbitrationEngine {
     /**
      * 仲裁一次。
      *
+     * ⚠ **睡眠不经过本引擎**（所有者裁定 2026-11-20）：睡眠走**区间仲裁**
+     *   （`domain.mergeSleepNights`：区间切片 + 逐片择优 ⇒ 多源可融合）
+     *   ⇒ 数值仲裁的 EXCLUSIVE（独占）语义**会丢掉第二个来源** ⇒ 与「多源睡眠要融合」直接冲突
+     *   ⇒ ⇒ 缺省表里睡眠那一行是**历史占位**（它的标志位不生效）。
+     *
      * @param metric 本次仲裁的数据类。
      * @param candidates 该数据类**当前实际存在**的候选源取值（可为空 ⇒ 输出空值）。
      * @param rule 规则（缺省取 [DefaultArbitrationRules]）。

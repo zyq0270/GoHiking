@@ -13,6 +13,9 @@ import org.junit.Test
  * MEDIAN_FUSE（中位数、不是算术平均）、EXCLUSIVE（不回退）、PER_DEVICE（不合并）、
  * freezeOnFirstValid（锁定后不回退）、以及 G4 红线（**绝不输出 0**）。
  *
+ * ⚠ **睡眠不进数值仲裁**（走区间仲裁 `domain.mergeSleepNights`）⇒ 它的规则行是**历史占位**；
+ *   这里的 EXCLUSIVE 用例只测**策略本身**的行为。
+ *
  * ⚠ 时间全部由参数传入（`nowMs`）⇒ 用例完全确定。
  */
 class ArbitrationEngineTest {
@@ -621,6 +624,8 @@ class ArbitrationEngineTest {
 
     @Test
     fun `EXCLUSIVE 主源无值时输出空 不回退`() {
+        // ⚠ 睡眠的规则行是**历史占位**（睡眠不进数值仲裁）⇒ 这里用它来测 EXCLUSIVE
+        //   这个**策略**本身的行为（策略仍在、可被显式配置）。
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.SLEEP)
         val watch = wearableSource(channel = "sleep")
         val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "sleep")

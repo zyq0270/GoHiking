@@ -257,6 +257,94 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
+/**
+ * **睡眠两表**（MIGRATION_9_10，Room v9 → v10；PRD `F-WEAR-44` ㉔）：
+ * - 新建 `sleep_night` 表：一夜一行（**起始日** + 入睡/醒来 + 总时长 + **时区偏移** + 夜级来源）；
+ * - 新建 `sleep_segment` 表：一段一行（FK → `sleep_night`，`ON DELETE CASCADE`）；
+ * - 建三条 `sleep_night` 索引：按**起始日**、**去重键（来源, 首段起点）——唯一**、按**入睡时刻**；
+ *   外加一条 `sleep_segment` 索引（按夜查段）。
+ *
+ * ## ⭐⭐ 去重键 = **(来源, 本夜首段起点)**（⚠ **不是**「(归属日, 来源)」）
+ *
+ * ⚠⚠ **为什么**：一天可以睡多次（夜里 23:10 → 07:05 一觉，**白天 13:00 → 14:30 又补一觉**）
+ *   ⇒ 旧键 `(localDateEpochDay, sourceId)` 断言「**一源一天只可能有一夜**」
+ *   ⇒ ⇒ **同一天的第二觉会被整段吞掉（数据丢失）**
+ *   ⇒ ⇒ 改成 `(sourceId, fallAsleepAtMs)` ⇒ 「同一觉」被认成同一行（⇒ 走**替换**语义），
+ *   而「同一天的另一觉」**各存各的**（⇒ 不丢）。
+ *
+ * ## ⭐ 为什么 `fallAsleepAtMs` / `wakeUpAtMs` 是 **NOT NULL**
+ *
+ * - 「一夜」的定义就是「**至少一个合法分段**」⇒ ⇒ 一夜**必有**首段起点与末段终点
+ *   ⇒ ⇒ 「没有分段」这件事**根本不该落到夜行上**（⚠ 那是**死行**：区间读法永远读不到它）
+ *   ⇒ ⇒ 由仓储层**直接不落库**（见 `SleepRepositoryImpl.persist`）；
+ * - ⚠ **绝不许写 0 冒充**（0 = 1970-01-01 ⇒ 那一晚的时间全错 ⇒ **编数据**）。
+ *
+ * ## ⚠ 为什么睡眠**必须**独立开表（而不是塞进 `health_sample`）
+ *
+ * - `health_sample` 的形状是「**能力 + 窗口 + 标量值**（`value: Double`，**非空**）+ **行级**来源」
+ *   ⇒ **装不下「一夜多段」**；
+ * - 睡眠属 `MetricFamily.DEVICE_PROPERTY` ⇒ 现有落库出口
+ *   （`HealthArbitrationSession.toHealthSamples()`）会把它**整批丢掉**
+ *   ⇒ ⇒ 睡眠必须走**独立通道**（本表就是那个通道的落点）。
+ *
+ * ## ⚠⚠ 列定义 / 索引 / 外键必须与 Room 导出的 **10.json** 逐字一致
+ *
+ * Room 的迁移校验（`runMigrationsAndValidate` / 运行期 `onValidateSchema`）会**逐列比对**
+ * 类型 / 可空性 / 默认值 / 主键 / 索引（**名、列序、唯一性**）/ 外键
+ * ⇒ 差一个字符 ⇒ 运行期抛 "Migration didn't properly handle ..."（**升级即崩溃**）。
+ * ⚠ 本段 SQL 是**照着 10.json 里的 `createSql` / `indices[].createSql` 抄的**（不是凭记忆写的）。
+ * ⚠⚠ `GhDatabase` **没有** `fallbackToDestructiveMigration` ⇒ 形状不对 = **崩溃**，不是清库。
+ *
+ * ## ⚠ v10 **尚未发布** ⇒ 形状可以直接改
+ *
+ * 本迁移是从 v9（**没有睡眠表**）**建表** ⇒ ⇒ 新形状只是「建出来的形状」
+ * ⇒ ⇒ **不需要**任何数据搬迁（⚠ 也**不需要**升 v11）。
+ *
+ * ## ⚠ `stage` **可空且无默认值**（红线：不编数据）
+ *
+ * 表侧（华为表）**拿不到阶段** ⇒ 落库写 NULL ⇒ 「NULL = 没有阶段信息」。
+ * ⚠ **绝不许**给 `stage` 设默认值（例如默认填「浅睡」⇒ 那是在编数据）。
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `sleep_night` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`localDateEpochDay` INTEGER NOT NULL, `fallAsleepAtMs` INTEGER NOT NULL, " +
+                "`wakeUpAtMs` INTEGER NOT NULL, " +
+                "`totalSleepMs` INTEGER NOT NULL, `tzOffsetMinutes` INTEGER NOT NULL, " +
+                "`sourceId` TEXT NOT NULL, `sourceName` TEXT, `updatedAtMs` INTEGER NOT NULL)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `sleep_segment` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`nightId` INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, " +
+                "`durationMs` INTEGER NOT NULL, `stage` TEXT, " +
+                "FOREIGN KEY(`nightId`) REFERENCES `sleep_night`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        )
+        // ⚠ 按**起始日**粗筛（历史列表 / 日历）
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_sleep_night_localDateEpochDay` " +
+                "ON `sleep_night` (`localDateEpochDay`)",
+        )
+        // ⚠⚠ **去重键**：来源 + 本夜首段起点 ⇒ 唯一索引兜底（重复写会撞键 ⇒ 逼调用方走「替换」语义）
+        // ⚠⚠ 旧的 `(localDateEpochDay, sourceId)` 唯一键**不要**建：
+        //   它会把「同一天的第二觉（补觉）」整段吞掉 ⇒ 数据丢失
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_sleep_night_sourceId_fallAsleepAtMs` " +
+                "ON `sleep_night` (`sourceId`, `fallAsleepAtMs`)",
+        )
+        // ⚠ 按入睡时刻取夜（区间 / 窗口读法的主力索引）
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_sleep_night_fallAsleepAtMs` " +
+                "ON `sleep_night` (`fallAsleepAtMs`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_sleep_segment_nightId` ON `sleep_segment` (`nightId`)",
+        )
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -266,4 +354,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_6_7,
     MIGRATION_7_8,
     MIGRATION_8_9,
+    MIGRATION_9_10,
 )

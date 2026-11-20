@@ -50,11 +50,14 @@ import kotlin.math.roundToInt
  *
  * @param group 该天的数据（[HealthDayGroup]）。
  * @param display 单位与**测量时刻**文案（⚠ **来源名不再使用** ⇒ 见上面的说明）。
+ * @param sleepDurationText 睡眠那一行的**取值**（「8 小时 49 分钟」；⚠ **已本地化**）。
+ *   ⚠ null ⇒ 那天没有睡眠 ⇒ 界面显示「无数据」（⚠ 绝不编一个时长出来）。
  * @return 长度 = `MetricClass.entries.size` 的条目表，顺序与 [MetricClass.entries] **完全一致**。
  */
 fun buildDayEntries(
     group: HealthDayGroup,
     display: MetricDisplay,
+    sleepDurationText: String? = null,
 ): List<WearMetricEntry> {
     fun lastValue(capability: HealthCapability): Double? =
         group.lastSampleOf(capability)?.value?.takeIf { it.isFinite() }
@@ -117,8 +120,21 @@ fun buildDayEntries(
                 source = null,
                 detail = display.caloriesDetail.takeIf { calories != null },
             )
+            // —— 睡眠：值 = **时长**（「8 小时 49 分钟」）⇒ 与其它指标**完全同构** ——
+            // ⚠⚠ **时长文案自带量词**（「8 小时 49 分钟」）⇒ **单位不再另加**
+            //   （⚠ 否则会变成「8 小时 49 分钟 小时」）。
+            // ⚠⚠ **不写来源**（⚠ 健康页有**页级图例** ⇒ 逐项来源既冗余、又不准确
+            //   ⇒ 所有者裁定：健康页指标行**不再逐项显示来源**）。
+            // ⚠ **没有那一夜 ⇒ null** ⇒ 界面显示「无数据」（⚠ 绝不编一个时长出来）。
+            MetricClass.SLEEP -> WearMetricEntry(
+                metric = metric,
+                value = sleepDurationText,
+                unit = null,
+                source = null,
+                detail = null,
+            )
             // —— 其余项：当前**没有数据来源** ——
-            // 设备侧（体温 / 压力 / 睡眠 / 设备信息 / 电量）驱动尚未上报；
+            // 设备侧（体温 / 压力 / 设备信息 / 电量）驱动尚未上报；
             // 手机侧（气压 / 海拔 / 爬升 / 配速 / 速度）的权威口径属于**行程**
             // （`TripEntity` / PRD `F-WEAR-33`）⇒ 健康页不是行程页 ⇒ 这里**不给值**。
             else -> WearMetricEntry(metric = metric, value = null, source = null)

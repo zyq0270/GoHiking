@@ -60,6 +60,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gohiking.core.designsystem.component.wear.WearMetricEntry
 import com.gohiking.core.designsystem.component.wear.WearMetricFoldRow
+import com.gohiking.core.designsystem.component.wear.WearMetricGroup
 import com.gohiking.core.designsystem.component.wear.WearMetricGroupTitle
 import com.gohiking.core.designsystem.component.wear.WearMetricRow
 import com.gohiking.core.designsystem.component.wear.WearStatusLine
@@ -69,6 +70,7 @@ import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.resources.R as CoreR
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -110,9 +112,12 @@ fun HealthScreen(
         HealthUnavailable(modifier = modifier)
         return
     }
+    // ⚠⚠ **睡眠仓储单独取**（⚠ 单独一个 `@EntryPoint` ⇒ 睡眠这条路挂掉**不影响**健康数据的取数）
+    //   ⇒ 取不到 ⇒ 睡眠那一行显示「无数据」（⚠ 与接上之前**完全一样**）。
+    val sleepRepository = rememberSleepRepository()
     val viewModel: HealthViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { HealthViewModel(repository) }
+            initializer { HealthViewModel(repository, sleepRepository) }
         },
     )
     HealthContent(
@@ -209,6 +214,9 @@ private fun HealthContent(
                 DayPage(
                     group = days[page],
                     display = display,
+                    // ⚠⚠ **「当前选中日期」就是这一页的日期** ⇒ 睡眠按它取那一夜
+                    //   （⚠ 不猜、不另存一份「选中日期」状态 ⇒ 页面与数据天然对齐）。
+                    sleepFor = viewModel::sleepFor,
                     contentPadding = PaddingValues(bottom = 12.dp),
                     refreshing = refreshing,
                     onRefresh = { viewModel.refresh() },
@@ -385,6 +393,7 @@ private fun dayLabelSpokenOf(day: LocalDate): String =
 private fun DayPage(
     group: HealthDayGroup,
     display: MetricDisplay,
+    sleepFor: (LocalDate) -> Flow<SleepDayUiModel?>,
     contentPadding: PaddingValues,
     refreshing: Boolean,
     onRefresh: () -> Unit,
@@ -412,8 +421,20 @@ private fun DayPage(
         distanceDetail = if (distanceAtMs != null) measuredAtText(distanceAtMs) else null,
         caloriesDetail = if (caloriesAtMs != null) measuredAtText(caloriesAtMs) else null,
     )
-    val entries = remember(group, dayDisplay) {
-        buildDayEntries(group = group, display = dayDisplay)
+    // ⚠⚠⚠ **睡眠：按「当前这一页的日期」取那一夜**（⚠ 归属日 = 页面那一天的日期）
+    //   ⇒ ⚠ 流要 **remember**（⚠ 每次重组都新建流 ⇒ 收集会被反复重启 ⇒ 白查数据库）。
+    val sleepFlow = remember(group.day) { sleepFor(group.day) }
+    val sleepModel by sleepFlow.collectAsStateWithLifecycle(initialValue = null)
+    // ⚠⚠ **指标行的值 = 时长文案**（「8 小时 49 分钟」）
+    //   ⇒ ⚠ **复用组件里那一份**（[sleepDurationTextOf] ⇒ 全仓一个口径，不另写一套）
+    //   ⇒ ⚠ 量词取资源（⚠ 不硬编码中文 ⇒ 切语言自动跟着变）
+    val sleepHoursLabel = stringResource(R.string.health_sleep_unit_hours)
+    val sleepMinutesLabel = stringResource(R.string.health_sleep_unit_minutes)
+    val sleepDurationText = sleepModel?.totalSleepDurationMs?.let {
+        sleepDurationTextOf(it, sleepHoursLabel, sleepMinutesLabel)
+    }
+    val entries = remember(group, dayDisplay, sleepDurationText) {
+        buildDayEntries(group = group, display = dayDisplay, sleepDurationText = sleepDurationText)
     }
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。
@@ -512,7 +533,28 @@ private fun DayPage(
             paletteSize = palette.size,
         )
     }
-    val (withData, withoutData) = entries.partition { it.hasData }
+    // ⚠⚠⚠ **睡眠区块的阶段色**（⚠ **与全页图表同一份调色板** ⇒ 同一套视觉语言）
+    //   ⇒ 睡眠图的四个颜色 = `wearChartPalette()` 的四个槽位（primary / secondary / tertiary / error）
+    //   ⇒ ⇒ **不新增任何颜色**（PRD `F-WEAR-09`）。
+    val sleepColors = remember(palette) { sleepStageColorsOf(palette) }
+    // ⚠⚠⚠ **睡眠数据已接**（⚠ 读路径：`SleepRepository.observeNightsOverlapping(窗口起, 窗口止)`
+    //   ⇒ ⇒ **按时间窗口取**（⚠ 窗口 = `[D-1 本地零点, D+1 本地零点)`
+    //   ⇒ ⇒ 往前多取一天 ⇒ 才读得到「**昨夜开始的那一觉**」（23:10(D-1) → 07:05(D)））
+    //   ⇒ ⇒ **区间融合**（⚠ 多来源重叠 ⇒ 按 深睡 > 浅睡 > REM > 清醒 择优；不冲突 ⇒ 各按各的
+    //   ⇒ ⇒ ⚠ **绝不**在界面层再裁一次 ⇒ 界面显示的时长 = **融合后的并集**）
+    //   ⇒ ⇒ **按「醒来时刻落在哪天」归属**（⚠ **不是**「入睡那天」）
+    //   ⇒ ⇒ 夜间觉与白天补觉（13:00 → 14:00）**都归 D**
+    //   ⇒ ⇒ 跨到 D+1 的那一夜归 D+1 ⇒ **D 这一页上它不出现** ⇒ 见 `HealthViewModel.sleepFor`）
+    //   ⇒ ⚠⚠ **写路径还没接**（⚠ 睡眠落库那条线是下一条 lane）⇒ ⇒ **现在仍会显示「无数据」**
+    //   ⇒ ⇒ 这是**正常态**，不是 bug（⚠ 阶段同样多半没有 ⇒ 走「无阶段降级形态」）。
+    //   ⇒ ⚠ 模型阶段字段**可空** ⇒ 「有没有阶段」由**数据**决定（⚠ 不两套组件）。
+    // ⚠⚠⚠ **睡眠永远不进折叠行**（口径纠正 2026-11-20）
+    //   ⇒ 它在健康页上**与其它指标同构**：**一行指标 + 下面挂一张图**
+    //   ⇒ ⇒ 空态也要**占位**（⚠ 否则「这一块将来长什么样」根本看不到 ⇒ 没法验收）
+    //   ⇒ ⇒ 其余没有数据的项**照旧**收进「N 项无数据」折叠行（⚠ 行为一个字都不改）。
+    val (shown, withoutData) = entries.partition {
+        it.hasData || it.metric == MetricClass.SLEEP
+    }
     // ⚠ 折叠状态**按天各存一份**（切天不会串）
     var showNoData by rememberSaveable(group.day) { mutableStateOf(false) }
     val noDataText = stringResource(CoreR.string.wear_metric_no_data)
@@ -540,50 +582,88 @@ private fun DayPage(
                     )
                 }
             }
-            withData.groupedByMetricGroup().forEach { (metricGroup, groupEntries) ->
-                item(key = "group-${metricGroup.name}") {
-                    WearMetricGroupTitle(
-                        group = metricGroup,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
+            shown.groupedByMetricGroup().forEach { (metricGroup, groupEntries) ->
+                // ⚠⚠⚠ **睡眠组不渲染组标题**（所有者裁定 2026-11-20）
+                //   ⇒ 其它分组的「组标题」与「行标签」**都不同名**：
+                //     生理 → 心率 / 血氧；设备 → 电量 / 设备信息；
+                //     环境 → 温度 / 压力；派生 → 步数 / 距离
+                //   ⇒ ⇒ **只有 `SLEEP` 组是「组标题 = 睡眠」+「行标签 = 睡眠」**
+                //     （core 的 `wear_metric_group_sleep` 与 `wear_metric_sleep` 是同一句）
+                //   ⇒ ⇒ 而这个组**下面只有一项** ⇒ ⇒ 顶上顶着两行同名文字，纯属噪音
+                //   ⇒ ⇒ **跳过标题** ⇒ 睡眠行就和其它指标行**完全同构**
+                //     （一行 13sp 标签 + 值 + 下面挂图）
+                //   ⚠⚠ **只跳这一个组** ⇒ 其它四个组的标题
+                //     （**顺序 / 字号 / 间距 / 内边距**）**一个字都不许动**
+                //   ⚠ **公共组件一个字都没改**（`WearMetricGroup` / `WearMetricGroupTitle`
+                //     在 `core/designsystem` ⇒ 本页判定、别处照旧）
+                if (metricGroup != WearMetricGroup.SLEEP) {
+                    item(key = "group-${metricGroup.name}") {
+                        WearMetricGroupTitle(
+                            group = metricGroup,
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                        )
+                    }
                 }
                 groupEntries.forEach { entry ->
                     item(key = "metric-${entry.metric.name}") {
                         WearMetricRow(
                             entry = entry,
+                            // ⚠⚠ 睡眠**没有值时也要说清楚**（「无数据」而不是「—」）
+                            //   ⇒ ⚠ 理由与折叠行一致：一行「—」读起来像「数值是 —」
+                            //   ⇒ 而这里要说的是「这项压根没有数」。
+                            emptyText = if (entry.metric == MetricClass.SLEEP) noDataText else null,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
                         )
                     }
-                    // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
-                    //   ⚠⚠ **画不画由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ 规则 A / B ⇒ [chartDrawDecisionOf]）：
-                    //     ① 有值的点少于 [MIN_CHART_POINTS] ⇒ 不画；
-                    //     ② ⚠ **一段都没有达到 2 个点** ⇒ Vico 画不出线 ⇒ **不画**
-                    //        （首屏「库里还没读到」时就是这个形态 ⇒ 回退的分钟样本碎成一片单点段）；
-                    //     ③ 不画 ⇒ **整个图表 item 都不进列表** ⇒ 界面上不留空白的大图框（规则 C）。
-                    val bundle = chartBundles[entry.metric]
-                    // ⚠⚠ **按来源分线**（颜色 = 来源 ⇒ 跨指标同色；PRD `F-WEAR-44` ⑫）
-                    val lines = chartLinesByMetric[entry.metric]
-                    if (bundle != null &&
-                        chartDrawDecisionOf(bundle) == ChartDrawDecision.DRAW &&
-                        // ⚠ 一个来源都画不出来（全是单点段）⇒ 不画（规则 A）
-                        lines != null && lines.isNotEmpty()
-                    ) {
+                    // ⚠⚠⚠ **睡眠的图**（口径纠正 2026-11-20）
+                    //   ⇒ **一行指标 + 下面挂一张图** ⇒ **与其它指标同构**
+                    //   ⇒ ⚠ **自绘阶梯块**（⚠ 不用 Vico：这是**阶梯块**，不是折线）
+                    //   ⇒ ⚠ 空态也**占位**（⚠ 否则看不到「这一块将来长什么样」）
+                    if (entry.metric == MetricClass.SLEEP) {
                         item(key = "chart-${entry.metric.name}") {
-                            WearMetricChartCanvas(
-                                lines = lines,
-                                domainStartMs = domain.startMs,
-                                domainEndMs = domain.endMs,
-                                // ⚠⚠ **与页级图例共用同一份颜色分配表** ⇒ 线上的颜色 = 图例里的色块
-                                //   ⇒ ⚠ 两个来源**不会**撞色（真机反馈：「手表」与「汇总」同色）
-                                colorAssignments = colorAssignments,
-                                palette = palette,
-                                // ⚠ 左右留白用**同一个常量** ⇒ 诊断日志里的「屏宽dp」估得准
+                            SleepMetricChart(
+                                model = sleepModel,
+                                colors = sleepColors,
+                                // ⚠ 左右留白用**同一个常量** ⇒ 与其它图左右对齐
                                 modifier = Modifier.padding(
                                     start = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
                                     end = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
                                     bottom = 8.dp,
                                 ),
                             )
+                        }
+                    } else {
+                        // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
+                        //   ⚠⚠ **画不画由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ 规则 A / B ⇒ [chartDrawDecisionOf]）：
+                        //     ① 有值的点少于 [MIN_CHART_POINTS] ⇒ 不画；
+                        //     ② ⚠ **一段都没有达到 2 个点** ⇒ Vico 画不出线 ⇒ **不画**
+                        //        （首屏「库里还没读到」时就是这个形态 ⇒ 回退的分钟样本碎成一片单点段）；
+                        //     ③ 不画 ⇒ **整个图表 item 都不进列表** ⇒ 界面上不留空白的大图框（规则 C）。
+                        val bundle = chartBundles[entry.metric]
+                        // ⚠⚠ **按来源分线**（颜色 = 来源 ⇒ 跨指标同色；PRD `F-WEAR-44` ⑫）
+                        val lines = chartLinesByMetric[entry.metric]
+                        if (bundle != null &&
+                            chartDrawDecisionOf(bundle) == ChartDrawDecision.DRAW &&
+                            // ⚠ 一个来源都画不出来（全是单点段）⇒ 不画（规则 A）
+                            lines != null && lines.isNotEmpty()
+                        ) {
+                            item(key = "chart-${entry.metric.name}") {
+                                WearMetricChartCanvas(
+                                    lines = lines,
+                                    domainStartMs = domain.startMs,
+                                    domainEndMs = domain.endMs,
+                                    // ⚠⚠ **与页级图例共用同一份颜色分配表** ⇒ 线上的颜色 = 图例里的色块
+                                    //   ⇒ ⚠ 两个来源**不会**撞色（真机反馈：「手表」与「汇总」同色）
+                                    colorAssignments = colorAssignments,
+                                    palette = palette,
+                                    // ⚠ 左右留白用**同一个常量** ⇒ 诊断日志里的「屏宽dp」估得准
+                                    modifier = Modifier.padding(
+                                        start = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                        end = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                        bottom = 8.dp,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

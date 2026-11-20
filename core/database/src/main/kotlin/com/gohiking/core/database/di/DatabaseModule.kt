@@ -11,6 +11,7 @@ import com.gohiking.core.database.dao.MarkerDao
 import com.gohiking.core.database.dao.MediaDao
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.dao.RecordingStateDao
+import com.gohiking.core.database.dao.SleepNightDao
 import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.database.dao.TripDao
 import dagger.Module
@@ -50,4 +51,7 @@ object DatabaseModule {
 
     /** 健康样本（可穿戴健康设备落到运动记录；DEV §9.3 D-78） */
     @Provides fun healthSampleDao(db: GhDatabase): HealthSampleDao = db.healthSampleDao()
+
+    /** 睡眠（夜 + 段；PRD `F-WEAR-44` ㉔）—— 独立通道，不走 `health_sample` */
+    @Provides fun sleepNightDao(db: GhDatabase): SleepNightDao = db.sleepNightDao()
 }

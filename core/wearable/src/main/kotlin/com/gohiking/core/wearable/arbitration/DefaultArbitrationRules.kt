@@ -18,6 +18,14 @@ package com.gohiking.core.wearable.arbitration
  * - G6 缺省优先级统一「设备 > 手机」，气压/海拔/爬升/配速/速度例外。
  * - G7 规则按数据类独立生效。
  * - G8 「掉线」判定按数据类的上报节奏定 ⇒ 每个数据类的 [ArbitrationRule.switchDebounceMs] 不同。
+ *
+ * ## ⭐ 睡眠**不进**这条通道（所有者裁定 2026-11-20）
+ *
+ * 睡眠走**区间仲裁**（`domain.mergeSleepNights`：区间切片 + 逐片择优 ⇒ **多源可融合**）
+ * ⇒ 睡眠**压根不进仲裁引擎** ⇒ 缺省表里那一行是**历史占位**（标志位保持原值、不生效）。
+ *
+ * ⚠⚠ **为什么**：数值仲裁的 `EXCLUSIVE`（独占）语义 = 「只有 priority[0] 有数据才有输出」
+ * ⇒ **第二个来源的睡眠会被直接丢掉** ⇒ 与「多源睡眠要融合」**直接冲突**。
  */
 object DefaultArbitrationRules {
 
@@ -34,7 +42,7 @@ object DefaultArbitrationRules {
      * | 血氧 | FALLBACK | 设备 | 30 s | 120 s | 否 | 关 |
      * | 体温 | FALLBACK | 设备 | 60 s | 120 s | 否 | 关 |
      * | 压力 | FALLBACK | 设备 | 120 s | 300 s | 否 | 关 |
-     * | 睡眠 | EXCLUSIVE | 设备 | —— | —— | —— | 禁止 |
+     * | 睡眠 | **不参与数值仲裁**（走区间仲裁 `mergeSleepNights`） | 设备 | —— | —— | —— | 禁止 |
      * | 设备电量 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
      * | 设备信息 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
      * | 气压 | FALLBACK | 手机 > 设备 | 30 s | 120 s | 否 | 关 |
@@ -42,6 +50,14 @@ object DefaultArbitrationRules {
      * | 爬升 | FALLBACK | 手机 > 设备 | 60 s | 整个记录期 | 是 | 禁止 |
      * | 步数 | FALLBACK | 设备 > 手机 | 60 s | 整个记录期 | 是 | 禁止 |
      * | 配速 / 速度 | FALLBACK | 手机 > 设备 | 30 s | 120 s | 否 | 关 |
+     *
+     * ⚠ **睡眠那一行是「历史占位」不是「生效规则」**：睡眠**不进数值仲裁**
+     *   （走**区间仲裁** `domain.mergeSleepNights`：区间切片 + 逐片择优 ⇒ 多源可融合）
+     *   ⇒ 睡眠**压根不进仲裁引擎** ⇒ 它那几列的标志位**一律不生效**、**保持原值**。
+     *   ⚠ 之所以**还留在表里**：`ruleFor(metric)` 的契约是「表覆盖全部数据类」（缺项 ⇒ 抛
+     *   `NoSuchElementException`）⇒ 而**表外**的调用方（界面选源口径 `pickEffectiveEntry`、
+     *   设置的缺省解析 `resolveArbitrationConfig`）会**逐项问每一个数据类**
+     *   ⇒ ⇒ 缺了睡眠这一行 ⇒ 那些调用方会崩。
      */
     val rules: Map<MetricClass, ArbitrationRule> = mapOf(
         // R1 · 心率：戒指类 1 Hz 连推、手表类几十秒一次 ⇒ 滞回 10 s（太短会把「低频上报」误判成掉线）
@@ -88,7 +104,17 @@ object DefaultArbitrationRules {
             fusionAllowed = true,
         ),
 
-        // R3 · 睡眠：睡眠是「一段」而非连续流 ⇒ EXCLUSIVE（不切源、不融合）
+        // R3 · 睡眠：**不参与数值仲裁**（所有者裁定 2026-11-20）⇒ 走**区间仲裁**。
+        //
+        // ⚠⚠ **为什么**：数值仲裁的 EXCLUSIVE（独占）语义 = 「只有 priority[0] 有数据才有输出」
+        //   ⇒ **第二个来源的睡眠会被直接丢掉**
+        //   ⇒ 与「多源睡眠要融合」（区间切片 + 逐片择优，`domain.mergeSleepNights`）**直接冲突**
+        //   ⇒ ⇒ 睡眠**不进**数值仲裁（它压根不进仲裁引擎：那行是**历史占位**）。
+        //
+        // ⚠⚠ **这一行的标志位是历史占位、不生效**（strategy / sourcePreference / fusionAllowed
+        //   等**一律保持原值**）：睡眠**不经过**仲裁引擎 ⇒ 这些标志**没人读**
+        //   ⇒ 改成别的值只会「与族契约打架」（设备属性族用 PER_DEVICE）
+        //   且可能被界面格式测试按**旧值**钉住 ⇒ ⇒ **只补 KDoc、不动标志位**。
         MetricClass.SLEEP to ArbitrationRule(
             metric = MetricClass.SLEEP,
             strategy = ArbitrationStrategy.EXCLUSIVE,
@@ -213,6 +239,9 @@ object DefaultArbitrationRules {
 
     /**
      * 取某数据类的缺省规则。
+     *
+     * ⚠ **睡眠也在表里**（那行是**历史占位**）—— 睡眠**不进数值仲裁**（走区间仲裁），
+     *   但**必须能查得到** ⇒ 否则逐项查询的调用方会崩（见上表的说明）。
      *
      * @throws NoSuchElementException 规则表里没有该数据类（**不该发生**：规则表覆盖全部数据类）。
      */

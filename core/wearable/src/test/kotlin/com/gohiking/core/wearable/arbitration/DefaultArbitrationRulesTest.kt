@@ -79,6 +79,9 @@ class DefaultArbitrationRulesTest {
     fun `R3 睡眠 EXCLUSIVE 设备 不按时间过期 不锁定 禁止融合`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.SLEEP)
 
+        // ⚠⚠ 睡眠**不参与数值仲裁**（走区间仲裁 `domain.mergeSleepNights`：区间切片 + 逐片择优）
+        //   ⇒ 它这一行是**历史占位** ⇒ 标志位**保持原值**、**不生效**
+        //   （睡眠压根不进仲裁引擎；改这些标志只会与族契约打架、也可能被界面格式测试钉住）。
         assertEquals(ArbitrationStrategy.EXCLUSIVE, rule.strategy)
         assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
         assertEquals(ArbitrationRule.NEVER_EXPIRES_MS, rule.switchDebounceMs)
@@ -204,6 +207,8 @@ class DefaultArbitrationRulesTest {
             MetricClass.SPO2,
             MetricClass.TEMPERATURE,
             MetricClass.STRESS,
+            // ⚠ 睡眠也在这条规律里（手机没有睡眠源 ⇒ 只有设备侧候选）
+            //   —— 它的规则行是**历史占位**（不进数值仲裁），但这一条**事实**依然为真。
             MetricClass.SLEEP,
         ).forEach { metric ->
             assertEquals(

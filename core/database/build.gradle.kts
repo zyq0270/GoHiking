@@ -60,6 +60,9 @@ dependencies {
     androidTestImplementation(libs.androidx.room.testing)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.core)
+    // ⚠ `androidx.test.ext:junit`：`HealthSampleDaoTest` 用了 `androidx.test.ext.junit.runners.AndroidJUnit4`
+    //   ⇒ 只声明 runner / core 不够 ⇒ **插桩测试模块编不过** ⇒ 迁移测试（DEV §3.1 红线）就跑不起来。
+    androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.junit4)
 
     // ⚠ 单测（PRD `F-WEAR-42` ⑤）：**真实 Room + 真实 SQLite** 验常态落库的去重口径

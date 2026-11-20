@@ -1,5 +1,9 @@
 package com.gohiking.core.wearable.driver.huawei.sleep
 
+import com.gohiking.core.wearable.domain.SleepNight
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -81,6 +85,51 @@ object HuaweiSleepLog {
         return "day=${summary.localDate} 入睡=$fallAsleep 醒来=$wakeUp " +
             "总时长=${formatDuration(summary.totalSleepSeconds)} 分段=${summary.segments.size}"
     }
+
+    /**
+     * **第二行日志**（某一天的汇总）—— **统一结构版**（2026-11-20 新增）。
+     *
+     * ```
+     * day=2026-11-19 入睡=23:10 醒来=07:05 总时长=7h55m 分段=3
+     * ```
+     *
+     * ## ⚠⚠ **输出与 [daySummaryLine]（汇总版）逐字相同**
+     *
+     * ⚠⚠ **日志格式一个字都不许变** —— 2026-11-21 真机自证要靠它核对
+     * ⇒ ⇒ 改成用**统一结构**（[SleepNight]）拼装之后，输出**必须**一模一样
+     * ⇒ ⇒ 单测把两个版本**对拍**（改一个 ⇒ 立刻红）。
+     *
+     * ⚠ **本地时刻要靠时区偏移换算**（统一结构里存的是**绝对时刻** ⇒ 换算回 `HH:mm`
+     * 需要偏移）⇒ ⇒ 偏移**由调用方注入**（**不依赖系统默认时区** ⇒ 单测稳）。
+     *
+     * @param night 一夜（统一结构）。
+     * @param tzOffsetMinutes 时区偏移（分钟；东八区 = `480`）。
+     * @return **一行**文本（**不含** `wearable.huawei.sleep ` 前缀）。
+     */
+    fun daySummaryLine(night: SleepNight, tzOffsetMinutes: Int): String {
+        val offset = zoneOffsetOf(tzOffsetMinutes)
+        val fallAsleep = night.fallAsleepAtMs?.let { TIME_FORMAT.format(localTimeOf(it, offset)) } ?: "-"
+        val wakeUp = night.wakeUpAtMs?.let { TIME_FORMAT.format(localTimeOf(it, offset)) } ?: "-"
+        return "day=${night.localDate} 入睡=$fallAsleep 醒来=$wakeUp " +
+            "总时长=${formatDuration(night.totalSleepMs / 1000)} 分段=${night.segments.size}"
+    }
+
+    /**
+     * 时区偏移（分钟）→ [ZoneOffset]（**夹到合法范围**，**不抛异常**）。
+     *
+     * ⚠ 范围常量**复用** [HuaweiSleepDay.MAX_TZ_OFFSET_MINUTES]（唯一出处 ⇒ 不会两处跑偏）。
+     */
+    private fun zoneOffsetOf(tzOffsetMinutes: Int): ZoneOffset =
+        ZoneOffset.ofTotalSeconds(
+            tzOffsetMinutes.coerceIn(
+                -HuaweiSleepDay.MAX_TZ_OFFSET_MINUTES,
+                HuaweiSleepDay.MAX_TZ_OFFSET_MINUTES,
+            ) * 60,
+        )
+
+    /** 绝对时刻（epoch 毫秒）→ 本地时刻（按注入的偏移换算）。 */
+    private fun localTimeOf(epochMs: Long, offset: ZoneOffset): LocalDateTime =
+        Instant.ofEpochMilli(epochMs).atOffset(offset).toLocalDateTime()
 
     /**
      * **时长 → `7h55m` 这样的 ASCII 串**。

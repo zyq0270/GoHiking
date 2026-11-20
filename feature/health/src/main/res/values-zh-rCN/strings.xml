@@ -28,4 +28,45 @@
 
 
     <string name="health_unavailable">健康数据暂不可用</string>
+
+    <!--
+      睡眠（PRD F-WEAR-44 ㉔ / ㉗）。
+      ⚠ 睡眠在健康页上**与其它指标同构**（一行指标 + 下面挂一张图）⇒ 没有独立区块标题。
+      ⚠「未提供阶段」这句**必须留着** —— 华为表侧拿不到阶段（判定在闭源 libCPC.so 里），
+      不说清楚就等于让用户把一条灰带误读成某个阶段。
+    -->
+    <string name="health_sleep_unit_hours">小时</string>
+    <string name="health_sleep_unit_minutes">分钟</string>
+
+    <string name="health_sleep_fall_asleep">入睡 %1$s</string>
+    <string name="health_sleep_wake_up">醒来 %1$s</string>
+
+    <string name="health_sleep_stage_deep">深睡</string>
+    <string name="health_sleep_stage_light">浅睡</string>
+    <string name="health_sleep_stage_rem">快速眼动</string>
+    <string name="health_sleep_stage_awake">清醒</string>
+
+    <!--
+      「不可得」的后缀（⚠ 所有者裁定：REM 保留在图例里，但色块置灰 + 文案标出「不可得」）。
+      ⚠⚠ 置灰与否**由数据决定** ⇒ 将来有 REM 源 ⇒ 自动点亮（不用改这个键）。
+    -->
+    <string name="health_sleep_stage_unavailable_suffix">（不可得）</string>
+
+    <!--
+      阶段来源说明（⚠ 所有者裁定：阶段是**本机自算**的，不是官方数据 ⇒ 必须说明一句）。
+      ⚠ 与「未提供阶段」并存、不冲突（一个说缺、一个说来源）。
+    -->
+    <string name="health_sleep_stage_locally_computed">阶段为本机自算</string>
+
+    <string name="health_sleep_stage_note_none">未提供阶段</string>
+    <string name="health_sleep_stage_note_partial">部分时段未提供阶段</string>
+
+    <!--
+      空态占位：这一晚没有任何睡眠区间（⚠ 正常状态，不是故障）。
+      ⚠ 这句与指标行里的「无数据」**分工不同**，不是重复：
+      行里那句说**状态**（这一项现在没数），这句说**什么时候、会有什么东西**
+      ⇒ ⚠ 且**不许承诺「阶段」** —— 表侧可能永远拿不到阶段（闭源 libCPC.so）
+      ⇒ ⇒ 只说「睡眠记录」⇒ 不误导。
+    -->
+    <string name="health_sleep_empty_hint">设备同步后会显示当晚的睡眠记录</string>
 </resources>

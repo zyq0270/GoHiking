@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
+import com.gohiking.core.data.sleep.SleepRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -25,6 +26,21 @@ internal interface HealthFeatureEntryPoint {
     fun healthRepository(): HealthRepository
 }
 
+/**
+ * 健康页取**睡眠仓储**的入口（⚠ **单独一个 `@EntryPoint`** ⇒ 与健康仓储**互不牵连**）。
+ *
+ * ## ⚠⚠ 为什么必须单独一个入口
+ *
+ * Dagger 的 `@EntryPoint` 实现是**整体构造**的 ⇒ 若把睡眠放进 [HealthFeatureEntryPoint]
+ * ⇒ 一旦睡眠没被绑定 ⇒ **整个健康仓储也取不到** ⇒ 健康页会退化成「暂不可用」
+ * ⇒ ⇒ 睡眠这条路**单独失败、单独降级**（⚠ 睡眠没有 ⇒ 只是那一行显示「无数据」）。
+ */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface SleepFeatureEntryPoint {
+    fun sleepRepository(): SleepRepository
+}
+
 /** 取健康数据契约；Hilt 不可用时返回 null。 */
 @Composable
 internal fun rememberHealthRepository(): HealthRepository? {
@@ -35,6 +51,24 @@ internal fun rememberHealthRepository(): HealthRepository? {
                 context.applicationContext,
                 HealthFeatureEntryPoint::class.java,
             ).healthRepository()
+        }.getOrNull()
+    }
+}
+
+/**
+ * 取睡眠仓储；Hilt 不可用 / 没绑定时返回 null。
+ *
+ * ⚠ null ⇒ 健康页睡眠那一行显示「无数据」+ 图显示空态占位（⚠ **不崩、也不假装有数据**）。
+ */
+@Composable
+internal fun rememberSleepRepository(): SleepRepository? {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                SleepFeatureEntryPoint::class.java,
+            ).sleepRepository()
         }.getOrNull()
     }
 }

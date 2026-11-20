@@ -15,10 +15,12 @@ import com.gohiking.core.wearable.domain.SampleOrigin
 import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * 「数据仲裁」页的**纯逻辑**单测（PRD `F-WEAR-39` / `F-WEAR-41`）。
@@ -99,6 +101,40 @@ class WearArbitrationFormatTest {
     }
 
     @Test
+    fun strategy_sleepRow_neverShowsExclusiveLabel() {
+        // ⚠ 睡眠**不进数值仲裁**（所有者裁定 2026-11-20）⇒ 走区间仲裁（mergeSleepNights）
+        //   ⇒ 睡眠那一行的策略字段是**历史占位**（没人读）。
+        //   ⚠ **为什么不能显示「只用第一个来源」**：EXCLUSIVE 语义 = 只认一个源
+        //   ⇒ 会把第二个来源的睡眠整段丢掉 ⇒ 那正是睡眠**不能**走数值仲裁的原因
+        //   ⇒ ⇒ 显示它会误导用户（听起来像睡眠只取一个源）。
+        val sleepStrategy = DefaultArbitrationRules.rules.getValue(MetricClass.SLEEP).strategy
+        val label = WearArbitrationFormat.strategyLabelRes(MetricClass.SLEEP, sleepStrategy)
+        assertNotEquals(
+            "睡眠行不能显示「只用第一个来源」",
+            CoreR.string.wear_arb_strategy_exclusive,
+            label,
+        )
+        assertEquals(
+            "睡眠行必须显示专属文案",
+            CoreR.string.wear_arb_strategy_sleep_fixed,
+            label,
+        )
+    }
+
+    @Test
+    fun strategy_nonSleepMetrics_keepExclusiveLabel() {
+        // ⚠ 别的数据类（心率 / 血氧 / 步数 …）的 EXCLUSIVE 文案**一个字都不许变**
+        //   ⇒ 睡眠的特例**不许外溢**到其它行。
+        MetricClass.entries.filter { it != MetricClass.SLEEP }.forEach { metric ->
+            assertEquals(
+                "指标 $metric 的 EXCLUSIVE 文案被改动了",
+                CoreR.string.wear_arb_strategy_exclusive,
+                WearArbitrationFormat.strategyLabelRes(metric, ArbitrationStrategy.EXCLUSIVE),
+            )
+        }
+    }
+
+    @Test
     fun strategy_fusionStrategiesHaveTheirOwnNote() {
         // ⚠ 三种融合策略都要**说清楚怎么合并**（尤其「取最大」是为「某个源不报数」准备的）
         assertEquals(
@@ -130,6 +166,107 @@ class WearArbitrationFormatTest {
         assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.FALLBACK))
         assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.EXCLUSIVE))
         assertNull(WearArbitrationFormat.strategyNoteRes(ArbitrationStrategy.PER_DEVICE))
+    }
+
+    // ---------------------------------------------------------------- 睡眠行文案（取值 + 说明）
+
+    @Test
+    fun sleepValueLabel_zhFitsNarrowValueColumn() {
+        // ⚠ 取值行的右列只有约 **50% 宽** + `maxLines = 1` + `TextOverflow.Ellipsis`
+        //   ⇒ 中文取值超长**会被截断**（「睡眠按时间段合并多来…」）⇒ ⇒ **≤ 12 字**（钉死）。
+        val zh = zhString("wear_arb_strategy_sleep_fixed")
+        assertTrue(
+            "睡眠行取值中文超长（窄屏会被截断）：「$zh」（${zh.length} 字）",
+            WearArbitrationFormat.sleepValueFits(zh),
+        )
+        // ⚠ 英文同样压短（别再把「not set here」塞回取值行 ⇒ 留给下方说明行）
+        val en = enString("wear_arb_strategy_sleep_fixed")
+        assertTrue(
+            "睡眠行取值英文超长：「$en」（${en.length} 字符）",
+            en.length <= 24,
+        )
+    }
+
+    @Test
+    fun readOnlyNote_sleepRow_hasItsOwnNote() {
+        // ⚠ 设备属性族那条说「不合并」⇒ 对睡眠是**错的**（睡眠恰恰按时间段合并多来源）
+        //   ⇒ 同屏两句会**自相矛盾** ⇒ 睡眠必须**单独一条**说明。
+        assertNotEquals(
+            "睡眠行不能复用设备属性族的说明（会与「按时间段合并」打架）",
+            CoreR.string.wear_arb_device_property_note,
+            WearArbitrationFormat.readOnlyNoteRes(MetricClass.SLEEP),
+        )
+        assertEquals(
+            "睡眠行必须用自己那条说明",
+            CoreR.string.wear_arb_sleep_note,
+            WearArbitrationFormat.readOnlyNoteRes(MetricClass.SLEEP),
+        )
+    }
+
+    @Test
+    fun readOnlyNote_batteryAndDeviceInfo_keepDevicePropertyNote() {
+        // ⚠ 电量 / 设备信息**一个字都不许改**（设备属性族那条对它们是**准确**的）
+        listOf(MetricClass.BATTERY, MetricClass.DEVICE_INFO).forEach { metric ->
+            assertEquals(
+                "指标 $metric 的说明被改动了",
+                CoreR.string.wear_arb_device_property_note,
+                WearArbitrationFormat.readOnlyNoteRes(metric),
+            )
+        }
+    }
+
+    @Test
+    fun sleepValueLineAndNoteLine_doNotContradictEachOther() {
+        // ⚠ 同一屏上两句话必须**自洽**
+        //   （踩过的坑：取值行说「合并」、下方说明说「不合并」⇒ 用户看到自相矛盾）。
+        val value = zhString("wear_arb_strategy_sleep_fixed")
+        val note = zhString("wear_arb_sleep_note")
+        assertTrue("睡眠取值应说明「按时间段合并」：$value", value.contains("按时间段合并"))
+        assertTrue("睡眠说明应说明「按时间段合并」：$note", note.contains("按时间段合并"))
+        assertFalse("睡眠说明不得说「不合并」（与取值行打架）：$note", note.contains("不合并"))
+        assertTrue(
+            "睡眠说明应说清「改不了」：$note",
+            note.contains("改不了") || note.contains("不能改"),
+        )
+    }
+
+    @Test
+    fun devicePropertyNote_stillSaysNeverMerged() {
+        // ⚠ 电量 / 设备信息那条**一个字都不许改**（对它们是准确的）
+        val note = zhString("wear_arb_device_property_note")
+        assertTrue("设备属性族说明必须仍说「不合并」：$note", note.contains("不合并"))
+        assertTrue("设备属性族说明必须仍说「不能改」：$note", note.contains("不能改"))
+    }
+
+    /**
+     * 读 `core/resources` 的中文文案。
+     *
+     * ⚠ 本模块**没有 Robolectric**（拿不到 `Context`）⇒ 只能直接读源文件。
+     */
+    private fun zhString(key: String): String = stringValue("values-zh-rCN", key)
+
+    /** 读 `core/resources` 的英文文案（默认 `values`）。 */
+    private fun enString(key: String): String = stringValue("values", key)
+
+    private fun stringValue(resDir: String, key: String): String {
+        val text = stringsFile(resDir).readText()
+        val regex = Regex("""<string\s+name="$key"[^>]*>(.*?)</string>""", RegexOption.DOT_MATCHES_ALL)
+        val match = regex.find(text) ?: throw AssertionError("strings.xml（$resDir）里没有键 $key")
+        return match.groupValues[1].trim()
+    }
+
+    /** 从工作目录**向上**找仓库根 ⇒ 不管 IDE / 命令行从哪儿跑都能找到源文件。 */
+    private fun stringsFile(resDir: String): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (dir != null) {
+            val candidate = File(dir, "core/resources/src/main/res/$resDir/strings.xml")
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile
+        }
+        throw AssertionError(
+            "找不到 core/resources/src/main/res/$resDir/strings.xml" +
+                "（工作目录 ${System.getProperty("user.dir")}）",
+        )
     }
 
     // ---------------------------------------------------------------- 当前生效源

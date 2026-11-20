@@ -9,6 +9,7 @@ import com.gohiking.core.database.dao.MarkerDao
 import com.gohiking.core.database.dao.MediaDao
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.dao.RecordingStateDao
+import com.gohiking.core.database.dao.SleepNightDao
 import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.database.dao.TripDao
 import com.gohiking.core.database.entity.BlindWalkEntity
@@ -21,11 +22,13 @@ import com.gohiking.core.database.entity.PlannedLegEntity
 import com.gohiking.core.database.entity.PlannedRouteEntity
 import com.gohiking.core.database.entity.PlannedWaypointEntity
 import com.gohiking.core.database.entity.RecordingStateEntity
+import com.gohiking.core.database.entity.SleepNightEntity
+import com.gohiking.core.database.entity.SleepSegmentEntity
 import com.gohiking.core.database.entity.TrackPointEntity
 import com.gohiking.core.database.entity.TripEntity
 
 /**
- * GoHiking 本地库（PRD 7.1 + DEV §3.1.1 共 12 表）。
+ * GoHiking 本地库（PRD 7.1 + DEV §3.1.1 共 14 表）。
  * 版本 7：
  * - v4（MIGRATION_3_4）：盲步 F-BLIND-16 —— trip 加 walkType 列 + 新增 blind_walk 表；
  * - v5（MIGRATION_4_5）：盲步 F-BLIND-17 —— recording_state 加盲步上下文与播报基准两列（崩溃恢复）。
@@ -35,6 +38,9 @@ import com.gohiking.core.database.entity.TripEntity
  *   （常态采集样本不挂行程，PRD `F-WEAR-25` / `F-WEAR-35`）。
  * - v9（MIGRATION_8_9）：health_sample 补**聚合窗口五列**（`windowStartMs` / `windowEndMs` /
  *   `minValue` / `maxValue` / `sampleCount`，全部可空）—— 落库只存聚合行的前置（PRD `F-WEAR-42`）。
+ * - v10（MIGRATION_9_10）：**新增睡眠两表**（`sleep_night` / `sleep_segment`）——
+ *   睡眠属 `MetricFamily.DEVICE_PROPERTY` ⇒ 现有落库出口会把它整批丢掉 ⇒ 必须独立通道
+ *   （PRD `F-WEAR-44` ㉔）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  *
@@ -42,6 +48,7 @@ import com.gohiking.core.database.entity.TripEntity
  *   `tripId` 可空）**只能走 v8 + MIGRATION_7_8**，**不能回头改 v7**。
  *   改已发布版本的形状 ⇒ 老库的身份哈希对不上 ⇒ Room 启动即抛
  *   "Room cannot verify the data integrity"（**App 启动即崩溃** —— 2026-11-19 真机实测踩过这个坑）。
+ * ⚠ **v9 也已发布** ⇒ 睡眠两表只能**新增**（走 v10 + MIGRATION_9_10）⇒ **不许**改 v9 的形状。
  */
 @Database(
     // N-34：见 MIGRATION_2_3（trip 表加索引）
@@ -58,8 +65,10 @@ import com.gohiking.core.database.entity.TripEntity
         ElevationCacheEntity::class,
         BlindWalkEntity::class,
         HealthSampleEntity::class,
+        SleepNightEntity::class,
+        SleepSegmentEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {
@@ -72,6 +81,7 @@ abstract class GhDatabase : RoomDatabase() {
     abstract fun elevationCacheDao(): ElevationCacheDao
     abstract fun blindWalkDao(): BlindWalkDao
     abstract fun healthSampleDao(): HealthSampleDao
+    abstract fun sleepNightDao(): SleepNightDao
 
     companion object {
         const val NAME = "gohiking.db"

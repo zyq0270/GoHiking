@@ -758,6 +758,246 @@ class MigrationTest {
         db.close()
     }
 
+    /**
+     * MIGRATION_9_10：**新建睡眠两表**（夜 + 段；PRD `F-WEAR-44` ㉔）。
+     *
+     * ⚠ 迁移只做「建表 + 建索引」，不动任何既有表 ⇒ 既有行程必须原样保留。
+     */
+    @Test
+    fun `迁移9到10_既有行程数据保留`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        db.query("SELECT id, name FROM trip").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("t6", c.getString(0))
+            assertEquals("徒步6", c.getString(1))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_9_10：睡眠两表**可写、字段原样读回**。
+     *
+     * ⚠ `stage` **必须是 NULL**（表侧拿不到阶段 ⇒ 不许编一个「浅睡」出来）。
+     */
+    @Test
+    fun `迁移9到10_睡眠两表可写且字段原样读回`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        db.execSQL(
+            "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                "VALUES (20716,1000,2000,1000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+        )
+        db.execSQL(
+            "INSERT INTO sleep_segment (nightId, startMs, endMs, durationMs, stage) " +
+                "VALUES (1,1000,2000,1000,NULL)",
+        )
+
+        db.query(
+            "SELECT localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs FROM sleep_night",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(20716L, c.getLong(0))
+            assertEquals(1000L, c.getLong(1))
+            assertEquals(2000L, c.getLong(2))
+            assertEquals(1000L, c.getLong(3))
+            // ⚠ 时区偏移必须落库（事后改时区也能还原那晚的本地时刻）
+            assertEquals(480, c.getInt(4))
+            assertEquals("WEARABLE|huawei-watch|w1|sleep", c.getString(5))
+            assertEquals("华为手表", c.getString(6))
+            assertEquals(3000L, c.getLong(7))
+        }
+
+        db.query("SELECT nightId, startMs, endMs, durationMs, stage FROM sleep_segment").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1L, c.getLong(0))
+            assertEquals(1000L, c.getLong(1))
+            assertEquals(2000L, c.getLong(2))
+            assertEquals(1000L, c.getLong(3))
+            // ⚠ 阶段可空 ⇒ NULL 合法（表侧拿不到阶段）
+            assertTrue("stage 应为 null（表侧拿不到阶段）", c.isNull(4))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_9_10：**睡眠索引齐全**（Room 命名规则敏感，顺序敏感）。
+     *
+     * ⚠ `sleep_night` 三条：按归属日、**去重键（唯一）**、按入睡时刻；
+     *   `sleep_segment` 一条：按夜查段。
+     */
+    @Test
+    fun `迁移9到10_睡眠索引齐全`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='sleep_night' ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf(
+                "index_sleep_night_fallAsleepAtMs",
+                "index_sleep_night_localDateEpochDay",
+                "index_sleep_night_sourceId_fallAsleepAtMs",
+            ),
+            names,
+        )
+
+        val segNames = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='sleep_segment' ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) segNames += c.getString(0)
+        }
+        assertEquals(listOf("index_sleep_segment_nightId"), segNames)
+        db.close()
+    }
+
+    /**
+     * MIGRATION_9_10：**去重键**是唯一索引 **(来源, 首段起点)**。
+     *
+     * ⚠⚠ **为什么不是「(归属日, 来源)」**：一天可以睡多次（夜里一觉 + 白天补一觉）
+     *   ⇒ 旧键会把**同一天的第二觉整段吞掉**（**数据丢失**）⇒ ⇒ 改成 `(sourceId, fallAsleepAtMs)`。
+     *
+     * ⚠ 两条断言都钉死：
+     * - **同 (来源, 入睡时刻)** ⇒ 撞键（哪怕归属日不同）；
+     * - **同 (归属日, 来源)**、但**入睡时刻不同** ⇒ **不撞键**（补觉要能并存）。
+     */
+    @Test
+    fun `迁移9到10_唯一索引拦重复夜行`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        db.execSQL(
+            "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                "VALUES (20716,1000,2000,1000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+        )
+        var thrown = false
+        try {
+            // ⚠⚠ **归属日不同**、来源相同、入睡时刻相同 ⇒ 照样撞键
+            //   （这正是「(归属日, 来源)」旧键做不到、新键能做到的那一条）
+            db.execSQL(
+                "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                    "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                    "VALUES (20717,1000,2000,1000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+            )
+        } catch (e: Exception) {
+            thrown = true
+        }
+        assertTrue("同一 (来源, 入睡时刻) 不该能插第二行", thrown)
+
+        // ⚠ **同一天、同来源、入睡时刻不同** ⇒ **不撞键**（补觉要能并存 ⇒ 旧键会吞掉它）
+        db.execSQL(
+            "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                "VALUES (20716,20000,21000,1000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+        )
+        db.query("SELECT COUNT(*) FROM sleep_night").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("同一天同来源的两觉都要在（补觉不被吞）", 2, c.getInt(0))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_9_10：**区间重叠**的窗口查询能命中**跨午夜**的夜。
+     *
+     * ⚠ 归属日是「**起始日**」⇒ 23:10 → 07:05 的夜归在 **D-1**
+     *   ⇒ ⇒ 按**归属日**查 D 那天查不到它 ⇒ ⇒ 必须有**区间**读法。
+     * ⚠ 半开区间：`fallAsleepAtMs < windowEndMs AND wakeUpAtMs > windowStartMs`。
+     */
+    @Test
+    fun `迁移9到10_区间窗口能命中跨午夜的夜`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        // ⚠ 一觉 23:10 → 次日 07:05（绝对毫秒；跨午夜 ⇒ 归属日是前一天）
+        db.execSQL(
+            "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                "VALUES (20715,1000,3000,2000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+        )
+
+        // ⚠ 窗口 = [2000, 4000)（与这觉**相交**）⇒ 必须命中
+        db.query(
+            "SELECT COUNT(*) FROM sleep_night " +
+                "WHERE fallAsleepAtMs < 4000 AND wakeUpAtMs > 2000",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("跨午夜的夜必须被区间窗口命中", 1, c.getInt(0))
+        }
+
+        // ⚠ 窗口 = [3000, 4000)（**边界相接** ⇒ 半开区间 ⇒ 不命中）
+        db.query(
+            "SELECT COUNT(*) FROM sleep_night " +
+                "WHERE fallAsleepAtMs < 4000 AND wakeUpAtMs > 3000",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("边界相接不该命中（半开区间）", 0, c.getInt(0))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_9_10：删夜 ⇒ 段被**级联删除**（外键 CASCADE ⇒ 无孤儿段）。
+     */
+    @Test
+    fun `迁移9到10_删夜时段被级联删除`() {
+        helper.createDatabase(dbName, 9).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 10, true, MIGRATION_9_10)
+
+        // SQLite 默认关闭外键约束，测试里显式打开（否则级联行为测不出来）
+        db.execSQL("PRAGMA foreign_keys=ON")
+        db.execSQL(
+            "INSERT INTO sleep_night (localDateEpochDay, fallAsleepAtMs, wakeUpAtMs, totalSleepMs, " +
+                "tzOffsetMinutes, sourceId, sourceName, updatedAtMs) " +
+                "VALUES (20716,1000,2000,1000,480,'WEARABLE|huawei-watch|w1|sleep','华为手表',3000)",
+        )
+        db.execSQL(
+            "INSERT INTO sleep_segment (nightId, startMs, endMs, durationMs, stage) " +
+                "VALUES (1,1000,2000,1000,NULL)",
+        )
+        db.execSQL("DELETE FROM sleep_night WHERE id = 1")
+
+        db.query("SELECT COUNT(*) FROM sleep_segment").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0, c.getInt(0))
+        }
+        db.close()
+    }
+
     private companion object {
         /** v6 的 trip 表列（v6 = v3 列 + walkType + media_index.scanTrusted 无关） */
         const val TRIP_INSERT_V6 =

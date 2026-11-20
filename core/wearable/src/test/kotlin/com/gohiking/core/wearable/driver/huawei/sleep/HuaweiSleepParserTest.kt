@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * **华为表睡眠原始文件解析器 + 日级聚合**的单元测试（**纯 JVM** ⇒ 不需要设备）。
+ * **华为表睡眠原始文件解析器**的单元测试（**纯 JVM** ⇒ 不需要设备）。
  *
  * ## ⭐ 这组测试要钉死什么
  *
@@ -20,9 +20,16 @@ import org.junit.Test
  * | 4 | **TLV 长度宽度**（ACC = u8 / PPG = u16） | 两者互换 ⇒ 失败 |
  * | 5 | **未知 type 跳 1 字节继续** | 改成跳过整条 ⇒ 失败 |
  * | 6 | **长度越界不崩 + 记失败位置** | 去掉越界检查 ⇒ 越界 / 失败 |
- * | 7 | **跨本地午夜按「开始时刻」归属** | 改成按结束时刻 ⇒ **失败** |
- * | 8 | **时区偏移可注入** | 写死偏移 ⇒ **失败** |
- * | 9 | **日志格式纯 ASCII** | 改成中文标点 ⇒ 失败 |
+ * | 7 | **日志格式纯 ASCII** | 改成中文标点 ⇒ 失败 |
+ *
+ * ## ⚠ 为什么本文件**只管字节级解析**（分夜 / 归属日**不在这里**）
+ *
+ * - ⚠ **分夜口径 = 按「时间连通分量」**（生产侧：`SleepNights.groupByConnectedComponent`）
+ *   ⇒ ⇒ 「跨本地午夜」「换时区偏移」「一夜几段」这些**分夜 / 归属日**的不变量
+ *   ⇒ ⇒ 由**生产路径**钉死（`sleepflow/HuaweiSleepCoordinatorTest.kt`）⇒ ⇒ **不在本文件重复**；
+ * - ⚠ 本文件原有的「按本地日期聚合」用例（`HuaweiSleepDay.aggregateByLocalDate` /
+ *   `aggregateForDate`）**已随那两个函数一起删除**（2026-11-20 ⇒ 那两个函数**已无生产调用方**
+ *   ⇒ ⇒ 孤儿代码 ⇒ ⇒ 逐字等价的用例已由生产路径那条测试覆盖）。
  *
  * ## 证据
  *
@@ -81,12 +88,6 @@ class HuaweiSleepParserTest {
 
     /** 2026-11-19T15:10:00Z（= 本地 UTC+8 的 2026-11-19 23:10）。 */
     private val utc2310Local: Long = utcMidnight1119 + 15 * 3600 + 10 * 60
-
-    /** 2026-11-19T16:30:00Z（= 本地 UTC+8 的 2026-11-20 00:30 ⇒ **跨本地午夜**）。 */
-    private val utc1630Local: Long = utcMidnight1119 + 16 * 3600 + 30 * 60
-
-    /** 东八区（分钟）。 */
-    private val tzPlus8: Int = 480
 
     // ------------------------------------------------------------------ ① state：布局
 
@@ -273,90 +274,7 @@ class HuaweiSleepParserTest {
         assertTrue(text.contains("unknownStatusBits=<unknown>"))
     }
 
-    // ------------------------------------------------------------------ ③ 日级聚合
-
-    @Test
-    fun `跨本地午夜的分段按开始时刻归属到那一天`() {
-        // ⚠ 2026-11-19 23:10 → 2026-11-20 07:05（本地 UTC+8）⇒ **跨本地午夜**
-        val segment = SleepStateSegment(
-            startEpochSeconds = utc2310Local,
-            endEpochSeconds = utc2310Local + 28500,
-            unknownFieldA = 0,
-            unknownFieldB = 0,
-        )
-
-        val days = HuaweiSleepDay.aggregateByLocalDate(listOf(segment), tzPlus8)
-
-        assertEquals(1, days.size)
-        // ⚠⚠ **按开始时刻归属** ⇒ 11-19（若改成按结束时刻 ⇒ 会变成 11-20 ⇒ **这条测试会红**）
-        assertEquals("2026-11-19", days[0].localDate.toString())
-        assertEquals("23:10", days[0].fallAsleepLocal.toString().substring(11, 16))
-        assertEquals("07:05", days[0].wakeUpLocal.toString().substring(11, 16))
-    }
-
-    @Test
-    fun `总时长等于各段时长之和`() {
-        val segments = listOf(
-            SleepStateSegment(utcMidnight1119 + 12 * 3600, utcMidnight1119 + 13 * 3600, 0, 0),
-            SleepStateSegment(utc2310Local, utc2310Local + 1800, 0, 0),
-            SleepStateSegment(utc2310Local + 2700, utc2310Local + 4200, 0, 0),
-        )
-
-        val day = HuaweiSleepDay.aggregateByLocalDate(segments, tzPlus8).single()
-
-        assertEquals(3600L + 1800L + 1500L, day.totalSleepSeconds)
-        assertEquals(3, day.segments.size)
-        assertEquals("1h55m", HuaweiSleepLog.formatDuration(day.totalSleepSeconds))
-    }
-
-    @Test
-    fun `醒来次数等于分段数减一`() {
-        val segments = listOf(
-            SleepStateSegment(utcMidnight1119 + 12 * 3600, utcMidnight1119 + 13 * 3600, 0, 0),
-            SleepStateSegment(utc2310Local, utc2310Local + 1800, 0, 0),
-            SleepStateSegment(utc2310Local + 2700, utc2310Local + 4200, 0, 0),
-        )
-
-        val day = HuaweiSleepDay.aggregateByLocalDate(segments, tzPlus8).single()
-
-        assertEquals(2, day.wakeUpCount)
-        assertEquals(3 - 1, day.wakeUpCount)
-        // ⚠ **单段 ⇒ 醒来 0 次**（不是 −1）
-        val single = HuaweiSleepDay.aggregateByLocalDate(segments.take(1), tzPlus8).single()
-        assertEquals(0, single.wakeUpCount)
-    }
-
-    @Test
-    fun `换时区偏移后归属日期与本地时刻随之变化`() {
-        // ⚠ 2026-11-19T16:30Z ⇒ UTC+8 是 **11-20 00:30**；UTC 是 **11-19 16:30**
-        val segment = SleepStateSegment(utc1630Local, utc1630Local + 1800, 0, 0)
-
-        val plus8 = HuaweiSleepDay.aggregateByLocalDate(listOf(segment), tzPlus8).single()
-        val utc = HuaweiSleepDay.aggregateByLocalDate(listOf(segment), 0).single()
-
-        // ⚠⚠ **换偏移 ⇒ 结果跟着变** ⇒ 证明换算**不是写死的**
-        assertEquals("2026-11-20", plus8.localDate.toString())
-        assertEquals("2026-11-19", utc.localDate.toString())
-        assertEquals("00:30", plus8.fallAsleepLocal.toString().substring(11, 16))
-        assertEquals("16:30", utc.fallAsleepLocal.toString().substring(11, 16))
-        assertEquals(tzPlus8, plus8.tzOffsetMinutes)
-        assertEquals(0, utc.tzOffsetMinutes)
-    }
-
-    @Test
-    fun `按本地日期取某一天且没有那天时返回空`() {
-        val segment = SleepStateSegment(utc1630Local, utc1630Local + 1800, 0, 0)
-        val segments = listOf(segment)
-
-        val hit = HuaweiSleepDay.aggregateForDate(segments, tzPlus8, java.time.LocalDate.parse("2026-11-20"))
-        assertNotNull(hit)
-        assertEquals("2026-11-20", hit!!.localDate.toString())
-
-        val miss = HuaweiSleepDay.aggregateForDate(segments, tzPlus8, java.time.LocalDate.parse("2026-11-25"))
-        assertNull(miss)
-    }
-
-    // ------------------------------------------------------------------ ④ 日志格式
+    // ------------------------------------------------------------------ ③ 日志格式
 
     @Test
     fun `日志行格式是纯ASCII可解析`() {
@@ -372,12 +290,10 @@ class HuaweiSleepParserTest {
         )
         assertEquals("parse state=16 seg=1 丢弃=0 | data acc=1 ppg=1 未知type=0", parseLine)
 
-        val day = HuaweiSleepDay.aggregateByLocalDate(state.segments, tzPlus8).single()
-        val dayLine = HuaweiSleepLog.daySummaryLine(day)
-        assertEquals("day=2026-11-19 入睡=23:10 醒来=07:05 总时长=7h55m 分段=1", dayLine)
-
         // ⚠⚠ **不许出现中文标点**（grep / 切分都靠这个）
-        listOf(parseLine, dayLine).forEach { line ->
+        //   ⚠ 「夜」那一行（`day=…`）的**逐字**断言在 `HuaweiSleepAdapterTest`
+        //   （⚠ 那一行走的是**生产路径**：协调器 ⇒ 连通分量分夜 ⇒ 统一结构）。
+        listOf(parseLine).forEach { line ->
             assertFalse(line.contains("："))
             assertFalse(line.contains("，"))
             assertFalse(line.contains("（"))

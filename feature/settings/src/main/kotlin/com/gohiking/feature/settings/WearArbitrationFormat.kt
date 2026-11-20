@@ -4,6 +4,7 @@ import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.ArbitrationRule
 import com.gohiking.core.wearable.arbitration.ArbitrationStrategy
 import com.gohiking.core.wearable.arbitration.Granularity
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SourcePreference
 
 /**
@@ -44,6 +45,58 @@ object WearArbitrationFormat {
         ArbitrationStrategy.EXCLUSIVE -> CoreR.string.wear_arb_strategy_exclusive
         ArbitrationStrategy.PER_DEVICE -> CoreR.string.wear_arb_strategy_per_device
     }
+
+    /**
+     * **逐行**显示用的策略文案（数据类 × 策略 ⇒ 文案）。
+     *
+     * ⚠⚠ **睡眠是唯一的特例**（所有者裁定 2026-11-20）：睡眠**不进数值仲裁**
+     *   ⇒ 走**区间仲裁**（`domain.mergeSleepNights`：区间切片 + 逐片择优 ⇒ 多源可融合）
+     *   ⇒ 睡眠那一行的策略字段是**历史占位**（`EXCLUSIVE` 没人读）。
+     *   ⚠ **为什么不能显示「只用第一个来源」**：`EXCLUSIVE` 语义 = **只认一个源**
+     *   ⇒ **会把第二个来源的睡眠整段丢掉** ⇒ 那正是睡眠**不能**走数值仲裁的原因
+     *   ⇒ ⇒ 显示它会**误导用户**（听起来像睡眠只取一个源）。
+     *
+     * ⚠ **取值行只留「口径」**（「不在此设置」那层意思**移到下方说明行** ⇒ 那里是整句、有空间）
+     *   ⇒ 且取值必须**短**（见 [SLEEP_VALUE_MAX_CHARS]）⇒ 否则窄屏会被截断。
+     *
+     * ⚠ **其余数据类（心率 / 血氧 / 步数 …）一字不改** ⇒ 仍走 [strategyLabelRes]。
+     */
+    fun strategyLabelRes(metric: MetricClass, strategy: ArbitrationStrategy): Int =
+        if (metric == MetricClass.SLEEP) {
+            CoreR.string.wear_arb_strategy_sleep_fixed
+        } else {
+            strategyLabelRes(strategy)
+        }
+
+    /**
+     * 睡眠行取值文案的**字数上限**（中文）。
+     *
+     * ⚠ 取值行的右列只有约 **50% 宽** + `maxLines = 1` + `TextOverflow.Ellipsis`
+     *   ⇒ 中文取值**超长会被截断**（「睡眠按时间段合并多来…」）⇒ ⇒ 12 字以内才装得下。
+     *   ⇒ **钉死这个上限**，别再往后加字；「不在此设置」那层意思放**说明行**。
+     */
+    const val SLEEP_VALUE_MAX_CHARS: Int = 12
+
+    /** 睡眠行取值文案**装不装得下**（≤ [SLEEP_VALUE_MAX_CHARS] 字 ⇒ 窄屏不会被截断）。 */
+    fun sleepValueFits(text: String): Boolean = text.length <= SLEEP_VALUE_MAX_CHARS
+
+    /**
+     * **只读行下方**的说明文案（设备属性族 ⇒ 「为什么不能改」）。
+     *
+     * ⚠⚠ **睡眠是唯一的特例**：它属设备属性族，但睡眠恰恰**按时间段合并多来源**
+     *   ⇒ 用设备属性族那条（「每台设备各显示各的，**不合并**，也不能改。」）会与上一行
+     *     「按时间段合并」**自相矛盾**（同一屏上两句打架）⇒ ⇒ 睡眠**单独一条**说明。
+     *   ⇒ 睡眠那条必须同时讲清：**按时间段合并多来源**（不走这里的数值仲裁）+
+     *     **所以这里的选项对它没有意义、也改不了**。
+     *
+     * ⚠ **电量 / 设备信息继续用设备属性族那条**（对它们是**准确**的 ⇒ 一个字都不改）。
+     */
+    fun readOnlyNoteRes(metric: MetricClass): Int =
+        if (metric == MetricClass.SLEEP) {
+            CoreR.string.wear_arb_sleep_note
+        } else {
+            CoreR.string.wear_arb_device_property_note
+        }
 
     /**
      * 融合策略的**说明文案**（非融合策略 ⇒ **null** ⇒ 界面**不显示**那一行）。

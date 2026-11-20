@@ -32,4 +32,56 @@
 
     <!-- Hilt 不可用（Preview / 非 App 环境）时的降级说明 -->
     <string name="health_unavailable">Health data is unavailable</string>
+
+    <!--
+      睡眠（PRD F-WEAR-44 ㉔ / ㉗：统一睡眠结构 + 睡眠图表形态）。
+      ⚠ 只放「本页独有」的文案；指标名 / 单位 / 「无数据」等仍在 core:resources（全仓唯一出处）。
+      ⚠ 睡眠在健康页上**与其它指标同构**（一行指标 + 下面挂一张图）⇒ 没有独立区块标题。
+    -->
+
+    <!-- 大字时长的量词（⚠ 指标行的值 = 「8 小时 49 分钟」；⚠ 数字与量词分开放） -->
+    <string name="health_sleep_unit_hours">h</string>
+    <string name="health_sleep_unit_minutes">min</string>
+
+    <!-- 两端标注：「入睡 23:44」/「醒来 08:56」（⚠ 时刻由代码格式化后填进来） -->
+    <string name="health_sleep_fall_asleep">Fell asleep %1$s</string>
+    <string name="health_sleep_wake_up">Woke up %1$s</string>
+
+    <!-- 四个睡眠阶段的图例名（⚠ 顺序由代码定：深睡打头） -->
+    <string name="health_sleep_stage_deep">Deep</string>
+    <string name="health_sleep_stage_light">Light</string>
+    <string name="health_sleep_stage_rem">REM</string>
+    <string name="health_sleep_stage_awake">Awake</string>
+
+    <!--
+      "Not available" suffix (⚠ owner ruling: REM stays in the legend, but its swatch is greyed out
+      and the label says it is not available).
+      ⚠⚠ Whether it is greyed is decided **by the data** ⇒ a future REM source lights it up automatically.
+    -->
+    <string name="health_sleep_stage_unavailable_suffix"> (not available)</string>
+
+    <!--
+      Where the stages come from (⚠ owner ruling: the stages are **computed locally**, not official
+      data ⇒ one short line has to say so).
+      ⚠ Coexists with "Stage data not provided" without clashing (one is about the data,
+      the other about the source).
+    -->
+    <string name="health_sleep_stage_locally_computed">Stages computed locally</string>
+
+    <!--
+      降级形态：这一晚没有睡眠阶段（⚠ 华为表侧拿不到阶段 ⇒ 只给区间）。
+      ⚠ 这句是**必须有的** —— 不写就等于让用户以为灰带是某个阶段。
+    -->
+    <string name="health_sleep_stage_note_none">Stage data not provided</string>
+    <string name="health_sleep_stage_note_partial">Stage data not provided for part of the night</string>
+
+    <!--
+      Empty-state placeholder: no sleep intervals for that night (⚠ a normal state, not a failure).
+      ⚠ This is **not** a duplicate of the row's "No data":
+      the row says the **status** (this metric has no number right now),
+      this one says **what shows up and when**
+      ⇒ ⚠ and it must **not promise "stages"** — the watch side may never provide them
+      (closed-source libCPC.so) ⇒ ⇒ "sleep records" only ⇒ no misleading.
+    -->
+    <string name="health_sleep_empty_hint">Sleep records will appear after the device syncs</string>
 </resources>

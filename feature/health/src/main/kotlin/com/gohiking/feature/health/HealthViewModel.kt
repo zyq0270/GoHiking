@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.data.sleep.SleepRepository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
@@ -17,11 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /**
  * 健康页（P-25 / `F-WEAR-36`）的界面状态。
@@ -72,6 +75,20 @@ data class HealthUiState(
  */
 class HealthViewModel(
     private val repo: HealthRepository,
+    /**
+     * **睡眠仓储**（⚠ 可空 ⇒ Hilt 不可用 / 没绑定时**降级成「无数据」**，不崩）。
+     *
+     * ⚠ 睡眠走**独立通道**（表 `sleep_night` / `sleep_segment` ⇒ 装不下「一夜多段」）
+     * ⇒ ⇒ 这里只依赖**接口**（与 [repo] 同款：feature 不碰实现）。
+     */
+    private val sleepRepository: SleepRepository? = null,
+    /**
+     * **「当前时区偏移（分钟）」的注入口**（⚠ **必填注入** ⇒ 不在业务逻辑里读系统默认时区）。
+     *
+     * ⚠ 默认值 = 仓库既有的取法（见 [currentLocalTzOffsetMinutes]）
+     * ⇒ ⇒ 调用点不用改（⚠ 但**测试可以换偏移** ⇒ 单测确定）。
+     */
+    private val currentTzOffsetMinutes: () -> Int = ::currentLocalTzOffsetMinutes,
 ) : ViewModel() {
 
     /**
@@ -229,6 +246,51 @@ class HealthViewModel(
             initialValue = HealthUiState(),
         )
 
+    /**
+     * **某个日期的睡眠**（= 那个窗口里**归到这一天**的所有段觉；没有 ⇒ `null`）。
+     *
+     * ## ⚠⚠ 读口径：**窗口 → 融合 → 按「醒来时刻」归属**（所有者裁定 2026-11-20）
+     *
+     * - ⚠⚠ **不是**「按归属日取当天那一夜」：睡眠**跨本地午夜**（23:10 → 07:05）
+     *   ⇒ ⇒ 按归属日过滤**永远读不到**昨夜的那一觉；
+     * - ⚠⚠ **不是**「同一天多条夜 ⇒ 择一」（⚠ 旧口径按「最新落库」择一 ⇒ **第二个来源整段被丢掉**
+     *   ⇒ ⇒ 与「不冲突各按各的 / 冲突深睡优先」**直接冲突**）；
+     * - ⇒ ⇒ **读一个时间窗** ⇒ **区间融合** ⇒ **按「醒来时刻落在哪天」归属**
+     *   ⇒ ⇒ 夜间觉（23:10(D-1) → 07:05(D)）与白天补觉（13:00 → 14:00）**都归 D**。
+     *
+     * ## ⚠⚠ 窗口 = `[D-1 本地零点, D+1 本地零点)`
+     *
+     * ⚠ 为什么是**两天宽**：昨夜开始的那一觉（23:10(D-1) → 07:05(D)）**起点在 D-1**
+     * ⇒ ⇒ 窗口只覆盖 D 的话**读不到它** ⇒ ⇒ 往前多取一天；
+     * ⚠ 而「23:10(D) → 07:05(D+1)」**也在**窗口里（⚠ 但它**归 D+1** ⇒ D 这一页不显示它）。
+     *
+     * ## ⚠⚠ 「当前选中日期」就是**传进来的这个 `date`**
+     *
+     * - 健康页按天分页（⚠ 页面上的每一天 = 一个 `HealthDayGroup.day`）
+     *   ⇒ ⇒ 界面把**当前那一页的日期**传进来（见 `HealthScreen` 的 `DayPage`）⇒ **不猜**。
+     *
+     * ## ⚠ 为什么用**观察流**（而不是一次性读）
+     *
+     * ⚠ 这是**仓储的观察流**（⚠ 库一变就重新发射）⇒ ⇒ **落库完成后这一页自动刷新**
+     * （⚠ 不用退出去重进页面）；⚠ **库为空 ⇒ 空列表 ⇒ 空态**（⚠ 不崩、也不假装有数据）。
+     *
+     * @param date 当前选中那一页的日期（= 要归属的那一天）。
+     * @return 那一页的睡眠界面模型；**没有归到这一天的段觉 ⇒ `null`**（⇒ 界面显示「无数据」+ 空态占位）。
+     */
+    fun sleepFor(date: LocalDate): Flow<SleepDayUiModel?> {
+        val repository = sleepRepository
+        // ⚠ 没有仓储 ⇒ 恒为「无数据」（⚠ 不崩、也不假装有数据）
+        if (repository == null) return flowOf(null)
+        // ⚠⚠ **当前偏移只取一次** ⇒ 窗口两端与归属判定用**同一个**偏移
+        //   （⚠ 混用两个偏移 ⇒ 边界那一夜会同时落到两天 ⇒ 界面会跳）
+        val tzOffsetMinutes = currentTzOffsetMinutes()
+        // ⚠ **窗口 = `[D-1 本地零点, D+1 本地零点)`**（⚠ 往前多取一天 ⇒ 才读得到昨夜那一觉）
+        val windowStartMs = sleepLocalMidnightMsOf(date.minusDays(1), tzOffsetMinutes)
+        val windowEndMs = sleepLocalMidnightMsOf(date.plusDays(1), tzOffsetMinutes)
+        return repository.observeNightsOverlapping(windowStartMs, windowEndMs)
+            .map { records -> sleepDayUiModelOfWindow(records, date, tzOffsetMinutes) }
+    }
+
     private companion object {
         /**
          * 订阅停止后的保留窗口：底部 Tab 来回切（进出组合）时不重新挂流、也不丢已收敛的步数。
@@ -263,3 +325,27 @@ class HealthViewModel(
         )
     }
 }
+
+/**
+ * **当前（手机）时区偏移（分钟）** —— 仓库既有的取法（睡眠读路径的**注入口默认值**）。
+ *
+ * ## ⚠⚠ 为什么沿用这一份（**不自己造一个**）
+ *
+ * 【实证】睡眠链路**写侧**算「这一夜的偏移」时用的就是它
+ * —— `core/wearable/.../driver/huawei/HuaweiHealthDriver.kt`：
+ * `java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000`
+ * ⇒ ⇒ **读侧与写侧同一个取法** ⇒ ⇒ 今晚落库时记下的偏移 = 今晚读侧算窗口时用的偏移
+ * （⚠ 同一个口径 ⇒ 不会打架）。
+ *
+ * ## ⚠⚠ 为什么必须是「**分钟**」
+ *
+ * ⚠ 整条睡眠链路用的都是**分钟**（`SleepNightRecord.tzOffsetMinutes` /
+ * `mergeSleepNights` / `SleepNights.zoneOffsetOf`）⇒ ⇒ 这里也必须是分钟
+ * ⇒ ⇒ **绝不**自己写 `ZoneId.systemDefault()`（⚠ 那给出的是一个「区域」而不是「那一刻的偏移」，
+ * 且单位对不上 ⇒ 窗口与归属会算错）。
+ *
+ * ⚠ **边界**：真正需要确定性的地方（窗口两端 / 归属判定）都走 [HealthViewModel] 的**注入口**
+ * ⇒ ⇒ 单测可以换偏移 ⇒ 结果确定。
+ */
+private fun currentLocalTzOffsetMinutes(): Int =
+    java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000

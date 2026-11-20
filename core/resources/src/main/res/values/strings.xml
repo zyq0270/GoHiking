@@ -880,6 +880,11 @@
     <string name="wear_arb_strategy_min_fuse">Min of all sources</string>
     <string name="wear_arb_strategy_exclusive">Only the first source</string>
     <string name="wear_arb_strategy_per_device">One value per device</string>
+    <!-- 睡眠行的专属文案：⚠ 睡眠**不进数值仲裁**（走区间仲裁 mergeSleepNights）
+         ⇒ 显示「只用第一个来源」会误导用户（听起来像睡眠只取一个源）⇒ 换成这一条。
+         ⚠ 取值行右列只有约 50% 宽 + maxLines=1 ⇒ 文案必须**短**（会被截断）；
+           「不在此设置」那层意思**移到下方说明行**（整句、有空间）⇒ 取值行只留「口径」。 -->
+    <string name="wear_arb_strategy_sleep_fixed">Merged by time range</string>
     <string name="wear_arb_strategy_median_note">Fusion takes the median of the sources, never an average. With a single source it works like “first source with data”.</string>
     <string name="wear_arb_strategy_max_note">Fusion takes the largest value across sources; useful when one source reports nothing (e.g. the phone is not on your wrist).</string>
     <string name="wear_arb_strategy_min_note">Fusion takes the smallest value across sources — the most conservative one.</string>
@@ -906,6 +911,10 @@
     <string name="wear_arb_reset_all">Restore all defaults</string>
     <string name="wear_arb_reset_all_confirm">Restore every arbitration setting — both scenarios — to its default?</string>
     <string name="wear_arb_device_property_note">Each device shows its own value and values are never merged, so this cannot be changed.</string>
+    <!-- 睡眠行的**专属**说明：⚠ 设备属性族那条说「never merged」⇒ 对睡眠是**错的**
+         （睡眠恰恰**按时间段合并多来源**）⇒ 同屏两句会**自相矛盾** ⇒ 睡眠单独一条。
+         ⚠ 电量 / 设备信息**继续用**上面那条（对它们是**准确**的 ⇒ 一个字都不改）。 -->
+    <string name="wear_arb_sleep_note">Sleep is merged by time range across sources and does not go through the value arbitration on this screen, so these options do not apply to it and cannot be changed.</string>
     <string name="wear_arb_choice_title">%1$s · %2$s</string>
     <!-- 息屏提示（PRD F-WEAR-48：表息屏 ⇒ 业务命令不回包 ⇒ 界面要告诉用户去点亮屏幕） -->
     <string name="wear_wakeup_notice_title">Turn on the watch screen</string>

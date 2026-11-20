@@ -878,6 +878,11 @@
     <string name="wear_arb_strategy_min_fuse">取所有来源的最小值</string>
     <string name="wear_arb_strategy_exclusive">只用第一个来源</string>
     <string name="wear_arb_strategy_per_device">每台设备各出各的</string>
+    <!-- 睡眠行的专属文案：⚠ 睡眠**不进数值仲裁**（走区间仲裁 mergeSleepNights）
+         ⇒ 显示「只用第一个来源」会误导用户（听起来像睡眠只取一个源）⇒ 换成这一条。
+         ⚠ 取值行右列只有约 50% 宽 + maxLines=1 ⇒ 中文取值必须 **≤ 12 字**（会被截断）；
+           「不在此设置」那层意思**移到下方说明行**（整句、有空间）⇒ 取值行只留「口径」。 -->
+    <string name="wear_arb_strategy_sleep_fixed">睡眠按时间段合并</string>
     <string name="wear_arb_strategy_median_note">融合取中位数，不做平均；只有一个来源时等同于按优先级取。</string>
     <string name="wear_arb_strategy_max_note">融合取所有来源里的最大值；适合某个来源不报数（例如手机没戴在手腕上）的情况。</string>
     <string name="wear_arb_strategy_min_note">融合取所有来源里的最小值，取最保守的那个。</string>
@@ -904,6 +909,10 @@
     <string name="wear_arb_reset_all">恢复全部缺省</string>
     <string name="wear_arb_reset_all_confirm">把两套场景的仲裁设置全部恢复成缺省值？</string>
     <string name="wear_arb_device_property_note">每台设备各显示各的，不合并，也不能改。</string>
+    <!-- 睡眠行的**专属**说明：⚠ 上面设备属性族那条说「不合并」⇒ 对睡眠是**错的**
+         （睡眠恰恰**按时间段合并多来源**）⇒ 同屏两句会**自相矛盾** ⇒ 睡眠单独一条。
+         ⚠ 电量 / 设备信息**继续用**上面那条（对它们是**准确**的 ⇒ 一个字都不改）。 -->
+    <string name="wear_arb_sleep_note">睡眠按时间段合并多个设备的数据，不走这里的数值仲裁，所以这里的选项对它没有意义，也改不了。</string>
     <string name="wear_arb_choice_title">%1$s · %2$s</string>
     <!-- 息屏提示（PRD F-WEAR-48：表息屏 ⇒ 业务命令不回包 ⇒ 界面要告诉用户去点亮屏幕） -->
     <string name="wear_wakeup_notice_title">请点亮手表屏幕</string>

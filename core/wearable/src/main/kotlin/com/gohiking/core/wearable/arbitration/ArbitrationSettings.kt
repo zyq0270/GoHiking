@@ -9,6 +9,10 @@ package com.gohiking.core.wearable.arbitration
  * 用户在「设置 → 健康设备 → 数据仲裁」里改的每一项，最终都落成一条 [ArbitrationOverride]
  * ⇒ 再由 [resolveArbitrationConfig] 解析成某个场景下的 [EffectiveArbitrationConfig]。
  *
+ * ## ⚠ 哪些东西**不可改**
+ *
+ * - **设备属性族**（电量 / 设备信息 / 睡眠）⇒ 不可编辑（[ArbitrationOverride.isApplicable]）。
+ *
  * ## 为什么放在仲裁层（而不是界面层）
  *
  * D-115 ①：颗粒度落在**仲裁出口**上 ⇒ `选源 → 按窗口聚合 → 输出` 是**同一条链路**，

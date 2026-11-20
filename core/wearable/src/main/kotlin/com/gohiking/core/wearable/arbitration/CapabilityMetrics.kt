@@ -23,6 +23,12 @@ import com.gohiking.core.wearable.domain.HealthCapability
  * `BATTERY` / `DEVICE_INFO` 的缺省策略是 `PER_DEVICE` ⇒ **不混算、不回退**、每台设备各出各的
  * （「手表没电 ≠ 戒指有电」⇒ 跨设备回退等于谎报）。它们**能**映射到数据类，但**不作为样本落库**
  * （设备状态不是行程数据，F-WEAR-09）。
+ *
+ * ## 睡眠（映射**保留**，但**不进数值仲裁**）
+ *
+ * ⚠ `HealthCapability.SLEEP` ⇄ `MetricClass.SLEEP` 的映射**保留** —— 睡眠有自己的通道
+ *   （`sleep_night` / `sleep_segment` 两表 + `SleepRepository`；区间仲裁 `domain.mergeSleepNights`）
+ *   ⇒ 但**数值仲裁完全不碰它** ⇒ 数值仲裁的落库出口**不会**产出睡眠样本。
  */
 fun HealthCapability.toMetricClass(): MetricClass? = when (this) {
     HealthCapability.HEART_RATE -> MetricClass.HEART_RATE
@@ -109,6 +115,11 @@ val MetricClass.deviceChannel: String? get() = when (this) {
  * 该数据类是不是**设备属性**（[MetricFamily.DEVICE_PROPERTY]）。
  *
  * ⇒ **不混算、不回退**（每台设备各出各的）；也不作为样本落库。
+ *
+ * ⚠⚠ **睡眠是这一族唯一的例外**：睡眠**恰恰要跨来源合并** ⇒ 它走**区间仲裁**
+ *   （`domain.mergeSleepNights`）、**不进数值仲裁** ⇒ 本扩展对睡眠**不成立**
+ *   （它压根没进这条通道）；睡眠「不进数值仲裁落库」的原因仍是
+ *   「睡眠是一夜多段 ⇒ 装不下 `health_sample` 的标量形状」（独立通道）。
  */
 val MetricClass.isDeviceProperty: Boolean get() = family == MetricFamily.DEVICE_PROPERTY
 
@@ -118,6 +129,10 @@ val MetricClass.isDeviceProperty: Boolean get() = family == MetricFamily.DEVICE_
  * ⚠ 设备属性族（电量 / 设备信息 / 睡眠）的策略是**语义**而不是**偏好**
  *   ⇒ 它们的「不合并、不回退」不是可调项 ⇒ 界面挡住，**模型层也挡住**
  *   （否则手改持久化就能让电量跨设备回退 ⇒ 谎报）。
+ *
+ * ⚠ **睡眠**被挡在这里还有一层原因：它**不进数值仲裁**（走区间仲裁）
+ *   ⇒ 数值仲裁的那些旋钮（策略 / 优先级 / 滞回 / 融合）**对它没有意义**
+ *   ⇒ 给用户一个能改的假选项 = 界面在骗人。
  *
  * @see ArbitrationOverride.isApplicable 覆盖生效前的同一道闸门。
  */

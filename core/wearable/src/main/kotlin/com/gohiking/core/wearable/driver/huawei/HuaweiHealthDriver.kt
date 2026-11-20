@@ -16,10 +16,12 @@ import com.gohiking.core.wearable.driver.HealthDriver
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.ble.ConnectTimeouts
 import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
-import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepData
-import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepDay
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepLog
-import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepState
+import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepCoordinator
+import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepRequest
+import com.gohiking.core.wearable.driver.huawei.sleepflow.SleepNightSink
+import com.gohiking.core.wearable.domain.SleepNight
+import com.gohiking.core.wearable.sleep.SleepDiagnosticsReport
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import timber.log.Timber
@@ -80,6 +82,14 @@ class HuaweiHealthDriver(
      *   ⇒ **进 App 私有目录**（不用外部存储权限 ⇒ 不用申请权限）。
      */
     private val fileOutputDir: File? = null,
+    /**
+     * **睡眠夜的出口**（`core:wearable` → `core:data` 的**唯一**通道）。
+     *
+     * ⚠⚠ **依赖方向**：驱动**不许** import `core:data`（方向是 `core:data → core:wearable`）
+     *   ⇒ ⇒ 驱动只把夜**交出去**，由数据层接住并落库（实现见 `core/data/impl/sleep/SleepRepositorySink.kt`）；
+     * ⚠ **默认空出口**（什么都不做）⇒ 单测 / 不想落库时用它。
+     */
+    private val sleepSink: SleepNightSink = SleepNightSink.NONE,
 ) : HealthDriver {
 
     /**
@@ -90,6 +100,7 @@ class HuaweiHealthDriver(
         @ApplicationContext context: Context,
         credentialSource: DeviceCredentialSource,
         deviceInfoHub: HuaweiDeviceInfoHub,
+        sleepSink: SleepNightSink,
     ) : this(
         channelFactory = HuaweiChannelFactory.rfcomm(context),
         localIdentityProvider = { HuaweiLocalIdentity.of(context) },
@@ -99,6 +110,8 @@ class HuaweiHealthDriver(
         deviceInfoHub = deviceInfoHub,
         // ⚠ 睡眠文件等**原始字节**落在 App 私有目录（**不用外部存储权限**）
         fileOutputDir = File(context.filesDir, FILE_OUTPUT_DIR_NAME),
+        // ⚠ 睡眠夜的出口（**数据层实现** ⇒ 驱动只管交出去）
+        sleepSink = sleepSink,
     )
 
     override val vendorId: String = VENDOR_ID
@@ -310,9 +323,9 @@ class HuaweiHealthDriver(
                 }
                 // ⚠⭐⭐ **解析睡眠原始文件**（2026-11-20 新增）⇒ 打两行**自证日志**。
                 //
-                // ## ⚠⚠ 这一版**只取证与自证**（PRD 红线）
+                // ## ⚠⚠ **只落「区间」**（阶段恒 null ⇒ 不编数据）+ ⭐ **打诊断表**（明天标定用）
                 //
-                // - **不落库**（不写数据库）、**不上界面**（不改 UI）；
+                // - ⚠⭐ **落库**（`SleepNightSink` ⇒ 数据层写库）、**不上界面**（不改 UI）；
                 // - ⚠⚠ **绝不**声明 `HealthCapability.SLEEP` —— 文件能不能取到、
                 //   解析结果对不对**都还没真机验证过** ⇒ 声明它就是**谎报能力**；
                 // - ⚠ **不判定睡眠阶段**（官方用闭源 `libCPC.so` 从 PPG + 加速度算
@@ -324,16 +337,23 @@ class HuaweiHealthDriver(
                     val stateBytes = sleepFileBytes[HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE]
                     val dataBytes = sleepFileBytes[HuaweiFileTransfer.FILE_TYPE_SLEEP_DATA]
                     if (stateBytes != null || dataBytes != null) {
-                        val stateResult = if (stateBytes != null) {
-                            HuaweiSleepState.parseSleepState(stateBytes)
-                        } else {
-                            null
-                        }
-                        val dataResult = if (dataBytes != null) {
-                            HuaweiSleepData.parseSleepData(dataBytes)
-                        } else {
-                            null
-                        }
+                        // ⚠ **时区偏移**（手机当前的本地偏移）—— **注入**给协调器
+                        //   ⇒ ⇒ 协调器内部**不读系统默认时区**（⇒ 单测可换偏移）。
+                        val tzOffsetMinutes =
+                            java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+                        // ⚠⭐⭐ **协调器**（2026-11-20 接通落库）：原始字节 ⇒ 几夜 + 诊断表。
+                        //   ⚠ **解析只有一处**（协调器里解析）⇒ 真机与离线标定台走**同一条路**。
+                        val flow = HuaweiSleepCoordinator.coordinate(
+                            HuaweiSleepRequest(
+                                stateBytes = stateBytes,
+                                dataBytes = dataBytes,
+                                tzOffsetMinutes = tzOffsetMinutes,
+                                deviceId = session.device.deviceId,
+                                sourceName = session.device.modelName,
+                            ),
+                        )
+                        val stateResult = flow.state
+                        val dataResult = flow.data
                         Timber.i(
                             "wearable.huawei.sleep %s",
                             HuaweiSleepLog.parseSummaryLine(
@@ -363,23 +383,25 @@ class HuaweiHealthDriver(
                         if (detailLine != null) {
                             Timber.i("wearable.huawei.sleep %s", detailLine)
                         }
-                        // ⚠ **时区偏移可注入**（聚合层只认一个固定偏移）⇒ 这里给**手机当前的本地偏移**
-                        val tzOffsetMinutes =
-                            java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
-                        val days = if (stateResult != null) {
-                            HuaweiSleepDay.aggregateByLocalDate(stateResult.segments, tzOffsetMinutes)
-                        } else {
-                            emptyList()
+                        // ⚠⭐ **每一夜一行**（2026-11-21 真机自证要靠它核对）
+                        for (night in flow.nights) {
+                            // ⚠⭐ **统一睡眠结构**（2026-11-20，PRD `F-WEAR-44` ㉔）
+                            //   ⇒ 表侧也组装成**共用结构** ⇒ 界面只认一套
+                            //   （戒指侧接上阶段时 ⇒ 同一套组件直接出彩色台阶）。
+                            //   ⚠⚠ **阶段恒为 null**（阶段判定在闭源 `libCPC.so` 里 ⇒ 拿不到 ⇒ **不编**）。
+                            Timber.i(
+                                "wearable.huawei.sleep %s",
+                                HuaweiSleepLog.daySummaryLine(night, tzOffsetMinutes),
+                            )
                         }
-                        for (day in days) {
-                            Timber.i("wearable.huawei.sleep %s", HuaweiSleepLog.daySummaryLine(day))
-                        }
+                        logSleepDiagnostics(flow.diagnostics)
+                        persistSleepNights(flow.nights, tzOffsetMinutes)
                     }
                 } catch (e: CancellationException) {
                     // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
                     throw e
                 } catch (e: Exception) {
-                    // ⚠ **解析挂了也不阻断连接**（这一版只是取证 ⇒ 失败就记日志）
+                    // ⚠ **解析 / 落库挂了也不阻断连接**（⇒ 失败就记日志 ⇒ 连接照常返回）
                     Timber.w(e, "wearable.huawei.fail 睡眠文件解析失败（不阻断连接）")
                 }
             } else {
@@ -433,6 +455,67 @@ class HuaweiHealthDriver(
             channel.close()
             Timber.w(e, "wearable.huawei.fail 握手失败")
             throw e
+        }
+    }
+
+    /**
+     * ⭐⭐ **打诊断表**（**逐分钟**；明天真机标定就靠它）。
+     *
+     * ## ⚠ 为什么**一行一行打**
+     *
+     * - `Timber.i(msg, args)` 走 `String.format` ⇒ **一条超长消息会被 logcat 截断**
+     *   ⇒ ⇒ 整张表塞进一条 ⇒ **后面的行全丢了**；
+     * - ⇒ ⇒ **按行打**（每行都很短 ⇒ 一行都不丢 ⇒ 明天 `adb logcat` 直接能看）。
+     *
+     * ## ⚠ 日志的 tag 必须是 `HuaweiHealthDriver`
+     *
+     * - `Timber` 的 tag 取「调用栈里第一个非 timber 帧」⇒ **本方法是本类的私有方法**
+     *   ⇒ ⇒ tag = `HuaweiHealthDriver` ⇒ `adb logcat -s HuaweiHealthDriver:V` 抓得到。
+     *
+     * @param report 诊断报告（**null** = 没出表 ⇒ 什么都不打）。
+     */
+    private fun logSleepDiagnostics(report: SleepDiagnosticsReport?) {
+        val text = report?.text ?: return
+        for (line in text.lineSequence()) {
+            Timber.i("wearable.huawei.diag %s", line)
+        }
+    }
+
+    /**
+     * ⭐⭐ **把夜交出去**（⇒ 数据层落库；PRD `F-WEAR-44` ㉔）。
+     *
+     * ## ⚠⚠ **驱动不碰数据库**（依赖方向）
+     *
+     * - 依赖方向是 `core:data → core:wearable` ⇒ ⇒ 驱动**只把夜交出去**
+     *   ⇒ ⇒ 落库由 [SleepNightSink] 的实现（`core/data/impl/sleep/SleepRepositorySink.kt`）做。
+     *
+     * ## ⚠ **落库失败绝不阻断连接**
+     *
+     * - 数据库出问题（磁盘满 / 迁移失败）⇒ ⇒ **连接照常返回**（⇒ 用户还能看历史数据）；
+     * - ⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉。
+     *
+     * @param nights 这一批夜（**空 ⇒ 什么都不做**）。
+     * @param tzOffsetMinutes 落库时的**时区偏移**（⇒ 随夜一起存下来）。
+     */
+    private suspend fun persistSleepNights(nights: List<SleepNight>, tzOffsetMinutes: Int) {
+        if (nights.isEmpty()) {
+            Timber.i("wearable.huawei.sleep 没有可落库的夜（解析结果为空）")
+            return
+        }
+        try {
+            sleepSink.onNights(nights, tzOffsetMinutes)
+            Timber.i(
+                "wearable.huawei.sleep 落库：夜数=%d 来源=%s 偏移=%d",
+                nights.size,
+                nights.first().sourceId,
+                tzOffsetMinutes,
+            )
+        } catch (e: CancellationException) {
+            // ⚠⚠ **取消必须原样透传**（不是「超时」）⇒ 绝不当成失败吞掉
+            throw e
+        } catch (e: Exception) {
+            // ⚠ **落库失败不阻断连接**（⇒ 连接照常返回 ⇒ 界面还能看历史数据）
+            Timber.w(e, "wearable.huawei.fail 睡眠落库失败（不阻断连接）")
         }
     }
 

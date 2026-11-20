@@ -24,9 +24,12 @@ import com.gohiking.core.wearable.session.HealthSamplingPolicy
  *
  * ## 口径
  *
- * - **只收健康指标**（白名单，见 [PERSISTABLE_CAPABILITIES]）：心率 / 血氧 / 体温 / 压力 / 睡眠 / 步数。
+ * - **只收健康指标**（白名单，见 [PERSISTABLE_CAPABILITIES]）：心率 / 血氧 / 体温 / 压力 / 步数。
  *   电量、型号等**设备状态**不落库（记录页的设备卡片实时显示即可，F-WEAR-09）——
  *   健康样本表的语义收敛为「健康指标」，否则导出的 health 段会出现用户看不到、也不解释的行。
+ * - ⚠⚠ **睡眠不在白名单里**（红线）：睡眠走**独立通道**（`sleep_night` / `sleep_segment` 两表
+ *   + `SleepRepository`）⇒ ⇒ `health_sample` 的形状是「能力 + 窗口 + 标量值」，
+ *   **装不下「一夜多段」**（睡眠一夜多段、每段各有区间）⇒ ⇒ 睡眠样本一律不落这张表。
  * - **值不可信不收**：null = 设备没上报（≠ 值是 0，WEARABLE §2 教训 6）、NaN / ±Inf 一律不收；
  * - **两个钟各司其职**（关键）：
  *   - **降采样基准用手机时钟**（`receivedAtMs`）—— 降采样管的是「写频率」，那是**真实流逝时间**的事，
@@ -173,8 +176,13 @@ class HealthSampleBuffer {
          *
          * 进 `health_sample` 的是**健康指标**（PRD `F-WEAR-25` / `F-WEAR-35`「采到就存」）：
          * - [HealthCapability.HEART_RATE] / [HealthCapability.SPO2] / [HealthCapability.TEMPERATURE] /
-         *   [HealthCapability.STRESS] / [HealthCapability.SLEEP] / [HealthCapability.STEPS]
+         *   [HealthCapability.STRESS] / [HealthCapability.STEPS]
          *   —— 记录详情页「健康数据」区块与后续的「健康」板块要展示的就是这些；
+         * - ⚠⚠ [HealthCapability.SLEEP] **故意不在这里** —— 睡眠走**独立通道**
+         *   （`sleep_night` / `sleep_segment` 两表 + `SleepRepository`）：
+         *   `health_sample` 的形状是「能力 + 窗口 + 标量值」，**装不下「一夜多段」**
+         *   （睡眠是一夜多段、每段各有自己的区间）⇒ ⇒ 硬塞进来只会退化成「一堆无主的标量」
+         *   ⇒ ⇒ **睡眠样本一律不落 `health_sample`**（红线：数据要落在能解释它的那个形状上）；
          * - [HealthCapability.BATTERY] / [HealthCapability.DEVICE_INFO] 是**设备状态**，
          *   不是行程数据 ⇒ **不落库**（电量仍由记录页的设备卡片实时显示，F-WEAR-09）；
          * - [HealthCapability.UNKNOWN]：无可解释口径 ⇒ 不落库。
@@ -188,7 +196,6 @@ class HealthSampleBuffer {
             HealthCapability.SPO2,
             HealthCapability.TEMPERATURE,
             HealthCapability.STRESS,
-            HealthCapability.SLEEP,
             HealthCapability.STEPS,
         )
     }

@@ -327,7 +327,8 @@ private fun WearArbitrationMetricBlock(
         // ---- 四个取值行 ----
         WearArbitrationValueRow(
             label = stringResource(CoreR.string.wear_arb_strategy_label),
-            value = stringResource(WearArbitrationFormat.strategyLabelRes(rule.strategy)),
+            // ⚠ 睡眠行用**专属文案**（睡眠不进数值仲裁 ⇒ 不能显示「只用第一个来源」）
+            value = stringResource(WearArbitrationFormat.strategyLabelRes(metric, rule.strategy)),
             editable = editable,
             onClick = { onPick(WearArbitrationField.STRATEGY) },
         )
@@ -363,9 +364,11 @@ private fun WearArbitrationMetricBlock(
         }
 
         // ⚠ 设备属性族：**为什么**不能改（`F-WEAR-39` ④）
+        //   ⚠ **睡眠单独一条**（设备属性族那条说「不合并」⇒ 与上一行「按时间段合并」自相矛盾）
+        //   ⚠ 电量 / 设备信息**继续用**设备属性族那条（对它们是准确的 ⇒ 一个字都不改）
         if (!editable) {
             Text(
-                text = stringResource(CoreR.string.wear_arb_device_property_note),
+                text = stringResource(WearArbitrationFormat.readOnlyNoteRes(metric)),
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.padding(top = 2.dp),
