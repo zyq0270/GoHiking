@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.50 |
+| 文档版本 | v1.51 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-20 |
 | 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.68**（v0.7.0 全量补齐 + 设置页分块 `F-SET-09` + 设置项全部接线 + 主题模式 `F-SET-10` + 可穿戴健康设备 `F-WEAR-01~20` + 连接维持与自动重连 `F-WEAR-21` + **数据仲裁 `F-WEAR-22~30`** + **设备能力与活动量 `F-WEAR-31~47`** + **睡眠统一结构 / 区间仲裁 / 落库两表 / 阶段自算 / REM 不可得 / 多段多来源与图表窗口 `F-WEAR-44` ㉔–㊱**；§13 重算 **363** 条） |
@@ -79,7 +79,19 @@
 | 可变全局状态 | **禁用** `object` 单例中的可变字段（除 Holder 模式，见 §2.4） | |
 | detekt | 启用 `complexity` / `potential-bugs` / `naming` 三组规则 | M0 落地 |
 
+> ⚠ **本轮已真正接线**（审查修复 **STD-4-03** —— 以前这里只写在文档里，仓库里**没有任何** `detekt.yml` / ktlint 插件 / CI job ⇒ 违规**无人拦截**）：
+>
+> - **detekt**：`io.gitlab.arturbosch.detekt` **1.23.8**（最后一批 1.x 稳定版；2.x 线插件 id 变成 `dev.detekt` 且要求 Gradle 9.x ⇒ 不采用）⇒ 根 `build.gradle.kts` 对**所有**子模块 apply，配置见 `config/detekt/detekt.yml`；
+>   ⚠ **只开 `complexity` / `potential-bugs` / `naming` 三组**（= 本节声明的范围）；⚠ `potential-bugs` 的 `UnsafeCallOnNullableType`（禁 `!!`）**默认排除测试树** ⇒ 已把 `excludes` **清空**，**测试树同样禁 `!!`**；
+>   ⚠ CI 必须跑 **`detektMain`**（**带类型解析**）—— `UnsafeCallOnNullableType` 是 `@RequiresTypeResolution` 规则 ⇒ 只跑无类型解析的 `detekt` 它**根本不执行**；
+> - **ktlint**：`org.jlleitschuh.gradle.ktlint` **14.2.0** + ktlint CLI **1.5.0**（CLI 内嵌的 Kotlin 恰好是 **2.1.0**，与本仓 Kotlin 对齐）⇒ 规则集配置见仓库根 `.editorconfig`；
+>   ⚠ 本仓代码风格与 ktlint `ktlint_official` 的格式约定不一致 ⇒ **只放开 `max-line-length` 这条**（其余格式规则暂关，避免纯格式告警淹没真问题）⇒ **行宽只由 ktlint 独家负责**（detekt 的 `style` 组已关 ⇒ 不会重复告警）；
+> - **CI**：`.github/workflows/build.yml` 新增 `static-analysis` job（`detektMain` + `ktlintCheck`，**均为阻塞**）。
+
 ### 1.3 依赖版本基线
+
+> ⚠ 本表是 `gradle/libs.versions.toml` 的**内嵌副本**（版本号**唯一来源是 toml**）⇒ 改依赖先改 toml，再回填本表。
+
 
 > **⚠ 2026-09-19 更新：下表 20 个版本号已全部到真实仓库核实（脚本 `tools/m0-verify/01_maven_versions.py`），结论是「全都存在，但整体偏旧」。**
 > 它们落在 **2024 年末 ~ 2025 年初**；而各仓库当前最新为 **AGP 9.4.1 / Kotlin 2.4.20 / Compose BOM 2026.09.00 / Hilt 2.60.1 / Room 2.8.5 / Vico 3.3.1**。
@@ -155,6 +167,8 @@ hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 | 图表库 | **Vico 2.1.4**（M4-A 实测修订：3.3.1 需 Kotlin 2.4 metadata，与 §7.1.1 Kotlin 2.1.0 基线冲突；2.1.4 为 v2 稳定线末版）——**不准备 MPAndroidChart 兜底**（PRD 4.1 的备选仅再议） |
 | minSdk / targetSdk | 26 / 35（PRD 4.1） |
 | 新增依赖的核实结论 | 见 §9.2.1 T-01 / T-10 / T-11 / T-14：20 个版本号全部存在但整体偏旧；**Vico 直接用 3.3.1**；**高德必须引四个坐标** |
+
+| `robolectric` | `4.11.1` | 支撑 JVM 内**真 Room 库**（`android.database.sqlite`）+ 真实 SQL 的 DAO 断言（不依赖 androidTest / 模拟器） |
 
 ### 1.4 构建变体与签名
 
@@ -283,7 +297,7 @@ sealed class GhError(val cause: Throwable? = null) {
                 └───────────────┬─────────────────────────┘
                                 │ depends on
                 ┌───────────────▼─────────────────────────┐
-                │            :feature:*（9 个）             │
+                │            :feature:*（10 个）             │
                 │ home plan recording history media io set │
                 │                blindwalk profile         │
                 └───────────────┬─────────────────────────┘
@@ -304,7 +318,8 @@ sealed class GhError(val cause: Throwable? = null) {
 | 规则 | 说明 |
 | --- | --- |
 | `:core:*` **不得**依赖 `:feature:*` | 单向，违反即架构破坏 |
-| `:feature:*` **之间不得互相依赖** | 跨 feature 通信走 `:core:data` 的 Repository 或导航参数 |
+| `:feature:*` **之间不得互相依赖**
+| `:feature:*` **不得**直接依赖 `:core:wearable` 的**驱动实现类**（厂商私有包 `driver.huawei.*` 等）| 设备详情信息一律经 `:core:data` 的**仓储接口**取（**厂商中立** ⇒ App 侧只认能力，不认品牌）| 审查修复 STD-7-03 / SPC-7-12 | | 跨 feature 通信走 `:core:data` 的 Repository 或导航参数 |
 | `:core:model` **不得**依赖任何其他 core 模块 | 它是依赖图的最底层，只放纯 Kotlin 数据类 |
 | `:core:common` 只依赖 `:core:model` | 工具与扩展函数，无 Android UI 依赖（`Context` 扩展除外） |
 | 只有 `:core:data` 的 Impl 做跨模块编排 | 上层只依赖 Repository **接口**（接口放 `:core:data` 的 `repository/` 包，实现放 `impl/`） |
@@ -406,6 +421,12 @@ sealed class GhError(val cause: Throwable? = null) {
 | `:core:wearable` | `HealthDriver` / `DeviceSession`（驱动 SPI）/ `HealthCapability` / `HealthSample` / `HealthPoint` / `HealthSummary` / `DeviceConnectionState` / `DeviceReason` / `ClockSyncPolicy` / `FreshnessPolicy` / `HealthSamplingPolicy` | 厂商中立接入层；各厂商驱动在 `driver/<vendor>/` 子包 |
 | `:core:data` | `TripRepository` / `PlannedRouteRepository` / `MediaRepository` / `ExportEngine` / `ImportEngine` / `RecordingSession`（单例 Holder） | 所有 Impl |
 
+| `:core:wearable` | `MetricClass`（15 项指标全集）/ `MetricFamily`（数据族）/ `mergeSleepNights`（睡眠区间仲裁）/ `SleepNightSink`（→ `core:data` 的睡眠落库出口）/ `driver/deadline/ProtocolDeadline` + `ScheduledProtocolDeadline` + `ProtocolWallClockBudget` / `sleep/SleepStageResolver`（含生产入口 `resolveStagedNights`）/ `sleep/SleepStageInputs`（`SleepStateSegment` / `SleepStateParseResult` / `SleepAccRecord` / `SleepPpgRecord` / `SleepDataParseResult` —— **厂商无关**，通用层不再反向 import 厂商私有包）/ `arbitration/FusedSource` + `SourceKind.FUSED` + `FusionMethod` | 审查修复 STD-3-02 / STD-3-03 / STD-3-08 / SPC-3-01 / STD-1-03 |
+| `:core:database` | DAO 共 **9 个**（本轮补 `SleepNightDao` / `SleepSegmentDao`）—— ⚠ `:core:data` 只经 Repository 接口访问，**feature 层不得直接依赖** | 审查修复 STD-7-05 / SPC-8-03 |
+| `:core:data` | `repository/SleepRepository`（⚠ **本轮从 `core.data.sleep` 迁到 `core.data.repository`**，实现仍在 `impl/sleep/`）/ `repository/HealthRepository` / `impl/health/DatastoreDeviceCredentialSource` / `impl/health/DatastoreHuaweiAccountIdSource` | 审查修复 STD-6-08 / SPC-6-08 / SPC-1-04 |
+| `:core:designsystem` | `WearMetricCatalog` / `WearMetricEntries` / `WearLabels`（⚠ **单位映射只留一份** —— F-WEAR-36 ⑤） | 审查修复 STD-7-05 / SPC-7-11 |
+| `:core:common` | `GhTimberTree`（logcat tag 全局归一到外层类名） | 审查修复 STD-7-05 |
+
 #### 2.2.1 盲步相关的新增公开接口（盲步 F-BLIND-01，＋设计补充）
 
 | 模块 | 新增公开接口 | 说明 |
@@ -492,7 +513,7 @@ object DispatchersModule {
 | 项 | 值 |
 | --- | --- |
 | 数据库名 | `gohiking.db` |
-| 版本 | **6**（迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`** → **`MIGRATION_5_6`**，见 §3.1.2） |
+| 版本 | **11**（迁移链 `MIGRATION_1_2` → `MIGRATION_2_3` → `MIGRATION_3_4` → `MIGRATION_4_5` → `MIGRATION_5_6` → `MIGRATION_6_7` → `MIGRATION_7_8` → `MIGRATION_8_9` → `MIGRATION_9_10` → **`MIGRATION_10_11`**，见 §3.1.2）|
 | 导出 schema | 开（`room.schemaLocation`），schema JSON 提交到仓库 `:core:database/schemas/` |
 | 迁移策略 | **禁止 `fallbackToDestructiveMigration`**（PRD 9.5「数据属于用户」，销毁迁移不可接受） |
 | 首次迁移时点 | v1.1 起，每加一次表/字段就 +1 版本并写一个 `Migration` |
@@ -629,7 +650,7 @@ elevation_cache
 
 #### 3.1.2 Room 迁移链（盲步 F-BLIND-16/17，＋设计补充）
 
-当前数据库版本 **6**，迁移链：`MIGRATION_1_2` → `MIGRATION_2_3` → **`MIGRATION_3_4`** → **`MIGRATION_4_5`** → **`MIGRATION_5_6`**。
+当前数据库版本 **11**，迁移链：`MIGRATION_1_2` → `MIGRATION_2_3` → `MIGRATION_3_4` → `MIGRATION_4_5` → `MIGRATION_5_6` → `MIGRATION_6_7` → `MIGRATION_7_8` → `MIGRATION_8_9` → `MIGRATION_9_10` → **`MIGRATION_10_11`**。
 
 | 迁移 | 改动 | 硬约束 |
 | --- | --- | --- |
@@ -638,6 +659,12 @@ elevation_cache
 | **`MIGRATION_3_4`**（盲步数据模型，盲步 F-BLIND-16） | ① `trip` 增 `walkType TEXT NOT NULL DEFAULT 'NORMAL'`；② 新建 `blind_walk` 表（字段见 §3.1.1 ④）；③ `trip` 增索引 `(walkType, startTime)` | **只做加列 / 建表 / 加索引**，**不动任何既有列的类型与可空性**；加列带 `DEFAULT 'NORMAL'`，既有记录迁移后**一律为普通记录** |
 | **`MIGRATION_4_5`**（盲步崩溃恢复快照，盲步 F-BLIND-17） | `recording_state` 增两个**可空** TEXT 列：`blindContextJson`（目标上下文：目标坐标 / 起点 / 种子 / 模式 → 崩溃恢复后**目标点不变**）、`blindSpokenMarksJson`（播报基准：200m / 50m / 已到达 / 上次方向播报 → 恢复后**不重复播报**） | **只加可空列**，不动既有列的类型与可空性；**普通记录写 null** |
 | **`MIGRATION_5_6`**（媒体位置结论可信度，F-MEDIA-05/09） | `media_index` 增 `scanTrusted INTEGER NOT NULL DEFAULT 0`：**本次扫描是否持有 ACCESS_MEDIA_LOCATION 权限**。旧行一律迁移为 0（不可信） | **只加一列**，不动既有列；`media_index` 是**可重建的缓存**（数据源是 MediaStore），即便出错也能靠「重新扫描」自愈。**旧行置 0 是修复的关键**：升级后第一次扫描会把「当初没权限时缓存下来的空位置」全量重读一次 |
+| **`MIGRATION_6_7`**（健康样本表，PRD `F-WEAR-14`） | 新建 `health_sample` 表（可挂行程、也可不挂）+ 索引 `tripId` / `(tripId, timestamp)` | **只建表 + 建索引**，不动既有表；表随 `F-WEAR-14` 需求创建 |
+| **`MIGRATION_7_8`**（健康样本来源两列 + 常态样本不挂行程） | **重建** `health_sample` ⇒ 增 `sourceId TEXT NOT NULL DEFAULT 'unknown'`（稳定来源标识）、`sourceName TEXT`（可空，显示名快照）；`tripId` 由 NOT NULL 改**可空**（null = 常态采集样本） | ⚠ **可空列不参与外键检查** ⇒ 删行程**不动**常态样本；旧行来源写哨兵 `'unknown'`、**不倒推设备名**（拿不到就是拿不到） |
+| **`MIGRATION_8_9`**（健康样本窗口五列，PRD `F-WEAR-42` ①） | `health_sample` 增**窗口五列**（全部**可空**）：`windowStartMs` / `windowEndMs` / `minValue` / `maxValue` / `sampleCount` | **只 ADD COLUMN**，不重建表；⚠ **五列全为 NULL = 原始样本行**，非 NULL = **聚合窗口行** ⇒ 「原始行」与「窗口行」靠这五列区分（原始样本**只作仲裁输入、不落库**，见 D-135） |
+| **`MIGRATION_9_10`**（睡眠两表，PRD `F-WEAR-44` ㉔） | 新建 `sleep_night`（一夜：归属日 / 入睡 / 醒来 / 总时长 / 时区偏移 / 来源 / 更新时间）+ `sleep_segment`（一夜的分段：起止 / 时长 / **可空** `stage`）+ 4 条索引 | `sleep_night` 的 `(sourceId, fallAsleepAtMs)` 是**唯一索引** = 睡眠去重键；⚠ `stage` **可空无默认值** ⇒ 表侧拿不到阶段就落 NULL，**绝不写 0 冒充「浅睡」**（数据不编造） |
+| **`MIGRATION_10_11`**（窗口行去重键的数据库级兜底，PRD `F-WEAR-42` ⑤） | `health_sample` 增**唯一索引** `(capability, sourceId, windowStartMs)`；**迁移前先清同窗口重复行**（每组保留 `id` 最小者 = 最早落库的那条；`windowStartMs IS NULL` 的原始行一条不动） | ⚠ **先清重复再建索引** ⇒ 否则老库里的重复行会让建索引失败 ⇒ **升级即崩**；⚠ SQLite 唯一索引视 NULL 互不相等 ⇒ 原始行互不冲突、不挡路 |
+
 
 ```kotlin
 val MIGRATIONS: Array<Migration> = arrayOf(
@@ -646,10 +673,15 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_3_4,
     MIGRATION_4_5,
     MIGRATION_5_6,
+    MIGRATION_6_7,
+    MIGRATION_7_8,
+    MIGRATION_8_9,
+    MIGRATION_9_10,
+    MIGRATION_10_11,
 )
 ```
 
-**迁移自测**（沿用本节「每次加迁移必须同时加一个 `MigrationTestHelper` 测试」的硬要求）：`MigrationTest` 覆盖 `Migration_3_4`（旧库 → 迁移 → 既有 `trip.walkType` 全为 `NORMAL`、`blind_walk` 表存在、既有数据不丢）、`Migration_4_5`（旧库 → 迁移 → 两列可空且为 null、既有数据不丢）与 `Migration_5_6`（旧库 → 迁移 → 既有 `media_index` 行坐标不丢、`scanTrusted` 一律为 0）。
+**迁移自测**（沿用本节「每次加迁移必须同时加一个 `MigrationTestHelper` 测试」的硬要求）：`MigrationTest` 覆盖 `Migration_3_4`（旧库 → 迁移 → 既有 `trip.walkType` 全为 `NORMAL`、`blind_walk` 表存在、既有数据不丢）、`Migration_4_5`（旧库 → 迁移 → 两列可空且为 null、既有数据不丢）与 `Migration_5_6`（旧库 → 迁移 → 既有 `media_index` 行坐标不丢、`scanTrusted` 一律为 0）、`Migration_7_8`（既有行来源写 `'unknown'`、`tripId` 可空）、`Migration_8_9`（窗口五列可空）、`Migration_9_10`（睡眠两表存在、`stage` 可空）、`Migration_10_11`（**同窗口重复行被清掉**、唯一索引建成并拦得住重复写）。⚠ **迁移校验另有秒级闸门**：`python tools/db-verify/verify_room_migrations.py`（按 `N-1.json` 建库 → 执行 `Migrations.kt` 的 SQL → 与 `N.json` 逐项比对表名 / 列 / 类型 / NOT NULL / 主键 / 索引名与列顺序 / **唯一性** / **外键** / **列默认值**）⇒ 本轮 **10 段全绿**。
 
 ### 3.2 DAO 接口定义
 
@@ -952,6 +984,15 @@ PRD 6.7 给了设置项与默认值，本节给键名与类型（供实现直接
 | `io_backup_include_media` | Boolean | `false` | `F-IO-10` |
 | `io_backup_include_checksum` | Boolean | `true` | 6.7 数据 |
 | `io_import_conflict_policy` | String（`skip`/`overwrite`/`duplicate`/`ask`） | `skip` | `F-IO-42` |
+| `wear_collect_enabled` | Boolean | `true` | `F-WEAR-35`（常态采集主开关：连不连设备、采不采） |
+| `wear_save_enabled` | Boolean | `true` | `F-WEAR-35`（**从属开关**：采到的数据写不写进行程；主开关关时置灰不可用） |
+| `wear_collect_granularity` | String（`ONE_MINUTE` / `THIRTY_MINUTES`） | 按仲裁缺省表 | `F-WEAR-35`（**采集频率档位**；与 `F-WEAR-43` 的输出颗粒度口径一致） |
+| `wear_device_id` | String | `""` | `F-WEAR-18`（设备标识**本地留存**；**不导出**） |
+| `wear_device_vendor` | String | `""` | `F-WEAR-18`（同上） |
+| `wear_device_name` | String | `""` | `F-WEAR-18`（同上） |
+| `wear_device_identity` | String | `""` | `F-WEAR-18`（同上） |
+| `wear_device_auth_code` | String（**十六进制**） | `""` | `F-WEAR-18`（HiChain3 长期密钥；⚠ **只存本机、不导出、不上传、不进日志**；**不在备份导出白名单**） |
+| `wear_huawei_account_id` | String | `""` | `F-WEAR-38`（HMS 账号 `uid`；⚠ **敏感凭据** ⇒ 同 authCode 的处置：**只存本机、不导出、不上传、不进日志**；录入时用 `HuaweiAccountId` 校验（trim + 长度 4~32 + 拒绝 `0` / `0000000000` / `com.huawei.health`）） |
 | `privacy_agreed` | Boolean | `false` | PRD 9.5 |
 | `barometer_hint_shown` | Boolean | `false` | `F-REC-62`（只弹一次） |
 | `step_algorithm_warn_accepted` | Boolean | `false` | `F-REC-71` |
@@ -963,6 +1004,17 @@ PRD 6.7 给了设置项与默认值，本节给键名与类型（供实现直接
 | --- | --- | --- | --- |
 | 距离阈值 | 50–5000 m | 50 | 不变 |
 | 海拔阈值 | 10–1000 m | 10 | **下限提到 30 m**（`F-REC-63`） |
+
+
+**⚠ 仲裁设置键（形状规则，不逐个列 240 个）**：键名形状 = `arbitration_<指标>_<场景>_<字段>`
+
+| 维度 | 取值域 | 说明 |
+| --- | --- | --- |
+| 指标 | `MetricClass` 的 **15 项**枚举名小写：`heart_rate` / `spo2` / `temperature` / `stress` / `sleep` / `battery` / `device_info` / `pressure` / `altitude` / `ascent` / `steps` / `distance` / `calories` / `pace` / `speed` | ⚠ **睡眠**在缺省表里是**占位**（睡眠**不进入数值仲裁引擎**，见 PRD §6.11.3） |
+| 场景 | `sport`（记录进行中）/ `ambient`（常态采集） | 两套各自可自由设置（PRD `F-WEAR-41` ③） |
+| 字段 | `strategy`（String，策略枚举名）/ `preference`（String，类别偏好枚举名）/ `priority`（String，源 wire 串逗号分隔）/ `debounce`（Long，毫秒）/ `minhold`（Long，毫秒）/ `freeze`（Boolean）/ `fusion`（Boolean）/ `granularity`（String，`ONE_MINUTE` / `THIRTY_MINUTES`） | 共 **8 个字段** |
+
+⚠ 键总数 = 15 × 2 × 8 = **240**（实际**只写用户改过的那几格**）；「恢复缺省」= **删键**（不是写一份等于缺省的值）；⚠ `arbitration_*` **不进备份导出**（可从备份反推用户策略）。
 
 #### 3.5.1 盲步设置项（盲步 F-BLIND-21，＋设计补充）
 
@@ -1689,7 +1741,7 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | 耗时操作 | 一律 `viewModelScope.launch { withContext(io) { ... } }` |
 | Compose 收集 | `collectAsStateWithLifecycle()`（不是 `collectAsState`），避免后台重组 |
 
-### 5.2 页面契约表（P-01 ~ P-21）
+### 5.2 页面契约表（P-01 ~ P-25）
 
 | 页面 | ViewModel | 核心 UiState | 主要 Event | Effect |
 | --- | --- | --- | --- | --- |
@@ -1714,6 +1766,10 @@ abstract class GhViewModel<S : Any, E : Any, F : Any>(initial: S) : ViewModel() 
 | **P-19 盲步行走页** | `BlindWalkViewModel` | 见 §5.2.1（`BlindWalkUiState`：active / paused / remainingDistanceText / relativeBearingDeg / absoluteBearingDeg / walkedDistanceText / elapsedText / ascentText / avgPaceText / voiceEnabled / showMap / compassAvailable / revealed / targetLat / targetLng / targetLabel） | `onTogglePause()`、`onToggleVoice()`、`stop()`、`discard(draft)`、`save(draft)` | **无**（本项目范式为 ViewModel 暴露普通方法，一次性 UI 效果放 Screen 局部状态） |
 | **P-20 盲步揭晓面板** | —（`BlindRevealSheet` 是 Composable，回调由 P-19 的 ViewModel 驱动） | 见 §5.2.1 | `onAgain()`、`onFinish()`、`saveAsPlannedRoute()` | **无** |
 | **P-21 个人信息** | `ProfileViewModel` | `nickname: String`（本机昵称，空串 = 未设置）、`tripCount: Int`、`totalDistanceText: String`、`totalAscentText: String`、`totalDurationText: String` | `setNickname(value: String)` | **无**（进设置页 P-14 / 关于页 P-15 由 `:app` 壳层用 `onOpenSettings` / `onOpenAbout` 回调接上 —— `:feature:*` 之间不得互相依赖） |
+| **P-22 健康设备列表** | `WearDevicesViewModel` | 已绑定设备清单（名称 / 电量 / 连接状态）+「添加设备」入口；未绑定任何设备时的**空态**（PRD `F-WEAR-03`） | 打开设备详情 / 添加设备 / 解绑 | 跳转设备详情页（P-23） |
+| **P-23 设备详情** | `WearDevicesViewModel` | 单台设备的实时心率 / 血氧 / 电量 / **能力明细**（设备自述支持哪些健康能力）、设备信息（型号 / 固件 / 标识）（PRD `F-WEAR-04`） | 解绑 / 重试连接 | ⚠ **厂商中立** —— 型号与固件只认「驱动实际报告出来的」，换厂商驱动时该页不因写死某厂商而为空；解绑冷却期内「重试」会**作废负缓存**（真的重连） |
+| **P-24 设备配对** | `WearPairingViewModel` | 扫描结果 / 配对四态（扫描中 / 配对中 / 配对失败 / 已配对）+ **可读的失败原因**（`DeviceReason` 8 档）（PRD `F-WEAR-05`） | 选中设备 / 重新扫描 / 重试 | ⚠ 失败原因必须**可读**，不得出现含义为空的「响应缺少 payload」 |
+| **P-25 健康数据** | `HealthViewModel` | **全部健康指标**（指标全集 **15 项**：心率 / 血氧 / 体温 / 压力 / 睡眠 / 电量 / 设备信息 / 气压 / 海拔 / 爬升 / 步数 / **距离** / **卡路里** / 配速 / 速度）；**有数据的项直接显示**（带「测于 HH:mm」），**无数据的项默认收起、可手动展开**（展开显示「无数据」—— **不是不列**）；页级**图例**按设备级来源归并（PRD `F-WEAR-36`） | 展开 / 收起指标行 / 切换日期 | ⚠ **只统计窗口行**（原始分钟样本不参与）；下方给出常态采集开关与频率档位 |
 
 **P-21 个人信息页（`feature:profile`）**：契约细则见 §2.1.2。
 
@@ -3053,6 +3109,19 @@ build/
 | D-112 | **协议事实二次订正（2026-11-18 晚，第二轮反编译 + 抓包对拍）** —— 推翻 D-111 的三处：① **账号命令身份**：`0x1A05` = **`SendAccountToDeviceCommand`**（`mrj.java`，TAG `"1A05"`）⇒ **它才是握手收尾阶段的账号下发**，走 `cmdVar.e(byteBuffer)`（不经 `DeviceCommand` ⇒ grep `setServiceID(26)` 找不到它，这是上一轮漏掉的原因）；`0x1A01` 是**登录后**的账号下发（`msc.java`）。⇒ **两条命令都发账号，阶段不同。** ② **空账号语义反转**：`0x1A01` 空 ⇒ 不发；**`0x1A05` 空 ⇒ 照发**（空账号形态 `1A 05 01 00 03 01 01`）⇒ **账号从「前置」降级为「可选增强」** ⇒ **产品侧不必等 HMS uid 就能跑关联收尾**（这是本轮最重要的产品结论）。③ **`ego.d(int)` 是 VarInt**（`ego.java:161-163`）**不是定长 BE** ⇒ `0x013E` 的 TLV2 长度用**仓库现成的 VarInt TLV 构造器**即可，**不需要**手写定长长度字段 ⇒ 上一轮引入的 `PRIMARY_DEVICE_NAME_LENGTH_BYTES` 常量与 `tlvWithFixedLength()` 私有函数**应删除**。**算术自洽校验**：官方明文 33 B ⇒ 设备名 N=25 字符 + varintLen=1 ✔（定长假设得出 N=12.5 非整数 ⇒ 被证伪）⇒ **这条校验要写进单测注释**（防止后人再按定长改回去）。④ **账号长度重算**：上一轮「9 字符」是按 `0x1A01` 公式算的，不成立；按 `0x1A05` 结构（`7 + N = 20`）⇒ **N = 13** ⇒ **仍然不固定** ⇒ 「禁止写死长度」不变。⑤ **KDF 彻底破译**（我们那台表）：**pin = 6 位数字**（`468510`）；`token` 的四种排列实测：**服务端视角**（`RP‖RS‖AS‖AP`）命中表给的 step1 token，**客户端视角**（`RS‖RP‖AP‖AS`）才是 step2 该发的 ⇒ ⚠ **仓库已实现该区分**（`HuaweiSessionKeys.clientToken` / `clientTokenCandidates` / `HuaweiClientTokenOrder`）⇒ **无需再改**（上一轮日志的 `token=MISMATCH` 是当时的方向错误，已修）。⑥ **二维码之谜有解**：手表二维码里的 `r=633349` **同为 6 位数字** ⇒ 🟡 **它极可能就是 HiChain 配对码本身**（而我们能从 `0x012C` 直接拿到）⇒ **用户永远不需要手输配对码**。⑦ **补三条命令**：`0x0135` = `01 01 01`（设备设置开关，具体开关未找到）、`0x0723` = `01 04 00 00 00 01`（下发新静息心率能力）、`0x0729` = 6 个 3 字节 TLV 共 18 B（顺序 `01│02│06│03│04│05`，中高强度心率区间预置值）⇒ ⚠ 三者**实测字节数均与官方抓包吻合**；`0x0723`/`0x0729` **不是「开测量」**而是「告诉表本机支持什么」。⑧ **结果码口径**：**首个 TLV tag `0x7F`** = 结果码，**100000 = 成功** | ① 上一轮三轮结论都建立在「grep `setServiceID` 找不到 ⇒ 没有构造点」上 ⇒ **这个推理本身是错的**（`0x1A05` 走的不是 `DeviceCommand`）⇒ **教训：反编译里「搜不到」必须先证明「该走的路径没走」**；② 空账号语义**两条命令不一致**是官方自己的历史包袱 ⇒ 我们**按各自命令分别对齐**，不能互相类推；③ VarInt vs 定长这类**字节宽度**必须有**算术自洽校验**兜底（33 B 那帧是唯一判据）⇒ 已写进单测注释；④ KDF 破译的**最大价值不是账号**，而是**证明了 pin 是 6 位数字** ⇒ 用户的「输入 17 位账号 ID」这条路**整个是伪需求** | **PRD `F-WEAR-38` 已按新事实二次订正（v1.40，需求总数 351 不变）**；协议事实落 `EVIDENCE.md` §3.14 ⑦~⑩ |
 
 | D-125 | **睡眠的区间仲裁 + 读侧融合 + 生产侧按「连通分量」分组**（2026-11-20；PRD v1.68 `F-WEAR-44` ㊱，所有者三条裁定）—— **① 睡眠不进数值仲裁** —— 数值仲裁的「独占（EXCLUSIVE）」= **只认一个源** ⇒ 会把**第二个来源的睡眠整段丢掉** ⇒ 睡眠走**自己的区间仲裁** `mergeSleepNights`（`core:wearable`，纯函数）：**不冲突 ⇒ 各按各的**（并集，**一段都不许丢**）/ **冲突 ⇒ 按阶段优先级取更深的**（深睡 > 浅睡 > 快速眼动 > 清醒；⚠ 「无阶段」= 最低档 ⇒ 让位）/ **多源阶段不同 ⇒ 拆分成更细的阶段再融合**（切点 = 各分段端点）⇒ 核心算法 = **时间连通分量 → 分量内切片 → 逐片择优**；⚠ **确定性**：同样输入 ⇒ 同样输出、**与输入顺序无关**。**② ⚠ 不再按归属日归并** —— 旧实现把「同归属日的多个分量」合成一夜，其存在的**唯一理由**是旧的「（归属日，来源）」去重键 ⇒ 键一改，**一个连通分量 = 一夜**（夜间觉 / 白天补觉各算一夜）⇒ **空夜直接丢弃**（无合法段的夜区间读永远读不到 ⇒ 落库/读出都是死行）。**③ ⚠ 生产侧必须也按连通分量分组** —— 原实现按「分段开始时刻的本地日期」分组 ⇒ 一夜中间醒一次（23:10–00:30 + 01:00–07:00）会被切成**两夜** ⇒ 库里一行 ≠ 物理夜 ⇒ 新增 `groupByConnectedComponent`（判据与 merger 的连通分量**完全一致**：重叠**或相接**）⇒ `localDate` 仍取**分量首段起点**的本地日期（既有归属口径不变）。**④ 读侧融合窗口规则（最易实现错的一步）** —— 选中日 `D` ⇒ 读窗口 `[localMidnight(D-1), localMidnight(D+1))` ⇒ 融合 ⇒ **按「醒来时刻落在 D」** 把分量归属到 `D`（夜间觉 23:10(D-1)→07:05(D) 归 D ✓；白天补觉 13:00(D)→14:00(D) 归 D ✓；23:10(D)→07:05(D+1) 归 D+1 ✓）⇒ 指标行 = 归 D 的各分量时长**之和**；图 = 归 D 的各分量**全部段**画在**一条时间轴**上，域 = [最早入睡, 最晚醒来] ⇒ **两端标注与图域逐字一致**（不撒谎）；⚠ 归 D 用**当前偏移**（页面语义 = 用户心里的「今天」），**渲染时钟**用**那一夜自己的偏移**（历史不被改时区篡改）。**⑤ ⚠ 落库值 ≠ 界面值** —— 库里 `totalSleepMs` = **该源自己**各段之和（**未去重**）；界面显示 = **融合后的并集长度**（多源重叠时**两者不等**）⇒ ⇒ **界面只显示融合值**，绝不显示某一源的值。**⑥ 阶段图例不按来源着色** —— 睡眠图的**四色是阶段色**（深睡/浅睡/REM/清醒，REM 永久置灰标「不可得」），页级来源图例**不含睡眠** ⇒ ⇒ `SleepSegment` **不加** `sourceId`（否则要再动一次 DDL ⇒ 徒增 v11 风险） | **PRD v1.68**（`F-WEAR-44` ㊱；需求总数 **363** 不变） |
+| D-126 | **协议级截止时间机制（PRD `F-WEAR-50` ②③④⑤）**（2026-11-21）：通用层新建**厂商无关**的 `driver/deadline/ProtocolDeadline.kt` —— ① **自有守护定时线程**（`ScheduledExecutorService`，线程名 `wearable-protocol-deadline`；**不挂** `kotlinx.coroutines.DefaultExecutor`，避免第三方 SDK 卡住那根线程时全 App 超时一起失效）；② **墙钟预算自检**（只读时钟 `nowNs`；预算已耗尽 ⇒ 立刻放弃并打 WARN）；③ **自证日志**（「实际等了 X ms（预算 Y ms）」+ 超预算 WARN ⇒ 真机一眼分清「表没回包」与「定时器没被调度」）；④ **可注入**（时钟 / 预算 / 截止时间实例）⇒ 单测能换虚拟时钟。⚠ 厂商侧原 `HuaweiDeadline` 已改为 `typealias HuaweiDeadline = ProtocolDeadline`、`ScheduledHuaweiDeadline = ScheduledProtocolDeadline`（**两份实现去重**，成员名刻意保持一致以便机械迁移）。调用点：`driver/ble/AndroidBleGattClient.kt`、`driver/rfcomm/AndroidRfcommTransport.kt`、`driver/standard/StandardHrsDriver.kt`、`driver/jring/AndroidBleRingTransport.kt`、`driver/jring/JringHealthLink.kt` | 审查修复 STD-3-03 / SPC-3-02 / STD-3-11 |
+| D-127 | **睡眠阶段自算算法与全部阈值 / 权重参数**（2026-11-21）：`sleep/SleepStageCalibration.kt` 逐条登记 —— 深度方向（值越大越深睡）、标量区间（0..100，0 = 无标定）、权重公式、醒 / 睡阈值、浅 / 深阈值、HR / RR 合理区间、平滑窗长度、峰阈值、动态范围、覆盖率下限、ACC 位掩码 / 位序 / 位极性、严格模式开关。⚠ **三条红线由代码保证**：① 默认「**未标定**」⇒ **不产出阶段**（**不许**给「看起来合理」的默认权重 / 阈值）；② **永不产 REM**；③ **只有加速度体动位图 ⇒ 最多只分出「醒 vs 睡」两档**，深睡必须等 PPG 解压层（PRD v1.66 ㉞ ①） | 审查修复 STD-3-04 / SPC-4-04 |
+| D-128 | **戒指侧睡眠解析器与其方向 / 阈值常量**（2026-11-21）：`driver/jring/sleep/RingSleepFrame.kt` 逐条登记 —— 回包码 `0x11`（已知布局）/ `0x16`（**只识别、不猜布局**）、帧长 20、15 分钟 / 帧、字段偏移 1 / 5、epoch 合理区间、切段判据、分夜判据、方向档位默认 UNKNOWN、深 / 浅阈值 80 / 1、量纲上界**未知**、⚠ **永不产 REM**（戒指只有三档）。⚠ 量纲不可比 ⇒ **不许直接搬进通用层阈值** | 审查修复 STD-3-05 |
+| D-129 | **融合源身份与融合策略**（2026-11-21）：`arbitration/FusedSource.kt` 逐条登记 —— `SourceKind.FUSED`、wire `FUSED|fused||median|max|min`、`FusionMethod` 三方法（median / max / min）、`MAX_FUSE` / `MIN_FUSE` 策略、⚠ **融合缺省关**（用户显式选策略才打开）、⚠ **绝不做算术平均**（G2 红线）、⚠ **融合值身份独立**（仍报 `FUSED|…` ⇒ 不冒充任何单一来源） | 审查修复 STD-3-06 |
+| D-130 | **睡眠阶段自算的生产接线**（2026-11-21）：通用层生产入口 `SleepStageResolver.resolveStagedNights(...)` —— 分夜 = **时间连通分量**（重叠**或**相接）、**空夜丢弃**、产出带阶段的夜。⚠ **未标定 ⇒ 阶段恒 `null`**、**永不产 REM**。⚠⚠ **待所有者裁定**：本入口产出的是**分钟网格级**分段，而既有落库口径是**区间级** ⇒ 两处口径冲突，**裁定前表侧协调器不调用**（零行为变化）；裁定为「分钟级」时只需改协调器一处调用 | 审查修复 SPC-3-01 / SPC-4-04 |
+| D-131 | **华为文件传输层（service 10 / service 44 两族）**（2026-11-21）：`driver/huawei/HuaweiFileTransfer.kt` 登记 —— ① `HuaweiFileProtocolFamily { SERVICE_10, SERVICE_44 }`；② service 10 命令序列 `0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06`；③ service 44 首命令 `0x2C01`，**载荷复用既有 legacy 形状**（⚠ **不臆造字节**）；④ 传输参数默认 732；⑤ `0x0A01`（文件名命令）**默认关** ⇒ 生产时序不发 `0x0A01`（⚠ **与 PRD `F-WEAR-44` ⑳ 字面时序冲突** ⇒ **待所有者裁定**，PRD ⑳ 与 ㉓ 未互相订正）；⑥ ⚠ **service 44 的块阶段命令号从未探过** ⇒ 该族**只换首命令**，块阶段**沿用已确证的 service 10 命令**；⑦ 探针**默认关**（发布版不发未确证命令）且可注入 | 审查修复 STD-1-02 / SPC-1-02 / STD-1-12 / SPC-1-08 |
+| D-132 | **睡眠夜的落库出口与睡眠两表去重键**（2026-11-21）：① `SleepNightSink`（`core:wearable` → `core:data` 的**唯一**通道 + Hilt 绑定）—— ⚠ 驱动**不许** import `core:data`（方向是 `core:data → core:wearable`）⇒ 驱动只把夜**交出去**；② 睡眠两表去重键 = `(sourceId, fallAsleepAtMs)` **唯一索引** + 替换语义 + 半开区间重叠清理；③ ⚠ **归属日不是去重键**（同一天的第二段睡眠会被吞 ⇒ 数据丢失级） | 审查修复 STD-1-03 / STD-2-05 |
+| D-133 | **华为账号 ID 的来源**（2026-11-21，PRD `F-WEAR-38` ①）：新增 `HuaweiAccountIdSource`（`core:wearable` 的**同步** fun interface）—— ⚠ 驱动**不依赖 datastore**（方向是 `core:data → core:wearable`）⇒ 由编排层（`:core:data` 的 `DatastoreHuaweiAccountIdSource`）实现并 `@Provides` 注入；实现用**缓存**（`@Volatile` 单字符串 + 收集 DataStore flow 刷新）⇒ **不用 `runBlocking`**（阻塞会把协议超时拖长）。⚠ **账号是敏感凭据** ⇒ 只存本机、不导出、不上传、不进日志；⚠ **未录入 ⇒ `0x1A/0x01` 不发、`0x1A/0x05` 照发空账号形态**（不编造账号）；校验口径 = `HuaweiAccountId`（trim + 长度 4~32 + 拒绝 `0` / `0000000000` / `com.huawei.health`） | 审查修复 SPC-1-04 / SPC-7-02 / STD-1-13 |
+| D-134 | **窗口行去重键的唯一索引**（2026-11-21，PRD `F-WEAR-42` ⑤）：`health_sample` 增**唯一索引** `(capability, sourceId, windowStartMs)` —— ① 常态落库改成 `INSERT OR IGNORE` ⇒ **原子 + 幂等**（消除「先 `existsWindowAt` 后 `insert`」的竞态窗口）；② 迁移**先清同窗口重复行**（每组保留 `id` 最小 = 最早落库的那条；原始行一条不动）⇒ 否则建索引失败 = **升级即崩**；③ ⚠ SQLite 唯一索引视 NULL 互不相等 ⇒ `windowStartMs IS NULL` 的**原始行互不冲突**、**不挡窗口行的路**；④ 去重键与 `existsWindowAt` 同一口径 | 审查修复 STD-6-02 |
+| D-135 | **常态与记录期的落库口径统一为「只落窗口行」**（2026-11-21，PRD `F-WEAR-42` ①③、DEV D-115 ⑦）：① `HealthSampleBuffer` 职责由「10 秒降采样留一条」改为「**按窗口聚合**」⇒ 收进来的样本**立刻**喂给 `:core:wearable` 的 `WindowAggregator`（**唯一**窗口聚合实现 ⇒ 记录期与常态链同一套窗口口径）；② 记录期**只落窗口行**（原始样本只作仲裁输入、**不落库**）；③ 四个聚合查询（`summaryOf` / `sourcesOf` / `summaryBySource` / `ambientSummaryBySource`）一律**只读窗口行**（`windowStartMs IS NOT NULL`）⇒ 原始行不与窗口行混算；④ 导出 / 导入**带窗口五列**（老备份无窗口列 ⇒ 按原始行导入，**不编造窗口值**） | 审查修复 STD-6-01 / SPC-6-01 / SPC-6-02 / SPC-6-03 |
+| D-136 | **SPORT 套仲裁设置在记录期的消费点**（2026-11-21，PRD `F-WEAR-41` ①③、`F-WEAR-39` ②）：记录期改为读 `settings.arbitrationConfig(SPORT)` —— 策略 / 优先级 / 滞回 / 冻结 / 融合 / **输出颗粒度**全部真正生效（此前固定用默认规则表 ⇒ SPORT 套持久化了却零效果）。⚠ **生效时机**：设置变更 ⇒ **下一个落库窗口即生效**；**不重算历史**；⚠ 颗粒度变更 ⇒ 丢弃受影响指标的**进行中窗口**（还没落库，丢了不丢历史） | 审查修复 SPC-6-04 |
+| D-137 | **协议截止时间与账号来源的「可注入开关」**（2026-11-21）：`HuaweiHealthDriver` 的三个注入点 —— ① `fileTransferProbeEnabled`（**默认关**，发布版不发未确证命令）；② `fileProtocolFamily`（service 10 / 44 可运行时切换）；③ `accountIdSource`（见 D-133）。⚠ companion 里**不再有可变字段**（原 `fileNameCommandEnabled` / `fileTransferProbeRan` 全部下沉为实例级）⇒ 符合 DEV §1.2「禁 object 单例内的可变字段」 | 审查修复 STD-1-01 / STD-1-12 |
+| D-138 | **健康页的读窗口与时区口径**（2026-11-21）：读库窗口 **7 天**（`HealthViewModel` 的 `HISTORY_WINDOW_MS`）；时区偏移**可注入**（`currentTzOffsetMinutes`）⇒ 事后改时区 / 跨时区查看时，历史仍按**当时当地**的入睡时刻还原；⚠ **界面与 ViewModel 必须同一套时区口径**（不许界面另用 `ZoneId.systemDefault()`）⇒ 跨时区时「测于 HH:mm」与归属日不错位 | 审查修复 STD-5-08 / SPC-5-09 |
 | D-124 | **睡眠两表 + 去重键订正 + 区间重叠读**（2026-11-20，所有者裁定「支持多个睡眠段、多个来源」；PRD v1.68 `F-WEAR-44` ㊱）—— **① 为什么新开两表** —— `health_sample` 的形状是「能力 + 窗口 + **标量值**」⇒ **装不下「一夜多段」；睡眠又是设备属性类 ⇒ 现有落库出口会把它**整批丢掉** ⇒ ⇒ 睡眠走**独立通道**（`sleep_night` 一夜一行 + `sleep_segment` 一段一行，FK `ON DELETE CASCADE`）⇒ Room **升 v10**（`MIGRATION_9_10` + `schemas/10.json`，⚠ v10 **未发布** ⇒ 现在改形状最便宜）。**② ⚠⚠ 去重键订正（数据丢失级）** —— 原键「**（归属日，来源）**」唯一 ⇒ **同一天的第二段睡眠会被吞掉**（白天补觉 + 夜间觉 ⇒ 后写的那行顶掉先写的那行 ⇒ **整段数据丢失**）⇒ ⇒ 改为「**（来源，本夜首段起点）**」唯一；`localDateEpochDay` 降为**普通索引**（历史列表仍用它，语义 = **起始日**）；`fallAsleepAtMs` / `wakeUpAtMs` 由可空改 **NOT NULL**（⇒ **空夜不落库**，绝不造「00:00 哨兵」）。**③ 替换语义 + 重叠清理** —— 落库走 `replaceNight`（一个 `@Transaction`：查去重键 → 更新或插入 → **先删旧段** → 写新段）⇒ 不留两套分段（重叠条 + 时长翻倍 = 伪数据）；另加一道**同源区间精确重叠**的清理（首段起点漂移 ⇒ 僵尸行）⇒ ⚠ 判据是**半开区间**（`old.fall < new.wake && old.wake > new.fall`）且**相接不算重叠** ⇒ 白天补觉不会被误删；⚠ **禁止 epsilon**（放宽会把「相邻但独立」的两段睡眠判成重叠 ⇒ 误删合法补觉）。**④ 读路径改区间重叠** —— 新增 `nightsOverlapping` / `observeNightsOverlapping`（`fallAsleepAtMs < winEnd AND wakeUpAtMs > winStart`，排序键 `(fallAsleepAtMs, sourceId, id)` 钉死）⇒ 因为**按归属日过滤永远读不到**「23:10(D-1) → 07:05(D)」那一夜；`nightAt` 改 `nightsAt`（新键下**同源同一天可以有多夜**）。**⑤ ⚠ 闸门补强** —— `tools/db-verify/verify_room_migrations.py` 此前**不比较索引的唯一性、也不读外键** ⇒ 本次正好踩中（要设 UNIQUE、要保留 FK）⇒ 补 `unique` + `PRAGMA foreign_key_list` 校验 + **反向验证**（把 UNIQUE 改成普通 INDEX / 删掉 FOREIGN KEY ⇒ 脚本报不一致）。**⑥ ⚠ `10.json` 是 KSP 产物** ⇒ 顺序必须是「改实体 → `:core:database:kspDebugKotlin` → 读回 `10.json` → 把 `createSql` **逐字**抄进迁移」⇒ **不许手改**（手改会被下一次构建覆盖 ⇒ 脚本与运行期校验双向失真）。**⑦ 已知取舍** —— 重叠清理是**整行删除** ⇒ 源方二次落库若数据被截短，旧夜的非重叠尾部会被清掉（=「源方最新数据覆盖该时段」的替换语义） | **PRD v1.68**（`F-WEAR-44` ㊱；需求总数 **363** 不变） |
 | D-123 | **「数据仲裁」配置界面**（2026-11-19；PRD `F-WEAR-39` / `F-WEAR-41`）—— **① 落点** —— 设置 → 健康设备 → **数据仲裁** 子页（`WearArbitrationScreen` + `WearArbitrationViewModel` + `WearArbitrationFormat`）。**② 内容** —— 顶部一句说明（**两套场景互不影响** + **颗粒度只对之后新采的数据生效**、切换场景**不重算历史**）；**场景切换**（运动 `SPORT` / 日常 `AMBIENT`，各自独立）；**逐项指标**（按指标全集 **15 项**分组）：**策略 / 优先级 / 掉线判定（滞回）/ 输出颗粒度**（⚠ **只有 1 分钟 / 30 分钟**，无「保留原始」）+ **当前生效源**；改过的项标「**已改**」并可**单项恢复缺省**；顶部「**全部恢复缺省**」是破坏性操作 ⇒ **二次确认**；**设备属性类**（电量 / 设备信息 / 睡眠）**只读**（要说清为什么不可改，**不做成灰到看不出是什么**）。**③ 视觉** —— 复用 `core/designsystem` 的 wear 组件（`WearMetricCatalog` / `WearLabels` / `WearStatusVisuals`）⇒ **不新增视觉语言**（PRD `F-WEAR-09`）；命名一律「**连接**」**不用**「配对」（仓库纪律）。**④ 顺带** —— 设备详情页加「**请点亮手表屏幕**」提示条（判定 `wakeUpHintNeeded()`：**已连接 + 三个实时值全空 + 会话内无样本 + 设备声称支持至少一项指标**；文案两键 `wear_wakeup_notice_title` / `wear_wakeup_notice`，en + zh-rCN）。**⑤ 测试与文案** —— 新增 **5 条**单测（提示条触发/不触发的四种组合）；文案键 **755 → 795**，`checkStringKeys` 仍对齐 | **PRD `F-WEAR-39` / `F-WEAR-41`**（需求总数 **361** 不变） |
 | D-122 | **健康页：未连接也显示已存数据 + 落库完成后自动重读**（2026-11-19，所有者指示「设备没有连接也应该显示已存储的数据，不用等连接完成。连接上以后获取到最新的数据，再更新显示即可」；PRD v1.48 `F-WEAR-44` ⑥⑦）—— **① 问题（两个）** —— ① 健康页有道闸门「**非 `READY` 时设备侧值一律不出**」（原意「不显示冻结值」）⇒ 设备没连上时**整页「无数据」** ⇒ **库里 554 行、页面全空**（真机实测）；② 「曲线从数据库读历史」只发生在 ViewModel `init` 与连接变 `READY` ⇒ **而落库发生在连接就绪之后**（取数 → 聚合 → 写库）⇒ **页面永远读在写库之前** ⇒ 「连上后自动更新」这条**做不到**。**② 改法（两件）** —— ① **去掉闸门**：今天这一页照常显示库里已落库的值；**来源跟着「该天那一条样本」走**（新增纯函数 `sourceOfLastSample`；断链时快照是空的 ⇒ 否则会出现「有值却没来源」），**测量时刻标注照旧**（`measuredAtText`）⇒ 「不假装是此刻的」由它兜住；**连接状态照常显示**（页头状态卡）⇒ 「设备连没连」与「数据新不新鲜」是**两件事**；「**没数据就不显示来源**」不变。② **落库完成触发重读**：`core/data` 新增 `HealthRepository.ambientPersisted: Flow<AmbientPersistRound>`（**写库真正完成之后**才发、`rows > 0` 才发）+ `AmbientPersistCoalescer`（静默窗口 **500 ms** + 最长等待 **5 s** 兜底 ⇒ 一轮取数落几百行**只触发一次重读**、界面不闪）⇒ `HealthViewModel` 用 `collectLatest` 收它 ⇒ 重读库 ⇒ 页面自动变最新。**③ 顺带补一个既有缺口** —— `distanceDetail` / `caloriesDetail` 从未被赋值 ⇒ **活动距离 / 活动卡路里两行没有「测于 HH:mm」** ⇒ 已补齐。**④ 测试** —— 新增 **9 条**（健康页 4 条：今天给值 / 有值有来源 / 无值无来源 / 无样本无来源；合并器 5 条：一轮一个信号 / 静默窗口后才发 / 最长等待不被饿死 / 两轮两个信号 / 没写行就不算一轮）⇒ `:feature:health` 28 条 + `:core:data` 232 条全绿 | **PRD v1.48**（`F-WEAR-44` ⑥⑦ 订正；需求总数 **361** 不变） |
@@ -3204,6 +3273,7 @@ build/
 | v1.27 | 2026-11-15 | — | **新增「主题模式」用户开关（D-73 / F-SET-10）**，PRD 同步升至 **v1.31**（§6.7 主题说明更新、§13 重算 312 → **313**）。<br>**背景（用户实测 v0.7.0 后反馈）**：设置页没有深色 / 浅色入口，深色主题只能跟随系统。<br>**实现**：`AppSettings.themeMode` + `SettingsKeys.THEME_MODE` + `SettingsRepository.setThemeMode`；`SettingsViewModel`「通用」组加 `theme_mode` 下拉；中英各加 4 个字符串键（580 → 584）；`MainActivity` 用 `collectAsStateWithLifecycle` 读 `themeMode` 计算 `darkTheme` 传给 `GhTheme`，并用 `WindowInsetsControllerCompat` 同步系统栏图标对比度。<br>**门禁**：`checkStringKeys` 584 键对齐 / `testDebugUnitTest` / `lintDebug` / `assembleRelease` / `verifyReleaseAssets` 全绿。 |
 | v1.28 | 2026-11-15 | — | **深色主题链路补齐最后两环：地图底图切高德夜间样式 + 设置页/窗口底色跟随主题（D-74）**，PRD **不变**（仍 v1.31 —— 「深色主题下地图底图切换为高德夜间样式」PRD 2080 早已写明，本次是**补实现**，不是改需求）。<br>**背景（2026-11-15 真机反馈）**：用户把主题设为深色后，「**地图 并未改为深色**，**设置窗口的背景还是浅色**」。<br>**根因（两条，都是「链路断在最后一环」）**：① **「主题 → 地图样式」这一环从来就没有实现** —— 全仓**没有**任何桥接代码；九处 `MapView` 里只有首页与记录页设过 `mapType`，首页那个「夜间图层」还是**手动、临时、不落盘**的视图；② **设置页根容器没铺背景**（同模块「关于」页、「我的」页都铺了）→ 透出 **Android 窗口底色**，而窗口主题是 `android:Theme.Material.Light.NoActionBar` 且**全仓没有 `values-night` 变体** → 恒为浅色。<br>**改动**：① **§9.3 新增 D-74**；② **§2.2.1** 补 `LocalIsDarkTheme`（`core/designsystem`）与 `AmapMapType`（`core/map`）。<br>**实现侧**：① `core/map` 新增 `AmapMapType.of(dark, satellite)` 纯函数（浅/标准→`NORMAL`、浅/卫星→`SATELLITE`、深/标准→`NIGHT`、深/卫星→`NAVI_NIGHT`）+ 5 条 JVM 单测（`AMap.MAP_TYPE_*` 经 `javap -v` 实测为**编译期常量**，Kotlin 内联 → 单测无需 Android 环境）；② **九处地图全部接入**（首页 / 记录页 / 照片地图 / 记录详情 / 计划选点 / 计划详情 / 计划向导 / 盲步行走页 / 盲步揭晓缩略图），主题一变即换样式，不重建 Activity；③ **修掉首页图层菜单「只写不生效」的既有 bug**（`mapType` state 只被写、从未应用），状态拆成「设置项事实源 / 本页当前底图 / 临时覆盖」，「夜间/导航」为**本次查看的临时覆盖**（不落盘），「标准/卫星」回到主题派生；④ **底色补三层**：设置页根容器铺 `MaterialTheme.colorScheme.background`、`MainActivity` 在 `GhTheme` 内 `Root` 外包一层主题底色（**「手动强制深色」真正生效的那一层**）、新增 `values/colors.xml` + `values-night/colors.xml` + `values-night/themes.xml`（深色平台主题 `android:Theme.Material.NoActionBar`）；⑤ `core/designsystem` 新增公开 `LocalIsDarkTheme`（默认 `false`）供非 UI 模块读深浅色；⑥ `DarkColors` 显式补 `surfaceContainerHigh`(#282D34) / `surfaceContainerLow`(#191D22)（此前走 M3 深色基线 `#2B2930`，偏紫），设置页三个 Dialog 显式写 `containerColor`；⑦ **系统栏图标极性修正**：`isAppearanceLightStatusBars = !darkTheme`（原写法与该 API 语义相反，深色底下深色图标等于看不见）；⑧ 首页地图上两个白色 chip 改跟随主题。<br>**刻意不改**：橙色品牌角标 `GhColors.TagOrange*` 保持品牌值（D-72 已定）；地图折线 / 计划线等原生覆盖物色值**不随主题变**（D-72）。<br>**诚实说明**：**`MAP_TYPE_NIGHT` / `MAP_TYPE_NAVI_NIGHT` 对本项目这套高德 3D 地图是否真出夜间底图，静态无法确证**（SDK 有常量 ≠ 真机生效；`NAVI_NIGHT` 名字带 NAVI 而本项目无导航 SDK，风险最高，若无效则退回 `MAP_TYPE_SATELLITE`）—— **本版必须真机复测**。另：修 bug 的连带效果是「浅色 + 设置里选了卫星」的用户进首页**直接看到卫星底图**（此前要手动点一次菜单）。<br>**教训**：**「主题」不是一个开关，而是一条链路** —— 设置项 → 主题计算 → `MaterialTheme` → 组件取色 → **原生视图（MapView）**；前几环都通、最后一环没人接，现象就是「切了但没变」。另一条：**Android 窗口底色是 Compose 之外的一层**，只在 Compose 里铺色盖不住「手动强制深色」的场景（窗口主题只跟随**系统**夜间）。 |
 
+| v1.51 | 2026-11-21 | ▲ | **审查报告（2026-11-20）文档侧回填：§1.3 依赖基线补 robolectric / §2.1 模块清单补 `:feature:health`（9→10 个）与「feature 不得直连驱动实现类」/ §2.2 公开接口一览补本轮新增接口 / §3.1 数据库版本 6→11 + 迁移链补全到 10 段 + §3.1.2 补 v7→v11 五段迁移 / §3.5 DataStore 键表补 9 个 `wear_*` 键 + 仲裁设置键形状规则 / §5.2 页面契约表补 P-22 ~ P-25 / §9.3 新增 D-126 ~ D-138 共 13 条** — 纯实现层登记（**PRD 需求条数不变**），PRD 同步升至 **v1.69** |
 | v1.50 | 2026-11-20 | — | **睡眠链路的存储与仲裁定稿（D-124 / D-125 新增）** —— **① D-124（睡眠两表 + 去重键订正 + 区间重叠读）** —— `sleep_night` / `sleep_segment` 两表（独立通道，因 `health_sample` 装不下「一夜多段」、且睡眠是设备属性类会被现有落库出口整批丢掉）⇒ Room **v10**；⚠⚠ **去重键订正（数据丢失级）**：由「（归属日，来源）」改为「**（来源，本夜首段起点）**」（旧键会把同一天的第二段睡眠吞掉）⇒ `localDateEpochDay` 降为普通索引（语义 = **起始日**）、`fallAsleepAtMs`/`wakeUpAtMs` 改 NOT NULL（⇒ **空夜不落库**、绝不造「00:00 哨兵」）；写路径 = `replaceNight`（单 `@Transaction`）+ **同源区间精确重叠**清理（⚠ 半开区间、**相接不算重叠**、**禁止 epsilon** ⇒ 白天补觉不会被误删）；读路径 = **区间重叠**（`nightsOverlapping` / `observeNightsOverlapping`，排序键钉死）⇒ 因「按归属日过滤永远读不到 23:10(D-1)→07:05(D) 那一夜」；⚠ **闸门补强**：`tools/db-verify/verify_room_migrations.py` 此前**不比较索引唯一性、也不读外键** ⇒ 补 `unique` + `PRAGMA foreign_key_list` 校验 + 反向验证；⚠ `10.json` 是 **KSP 产物** ⇒ 「改实体 → `kspDebugKotlin` → 读回 → 逐字抄进迁移」，**不许手改**。**② D-125（区间仲裁 + 读侧融合 + 生产侧按连通分量分组）** —— 睡眠**不进数值仲裁**（EXCLUSIVE 会丢掉第二个源）⇒ 走 `mergeSleepNights`（不冲突各按各的 / 冲突按 深睡>浅睡>REM>清醒 取更深的 / 多源阶段不同则拆细再融合；⚠ 与输入顺序无关）；⚠ **不再按归属日归并**（那个步骤存在的唯一理由是旧去重键）⇒ **一个连通分量 = 一夜**、**空夜丢弃**；⚠ **生产侧也必须按连通分量分组**（原按本地日期分组 ⇒ 一夜中间醒一次会被切成两夜）⇒ 新增 `groupByConnectedComponent`；**读侧窗口规则** = 读 `[D-1 00:00, D+1 00:00)` → 融合 → **按「醒来时刻落在 D」**归属 ⇒ 夜间觉与白天补觉都归 D、跨到 D+1 的归 D+1；图域 = [最早入睡, 最晚醒来] ⇒ **两端标注与图域逐字一致**；⚠ **落库值 ≠ 界面值**（库里 = 该源各段之和未去重；界面 = 融合后的并集）⇒ **界面只显示融合值**；**阶段四色是阶段色、不是来源色** ⇒ `SleepSegment` **不加** `sourceId`（省掉一次 DDL 变更） | **PRD v1.68**（`F-WEAR-44` ㊱；需求总数 **363** 不变） |
 | v1.49 | 2026-11-19 | — | **健康页「未连接也显示已存数据 + 落库后自动重读」（D-122）+「数据仲裁」配置界面（D-123）** —— **① D-122（PRD v1.48 `F-WEAR-44` ⑥⑦）** —— 健康页去掉「非 `READY` 就不给值」的闸门 ⇒ 今天这页照常显示库里已落库的值（**来源跟着「该天那一条样本」走**、**测量时刻标注照旧**、**连接状态照常显示**）；新增 `HealthRepository.ambientPersisted` 信号（**写库完成后**才发）+ `AmbientPersistCoalescer`（静默 500 ms + 最长 5 s 兜底 ⇒ 一轮只触发一次重读）⇒ **连上后自动更新最新数据**；顺带补齐活动距离/卡路里漏掉的「测于 HH:mm」。**② D-123（PRD `F-WEAR-39`/`F-WEAR-41`）** —— 设置 → 健康设备 → **数据仲裁** 子页：两套场景切换 + 逐项指标的**策略/优先级/滞回/输出颗粒度（仅 1 分钟 / 30 分钟）/当前生效源** + 「已改」标记与逐项/全部**恢复缺省**（全部恢复有二次确认）+ 设备属性类**只读**；复用既有 wear 组件、**不新增视觉语言**；设备详情页加「**请点亮手表屏幕**」提示条。**③ 文案** —— 键数 **755 → 795**，`checkStringKeys` 仍对齐。**④ 测试** —— 新增 **14 条**（健康页 4 + 合并器 5 + 提示条 5）；`:feature:health` 28 / `:core:data` 232 / `:feature:settings` 20 条全绿 | **PRD v1.48**（`F-WEAR-44` 订正；`F-WEAR-39`/`F-WEAR-41` 的界面侧；需求总数 **361** 不变） |
 | v1.48 | 2026-11-19 | — | **分钟块取数改【降序】+ 关联收尾改【逐条等回包】（D-121 新增）** —— **纯实现侧修复**（PRD v1.47 `F-WEAR-48` 同步登记；需求总数 360 → **361**）。**① ⭐ 块号 = 时间升序**（真机 184 块实证：块 0 = 11-12 13:13、块 183 = 11-19 13:26）⇒ **块号越大越新**。**② 🔴 取数方向写反了** —— 原实现**升序**取 ⇒ 先啃最旧的 ⇒ **表一旦中途不应答，手里只剩最旧那批**：14:00 真机只拿到 11-12~11-13 的空块 ⇒ **`samples=0`** ⇒ **健康页空白 ⇒「指标后面的来源信息」也跟着不显示**；13:29 那轮表全答 184 块 ⇒ `samples=860`。⇒ **改降序**（先取最新的）；「连续 N 块无响应就放弃」在降序下 = 放弃**更旧**的块。**③ ⭐ 表按【请求次数】限量、不是按块号断** —— 14:15 真机（表亮屏）答了**最旧的**块 0..53（54 块）后不应答 ⇒ 与块号新旧无关 ⇒ **降序一定拿到「最新的那约 54 块」**（≈ 1.8 天）⇒ **降序方案成立**（原列为风险，实测排除）。**④ ⚠ 样本仍按时间升序产出** —— 步数/卡路里/距离在驱动层是**累加**的累计值、仲裁层 `SUM_DELTA` 按相邻差算增量 ⇒ 顺序反了会出**负增量**。**⑤ 🔴 关联收尾把回包丢了** —— 原实现前 5 条在 4 ms 内**连发**、之后才等 `0x0137` ⇒ 表侧每条都回了但**被当成「非响应帧」丢弃** ⇒ `tail done ok=0` **恒为 0**（收尾判定完全失真）⇒ **改逐条发、逐条等**；单步超时 **1500 ms** / 整串上限 **18 s**（外层兜底 20 s）⇒ **息屏时也不会超上限**；`0x013E` 官方不回包 ⇒ 仍不等。**⑥ 日志自证** —— `fetch done … range=183..xxx … newestMs=…`、`tail start … stepTimeout=…ms totalTimeout=…ms`、新增「整串超时 ⇒ 第 N 步未完成」。**⑦ 测试** —— 新增 **7 条** JVM 单测（取数方向 3 + 收尾 4）⇒ 模块 **626 条全绿** | **PRD v1.47**（`F-WEAR-48`）；协议事实落 `EVIDENCE.md` **§3.19** |

@@ -3,7 +3,7 @@
 An Android hiking recorder for mountain lovers: fully offline-capable, private by design, and built for real terrain.
 From route planning to on-trail recording to post-hike analysis — the complete loop for a day in the mountains.
 
-> Current version **0.9.10** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
+> Current version **0.9.11** (in development) · See [CHANGELOG.md](CHANGELOG.md) · 中文：[README.md](README.md)
 
 ## Features
 
@@ -91,8 +91,9 @@ and are **not 16 KB page-aligned**.
 Python standard library to parse ELF32/ELF64 program headers of every `lib/*/*.so`, printing
 each LOAD segment with `p_align < 16384` (ABI / name / `p_align`) plus a summary:
 
+<!-- 审查修复：SPC-8-16 / STD-8-13 —— version synced with gradle.properties (the single source of truth); the APK name follows the CI `APK_VERSION_DASHED` rule -->
 ```bash
-python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-9-11.apk
 python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
 python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so
 ```

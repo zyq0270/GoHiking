@@ -92,9 +92,10 @@ AMAP_KEY_RELEASE=你的发布Key
 用纯 Python 标准库解析 APK 内所有 `lib/*/*.so` 的 ELF32/ELF64 program header，
 打印每个 `p_align < 16384` 的 LOAD 段（ABI / 文件名 / `p_align`）并汇总：
 
+<!-- 审查修复：SPC-8-16 / STD-8-13 —— 版本号唯一来源是 gradle.properties，APK 产物名按 CI 的 `APK_VERSION_DASHED` 规则（版本号点号换连字符）算 -->
 ```bash
-# 直接查 release APK（版本 0.9.0 → 产物名 GoHiking-release-v0-9-0.apk）
-python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-9-0.apk
+# 直接查 release APK（版本 0.9.11 → 产物名 GoHiking-release-v0-9-11.apk）
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-9-11.apk
 
 # 也可扫已解压的 lib/ 目录
 python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
