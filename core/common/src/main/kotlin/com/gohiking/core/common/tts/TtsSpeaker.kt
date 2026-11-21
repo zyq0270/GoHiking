@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.tts
 
 import android.content.Context
@@ -252,7 +253,7 @@ class TtsSpeaker(
         .setOnAudioFocusChangeListener(focusListener)
         .build()
 
-    private fun onInit(status: Int) {
+    private fun onInit(status: Int): Unit {
         ready = status == TextToSpeech.SUCCESS
         _engineState.value = if (ready) TtsEngineState.READY else TtsEngineState.UNAVAILABLE
     }
@@ -264,7 +265,7 @@ class TtsSpeaker(
      * 避免「正在播放…」提示悬挂；归还焦点让被压声的后台音频恢复。
      * 每个框架调用单独 runCatching，任一失败都不影响其余清理动作。
      */
-    private fun onFocusLost() {
+    private fun onFocusLost(): Unit {
         audioFocusGranted = false
         runCatching { tts?.stop() }
         _playbackState.value = TtsPlaybackState.IDLE
@@ -273,7 +274,7 @@ class TtsSpeaker(
     }
 
     /** 重新获得音频焦点：恢复可用标记（下次 `speak` 可正常申请焦点）。 */
-    private fun onFocusGained() {
+    private fun onFocusGained(): Unit {
         audioFocusGranted = true
         Timber.d("音频焦点恢复：播报可用")
     }
@@ -353,20 +354,20 @@ class TtsSpeaker(
             // 引擎把被顶掉那条的 onStop 发给**当前**监听器，不判 id 会把新播报误置为 IDLE。
             override fun onStart(utteranceId: String?) = Unit
 
-            override fun onDone(utteranceId: String?) {
+            override fun onDone(utteranceId: String?): Unit {
                 if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
 
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
+            override fun onError(utteranceId: String?): Unit {
                 if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
 
             // N-31：QUEUE_FLUSH 会顶掉上一条未播完的语音，那条语音的终态回调是 onStop。
             // 不覆写它 → 被顶掉的那次永远不归还焦点。
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+            override fun onStop(utteranceId: String?, interrupted: Boolean): Unit {
                 if (utteranceId == id) _playbackState.value = TtsPlaybackState.IDLE
                 audioManager?.abandonAudioFocusRequest(focusRequest)
             }
@@ -390,7 +391,7 @@ class TtsSpeaker(
      * - style == null 且此前施加过风格 → 复位到 1.0/1.0（试听页切回「正常」时能真正还原）；
      * - style != null → 施加（越界值先夹到平台可用区间）。
      */
-    private fun applyStyle(engine: TextToSpeech, style: TtsStyle?) {
+    private fun applyStyle(engine: TextToSpeech, style: TtsStyle?): Unit {
         if (style == null) {
             if (!styleApplied) return
             engine.setPitch(TtsStyle.PITCH_NORMAL)
@@ -429,7 +430,7 @@ class TtsSpeaker(
     /** App 当前语言（F-ALERT-40 / F-I18N-30） */
     private fun currentLocale(): Locale = localeContext.resources.configuration.locales[0]
 
-    fun shutdown() {
+    fun shutdown(): Unit {
         audioManager?.abandonAudioFocusRequest(focusRequest)
         tts?.stop()
         tts?.shutdown()

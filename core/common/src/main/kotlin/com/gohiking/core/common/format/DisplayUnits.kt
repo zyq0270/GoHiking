@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.format
 
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,12 +56,12 @@ object DisplayUnitProvider {
     /** N-07：可观察的单位状态；单位变更时订阅方需重算所有已格式化的文案 */
     val unitsFlow: StateFlow<DisplayUnits> = _units.asStateFlow()
 
-    fun update(units: DisplayUnits) {
+    fun update(units: DisplayUnits): Unit {
         _units.value = units
     }
 
     /** 仅供测试 */
-    fun resetToMetric() {
+    fun resetToMetric(): Unit {
         _units.value = DisplayUnits()
     }
 

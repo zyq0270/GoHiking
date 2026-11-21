@@ -1,7 +1,7 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.map.search
 
 import android.content.Context
-import android.util.Log
 import com.amap.api.maps.model.LatLng
 import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.core.PoiItem
@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import timber.log.Timber
 
 /**
  * 选点候选（F-PLAN-05）。
@@ -54,7 +55,7 @@ class AmapSearchClient(context: Context) {
     // N-16：高德**搜索** SDK 的合规接口此前全仓库零调用（上轮 C-03 只覆盖了地图与定位两侧）。
     // 未声明时高德会拦截请求（返回非 1000 的 rCode），表现为候选列表始终空、逆地理恒「—」，
     // 而这些失败被 catch 吞成 Failed/null，真机极难定位。这里在每次请求前幂等声明。
-    private fun ensurePrivacyCompliance() {
+    private fun ensurePrivacyCompliance(): Unit {
         ServiceSettings.updatePrivacyShow(appContext, true, true)
         ServiceSettings.updatePrivacyAgree(appContext, true)
     }
@@ -70,12 +71,12 @@ class AmapSearchClient(context: Context) {
         try {
             block()
         } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "高德搜索 $tag 超时", e)
+            Timber.w("高德搜索 $tag 超时", e)
             fallback
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            Log.w(TAG, "高德搜索 $tag 失败", t)
+            Timber.w("高德搜索 $tag 失败", t)
             fallback
         }
 
@@ -96,7 +97,7 @@ class AmapSearchClient(context: Context) {
                                     if (rCode == RCODE_OK) {
                                         outcome(tips) { it.toSuggestion() }
                                     } else {
-                                        Log.w(TAG, "inputTips rCode=$rCode")
+                                        Timber.w("inputTips rCode=$rCode")
                                         SearchOutcome.Failed("rCode=$rCode")
                                     },
                                 )
@@ -134,8 +135,8 @@ class AmapSearchClient(context: Context) {
                         )
                     }
                     search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
-                        override fun onPoiSearched(result: PoiResult?, rCode: Int) {
-                            if (rCode != RCODE_OK) Log.w(TAG, "poiSearch rCode=$rCode")
+                        override fun onPoiSearched(result: PoiResult?, rCode: Int): Unit {
+                            if (rCode != RCODE_OK) Timber.w("poiSearch rCode=$rCode")
                             if (cont.isActive) {
                                 cont.resume(
                                     if (rCode == RCODE_OK && result != null) outcome(result.pois) { it.toSuggestion() }
@@ -167,9 +168,9 @@ class AmapSearchClient(context: Context) {
                     try {
                         val geocodeSearch = GeocodeSearch(appContext)
                         geocodeSearch.setOnGeocodeSearchListener(object : GeocodeSearch.OnGeocodeSearchListener {
-                            override fun onRegeocodeSearched(result: RegeocodeResult?, rCode: Int) {
+                            override fun onRegeocodeSearched(result: RegeocodeResult?, rCode: Int): Unit {
                                 if (!cont.isActive) return
-                                if (rCode != RCODE_OK) Log.w(TAG, "regeocode rCode=$rCode")
+                                if (rCode != RCODE_OK) Timber.w("regeocode rCode=$rCode")
                                 val addr = result?.regeocodeAddress
                                 val desc = listOfNotNull(addr?.province, addr?.city, addr?.district)
                                     .distinct()
@@ -178,7 +179,10 @@ class AmapSearchClient(context: Context) {
                                 cont.resume(desc?.takeIf { it.isNotBlank() })
                             }
 
-                            override fun onGeocodeSearched(result: com.amap.api.services.geocoder.GeocodeResult?, rCode: Int) = Unit
+                            override fun onGeocodeSearched(
+                                result: com.amap.api.services.geocoder.GeocodeResult?,
+                                rCode: Int,
+                            ) = Unit
                         })
                         val query = RegeocodeQuery(
                             LatLonPoint(latitude, longitude),
@@ -234,6 +238,5 @@ class AmapSearchClient(context: Context) {
         const val SEARCH_TIMEOUT_MS = 8_000L
         const val POI_PAGE_SIZE = 10
         const val DEFAULT_RADIUS_M = 10_000
-        const val TAG = "AmapSearchClient"
     }
 }

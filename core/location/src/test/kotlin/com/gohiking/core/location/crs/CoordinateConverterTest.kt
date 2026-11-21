@@ -38,7 +38,7 @@ class CoordinateConverterTest {
     }
 
     @Test
-    fun `gcjToWgs_迭代次数_小于5`() {        // DEV §4.11：gcjToWgs_迭代收敛 断言「迭代次数 < 5」
+    fun `gcjToWgs_迭代次数_小于5`() { // DEV §4.11：gcjToWgs_迭代收敛 断言「迭代次数 < 5」
         var iterations = 0
         var wLat = 39.9; var wLng = 116.3
         repeat(CoordinateConverter.MAX_ITER) {

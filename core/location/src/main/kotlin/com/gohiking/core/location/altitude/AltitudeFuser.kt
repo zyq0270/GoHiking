@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.altitude
 
 import kotlin.math.abs
@@ -34,22 +35,22 @@ interface AltitudeFusion {
     fun current(): Double?
 
     /** GPS 修复输入；mslAltM 优先（API 34+ getMslAltitudeMeters，防线⑤） */
-    fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double? = null)
+    fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double? = null): Unit
 
     /** 气压采样输入（hPa） */
-    fun onPressure(hPa: Double)
+    fun onPressure(hPa: Double): Unit
 
     /** 手动校准（F-REC-64）：输入已知海拔，偏移作用于全部后续输出 */
-    fun calibrateTo(knownAltitudeM: Double)
+    fun calibrateTo(knownAltitudeM: Double): Unit
 
     /** 暂停/继续：保留 anchor，仅清漂移窗口 */
-    fun onSessionPause()
+    fun onSessionPause(): Unit
 
     /** 崩溃恢复快照：`altRef to pressureRefHpa` */
     fun refSnapshot(): Pair<Double?, Double?>
 
     /** 回灌快照（恢复路径）；回灌后标定视为已完成 */
-    fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?)
+    fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?): Unit
 }
 
 class AltitudeFuser(
@@ -98,7 +99,7 @@ class AltitudeFuser(
 
     /** GPS 修复输入；mslAltM 优先（API 34+ getMslAltitudeMeters，防线⑤） */
     // ⚠ override 不允许声明默认值（编译错误），2 参调用走 [AltitudeFusion] 接口上的默认值
-    override fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double?) {
+    override fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double?): Unit {
         if (gpsAltM == null && mslAltM == null) return
         val t = nowMs()
         val alt = mslAltM ?: gpsAltM ?: return
@@ -162,7 +163,7 @@ class AltitudeFuser(
     }
 
     /** 气压采样输入（hPa）；内部按秒桶聚合取均值（≈1Hz） */
-    override fun onPressure(hPa: Double) {
+    override fun onPressure(hPa: Double): Unit {
         if (!hasBarometer) return
         val sec = nowMs() / 1000L
         if (sec != bucketSecond) {
@@ -177,14 +178,14 @@ class AltitudeFuser(
     }
 
     /** 手动校准（F-REC-64）：输入已知海拔，偏移作用于全部后续输出 */
-    override fun calibrateTo(knownAltitudeM: Double) {
+    override fun calibrateTo(knownAltitudeM: Double): Unit {
         val c = current() ?: return
         manualOffset += knownAltitudeM - c
         source = Source.MANUAL_CALIBRATED
     }
 
     /** 暂停/继续：保留 medianBuffer 与 altRef（DEV §4.3.1 anchor 保留要求），仅清漂移窗口 */
-    override fun onSessionPause() {
+    override fun onSessionPause(): Unit {
         driftWindowGpsAlts.clear()
         pendingAlt = null
     }
@@ -193,7 +194,7 @@ class AltitudeFuser(
     override fun refSnapshot(): Pair<Double?, Double?> = altRef to pressureRefHpa
 
     /** 回灌快照（baro 路径恢复）；回灌后标定视为已完成 */
-    override fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?) {
+    override fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?): Unit {
         val ref = altRefM ?: return
         altRef = ref
         pressureRefHpa = pressureRefHpaM

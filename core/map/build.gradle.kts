@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本模块已按 DEV §1.2 代码规范基线清理
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
@@ -40,6 +41,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.timber) // DEV §1.1：日志统一走 Timber（Tag 由 GhTimberTree 归一为外层类名）
 
     // 盲步解算器（BlindTargetResolver）是纯几何，可完整单测（盲步设计文档 §8.1）
     testImplementation(libs.junit4)

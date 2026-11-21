@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.map.style
 
 import org.junit.Assert.assertEquals
@@ -15,31 +16,31 @@ class AmapMapTypeTest {
 
     /** 浅色主题 + 标准底图 → 标准底图 */
     @Test
-    fun 浅色主题_标准底图_映射为MAP_TYPE_NORMAL() {
+    fun 浅色主题_标准底图_映射为MAP_TYPE_NORMAL(): Unit {
         assertEquals(1, AmapMapType.of(dark = false, satellite = false))
     }
 
     /** 浅色主题 + 卫星底图 → 卫星底图 */
     @Test
-    fun 浅色主题_卫星底图_映射为MAP_TYPE_SATELLITE() {
+    fun 浅色主题_卫星底图_映射为MAP_TYPE_SATELLITE(): Unit {
         assertEquals(2, AmapMapType.of(dark = false, satellite = true))
     }
 
     /** 深色主题 + 标准底图 → 夜间底图 */
     @Test
-    fun 深色主题_标准底图_映射为MAP_TYPE_NIGHT() {
+    fun 深色主题_标准底图_映射为MAP_TYPE_NIGHT(): Unit {
         assertEquals(3, AmapMapType.of(dark = true, satellite = false))
     }
 
     /** 深色主题 + 卫星底图 → 夜间卫星底图 */
     @Test
-    fun 深色主题_卫星底图_映射为MAP_TYPE_NAVI_NIGHT() {
+    fun 深色主题_卫星底图_映射为MAP_TYPE_NAVI_NIGHT(): Unit {
         assertEquals(6, AmapMapType.of(dark = true, satellite = true))
     }
 
     /** 常量 NIGHT_SATELLITE 与「深色 + 卫星」的映射结果一致 */
     @Test
-    fun NIGHT_SATELLITE常量与映射结果一致() {
+    fun NIGHT_SATELLITE常量与映射结果一致(): Unit {
         assertEquals(AmapMapType.of(dark = true, satellite = true), AmapMapType.NIGHT_SATELLITE)
         assertEquals(6, AmapMapType.NIGHT_SATELLITE)
     }

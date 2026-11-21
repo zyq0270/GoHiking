@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.elevation
 
 import com.gohiking.core.common.result.GhError
@@ -25,7 +26,7 @@ class RouteEvaluatorTest {
     // ---------- difficultyOf：严格不等号边界（PRD 6.2.3） ----------
 
     @Test
-    fun difficulty_边界值恰好不满足本档() {
+    fun difficulty_边界值恰好不满足本档(): Unit {
         // 恰好 5km / 300m → 不满足 EASY（严格不等号），归 MODERATE
         assertEquals(Difficulty.MODERATE, RouteEvaluator.difficultyOf(5_000.0, 300.0))
         assertEquals(Difficulty.MODERATE, RouteEvaluator.difficultyOf(5_000.0, 299.9))
@@ -55,9 +56,12 @@ class RouteEvaluatorTest {
         assertTrue(m.elevationAvailable)
         assertEquals(11008.3, m.distanceM, 2.0) // 99 × 111.1949（R=6371000 haversine）
         // 总高差 99m（0→0.099°）±阈值锚点误差
-        assertTrue("ascent=${m.ascentM}", m.ascentM!! in 89.0..99.5)
-        assertEquals(99.0, m.maxAltitudeM!!, 0.5)
-        assertEquals(0.0, m.minAltitudeM!!, 0.5)
+        val ascent = requireNotNull(m.ascentM) { "高程可用时爬升不应为 null" }
+        val maxAlt = requireNotNull(m.maxAltitudeM) { "高程可用时最高海拔不应为 null" }
+        val minAlt = requireNotNull(m.minAltitudeM) { "高程可用时最低海拔不应为 null" }
+        assertTrue("ascent=$ascent", ascent in 89.0..99.5)
+        assertEquals(99.0, maxAlt, 0.5)
+        assertEquals(0.0, minAlt, 0.5)
         // 11.008km ÷ 3.5km/h ≈ 11322s
         assertEquals(11_322.8, m.estimatedDurationSec.toDouble(), 2.0)
     }
@@ -94,16 +98,18 @@ class RouteEvaluatorTest {
         assertTrue(m.elevationAvailable)
         assertTrue("应标注为不完整", m.elevationPartial)
         assertNotNull("已知点足够时应给出爬升", m.ascentM)
-        assertTrue("爬升应大于 0：${m.ascentM}", m.ascentM!! > 0.0)
+        val partialAscent = requireNotNull(m.ascentM) { "已知点足够时应给出爬升" }
+        assertTrue("爬升应大于 0：$partialAscent", partialAscent > 0.0)
         // 缺口处不连线，因此爬升是下界：严格小于完整数据的爬升
         val fullFake: suspend (List<LatLngValue>) -> GhResult<List<Double?>> = { samples ->
             GhResult.Ok(samples.mapIndexed { i, _ -> i.toDouble() })
         }
         val full = RouteEvaluator.evaluate(pts, fullFake)
         assertFalse("完整数据不应标 partial", full.elevationPartial)
+        val fullAscent = requireNotNull(full.ascentM) { "完整数据应给出爬升" }
         assertTrue(
-            "缺口会让爬升成为下界：partial=${m.ascentM} full=${full.ascentM}",
-            m.ascentM!! <= full.ascentM!! + 1e-9,
+            "缺口会让爬升成为下界：partial=$partialAscent full=$fullAscent",
+            partialAscent <= fullAscent + 1e-9,
         )
     }
 
@@ -128,14 +134,16 @@ class RouteEvaluatorTest {
         }
         val m = RouteEvaluator.evaluate(pts, fake)
         assertTrue(m.elevationAvailable)
-        assertTrue("descent=${m.descentM}", m.descentM!! in 49.0..59.5)
-        assertEquals(541.0, m.minAltitudeM!!, 0.5)
+        val descent = requireNotNull(m.descentM) { "高程可用时下降不应为 null" }
+        val minAlt = requireNotNull(m.minAltitudeM) { "高程可用时最低海拔不应为 null" }
+        assertTrue("descent=$descent", descent in 49.0..59.5)
+        assertEquals(541.0, minAlt, 0.5)
     }
 
     // ---------- resample：50m 等距 ----------
 
     @Test
-    fun resample_间距不超采样间隔() {
+    fun resample_间距不超采样间隔(): Unit {
         val pts = (0 until 50).map { i -> LatLngValue(0.0, i * 0.001) } // 每段 111.19m
         val samples = RouteEvaluator.resample(pts, 50.0)
         // 相邻采样点间距 ≤ 50m + 浮点误差
@@ -149,7 +157,7 @@ class RouteEvaluatorTest {
     }
 
     @Test
-    fun resample_短线端点保留() {
+    fun resample_短线端点保留(): Unit {
         // 0.0001° ≈ 11.1m < 50m 间隔：不产生中间采样点，但首尾端点都在
         val pts = listOf(LatLngValue(30.0, 120.0), LatLngValue(30.0001, 120.0))
         val r = RouteEvaluator.resample(pts, 50.0)
@@ -164,7 +172,7 @@ class RouteEvaluatorTest {
     // ---------- 距离 ----------
 
     @Test
-    fun polylineDistance_两点经线距离() {
+    fun polylineDistance_两点经线距离(): Unit {
         // 0.001° 经线 ≈ 111.19m（R=6371000 haversine）
         val d = RouteEvaluator.haversineM(LatLngValue(0.0, 0.0), LatLngValue(0.0, 0.001))
         assertEquals(111.19, d, 0.1)

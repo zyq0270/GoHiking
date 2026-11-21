@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.source
 
 import android.annotation.SuppressLint
@@ -46,7 +47,7 @@ class FusedLocationSource(private val context: Context) : LocationProvider {
     private var client: com.google.android.gms.location.FusedLocationProviderClient? = null
 
     private val callback = object : LocationCallback() {
-        override fun onLocationResult(result: LocationResult) {
+        override fun onLocationResult(result: LocationResult): Unit {
             lastCallbackAtMs = System.currentTimeMillis()
             val loc = result.lastLocation ?: return
             val sent = _fixes.tryEmit(toFix(loc))
@@ -58,7 +59,7 @@ class FusedLocationSource(private val context: Context) : LocationProvider {
     }
 
     @SuppressLint("MissingPermission") // 权限在会话层已请求并校验
-    override fun start(intervalMs: Long) {
+    override fun start(intervalMs: Long): Unit {
         if (!isAvailable(context)) {
             Timber.w("GMS 不可用，Fused 备源无法启动")
             return
@@ -69,7 +70,7 @@ class FusedLocationSource(private val context: Context) : LocationProvider {
         lastCallbackAtMs = System.currentTimeMillis()
     }
 
-    override fun stop() {
+    override fun stop(): Unit {
         client?.removeLocationUpdates(callback)
     }
 

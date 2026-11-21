@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.device
 
 import org.junit.Assert.assertEquals
@@ -136,7 +137,7 @@ class DeviceStatusTest {
             nowMs = NOW,
         )
         assertTrue(s.networkAvailable)
-        assertEquals(NOW - 1_000L, s.lastFixAtMs!!)
+        assertEquals(NOW - 1_000L, requireNotNull(s.lastFixAtMs) { "近期有效 fix 应有定位时间戳" })
         assertFalse(s.noFix)
         assertTrue(s.ignoringBatteryOptimizations)
     }

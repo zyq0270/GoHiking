@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.haptics
 
 import android.content.Context
@@ -43,7 +44,7 @@ object GhHaptics {
      * 提示音走 [ToneGenerator]（无音频资源、不打断正在播放的语音播报）；
      * 铃声通道被静音时自然无声，属预期行为，不做规避。
      */
-    fun summit(context: Context) {
+    fun summit(context: Context): Unit {
         doubleTap(context)
         beep()
     }
@@ -53,12 +54,12 @@ object GhHaptics {
         runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, TONE_VOLUME) }.getOrNull()
     }
 
-    private fun beep() {
+    private fun beep(): Unit {
         runCatching { tone?.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS) }
             .onFailure { Timber.w(it, "提示音失败（忽略）") }
     }
 
-    private fun vibrate(context: Context, pattern: LongArray) {
+    private fun vibrate(context: Context, pattern: LongArray): Unit {
         if (!hasVibrator(context)) return
         runCatching {
             val effect = VibrationEffect.createWaveform(pattern, -1)

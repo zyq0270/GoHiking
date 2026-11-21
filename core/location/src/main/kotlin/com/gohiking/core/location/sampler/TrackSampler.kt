@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.sampler
 
 import com.gohiking.core.location.LocationFix
@@ -46,7 +47,7 @@ class TrackSampler(
     }
 
     /** 崩溃恢复时重置位移基准（不把恢复点与中断点连线） */
-    fun reset() {
+    fun reset(): Unit {
         lastAccepted = null
     }
 }

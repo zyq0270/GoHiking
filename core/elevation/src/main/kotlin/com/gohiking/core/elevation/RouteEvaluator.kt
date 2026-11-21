@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.elevation
 
 import com.gohiking.core.common.result.GhResult
@@ -102,7 +103,8 @@ object RouteEvaluator {
             while (j < elevations.size && elevations[j] != null) j++
             val acc = ThresholdAccumulator(DEM_ASCENT_THRESHOLD_M)
             for (k in i until j) {
-                val a = elevations[k]!!
+                // i..j 是「连续已知高程段」，段内元素按上面的 while 判定必定非 null
+                val a = requireNotNull(elevations[k]) { "连续已知高程段内不应出现 null：k=$k" }
                 acc.accept(a)
                 if (a > maxAlt) maxAlt = a
                 if (a < minAlt) minAlt = a

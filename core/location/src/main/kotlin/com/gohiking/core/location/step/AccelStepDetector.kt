@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.step
 
 import kotlin.math.PI
@@ -120,7 +121,7 @@ class AccelStepDetector(
     }
 
     /** 用当前已观测到的峰值强制结束预热（时间兜底路径） */
-    private fun finishWarmup() {
+    private fun finishWarmup(): Unit {
         threshold = if (warmupMaxPeak > 0.0) {
             (WARMUP_THRESHOLD_RATIO * warmupMaxPeak).coerceAtLeast(MIN_WARMUP_THRESHOLD)
         } else {

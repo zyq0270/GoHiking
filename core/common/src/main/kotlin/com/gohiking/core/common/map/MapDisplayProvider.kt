@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.map
 
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,12 +47,12 @@ object MapDisplayProvider {
     /** 同步读取（非组合环境，如 MapView 初始化回调） */
     val current: MapStyle get() = _style.value
 
-    fun update(style: MapStyle) {
+    fun update(style: MapStyle): Unit {
         _style.value = style
     }
 
     /** 仅供测试 */
-    fun reset() {
+    fun reset(): Unit {
         _style.value = MapStyle()
     }
 }

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.elevation
 
 import com.gohiking.core.database.entity.ElevationCacheRow
@@ -41,9 +42,12 @@ class ElevationCacheMatcherTest {
         )
         val hits = ElevationCacheMatcher.pair(rows, setOf(a, b, c))
         assertEquals(3, hits.size)
-        assertEquals(100.0, hits[a]!!, 0.0)
-        assertEquals(200.0, hits[b]!!, 0.0)
-        assertEquals(300.0, hits[c]!!, 0.0)
+        val altA = requireNotNull(hits[a]) { "命中 A 的高程不应缺失" }
+        val altB = requireNotNull(hits[b]) { "命中 B 的高程不应缺失" }
+        val altC = requireNotNull(hits[c]) { "命中 C 的高程不应缺失" }
+        assertEquals(100.0, altA, 0.0)
+        assertEquals(200.0, altB, 0.0)
+        assertEquals(300.0, altC, 0.0)
     }
 
     @Test

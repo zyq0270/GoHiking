@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.altitude
 
 /**
@@ -44,7 +45,7 @@ class FakeAltitudeFuser(
 
     override fun current(): Double? = currentAlt
 
-    override fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double?) {
+    override fun onGpsFix(gpsAltM: Double?, verticalAccuracyM: Double?, mslAltM: Double?): Unit {
         gpsFixes += Triple(gpsAltM, verticalAccuracyM, mslAltM)
         if (replay.isEmpty()) {
             // 透传：MSL 优先（同真实实现的取数顺序）
@@ -55,23 +56,23 @@ class FakeAltitudeFuser(
         if (cursor < replay.size) currentAlt = replay[cursor++]
     }
 
-    override fun onPressure(hPa: Double) {
+    override fun onPressure(hPa: Double): Unit {
         pressureSamples += hPa
     }
 
-    override fun calibrateTo(knownAltitudeM: Double) {
+    override fun calibrateTo(knownAltitudeM: Double): Unit {
         calibrations += knownAltitudeM
         currentAlt = knownAltitudeM
         source = AltitudeFuser.Source.MANUAL_CALIBRATED
     }
 
-    override fun onSessionPause() {
+    override fun onSessionPause(): Unit {
         pauseCount++
     }
 
     override fun refSnapshot(): Pair<Double?, Double?> = currentAlt to pressureSamples.lastOrNull()
 
-    override fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?) {
+    override fun restoreRef(altRefM: Double?, pressureRefHpaM: Double?): Unit {
         restoredRef = altRefM to pressureRefHpaM
         currentAlt = altRefM
     }

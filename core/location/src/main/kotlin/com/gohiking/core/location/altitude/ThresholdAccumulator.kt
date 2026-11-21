@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.altitude
 
 /**
@@ -25,7 +26,7 @@ class ThresholdAccumulator(private val thresholdM: Double) {
     }
 
     /** 崩溃恢复回灌锚点与已累计值（recording_state.statAnchorM 等） */
-    fun restore(restoredAnchor: Double?, restoredAscent: Double, restoredDescent: Double) {
+    fun restore(restoredAnchor: Double?, restoredAscent: Double, restoredDescent: Double): Unit {
         anchor = restoredAnchor
         ascent = restoredAscent
         descent = restoredDescent

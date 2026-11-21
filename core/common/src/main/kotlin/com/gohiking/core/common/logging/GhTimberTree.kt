@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.logging
 
 import timber.log.Timber
@@ -82,7 +83,7 @@ class GhTimberTree : Timber.DebugTree() {
  * 为什么只去到**第一个** `$`：Kotlin 的嵌套/内部类形如 `Outer$Inner`，
  * `Outer` 才是有意义的身份。
  *
- * 纯函数 ⇒ **零 Android 依赖**（不碰 `android.util.Log` / `android.os.Build`），
+ * 纯函数 ⇒ **零 Android 依赖**（不碰 Android 框架日志 / `android.os.Build`），
  * 可直接在本地 JVM 单测里测（见 `GhTimberTreeTest`）。
  */
 internal fun stableTag(className: String): String {

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location
 
 /**
@@ -12,21 +13,26 @@ package com.gohiking.core.location
  */
 object PrivacyConsent {
 
-    @Volatile
-    var agreed: Boolean = false
-        private set
-
-    fun markAgreed() {
-        agreed = true
+    /**
+     * Holder 模式（DEV §1.2「禁 `object` 单例中的可变字段」）：
+     * 进程级可变状态放在 Holder **实例**里，`object` 本身只保留一个不可变引用。
+     */
+    private class Holder {
+        @Volatile
+        var agreed: Boolean = false
     }
 
-    /** 仅供测试/重启流程复位；正常只在同意时置 true */
-    fun resetForTest() {
-        agreed = false
+    private val holder = Holder()
+
+    /** 用户是否已同意隐私政策（只读；写入只能经 [markAgreed]）。 */
+    val agreed: Boolean get() = holder.agreed
+
+    fun markAgreed(): Unit {
+        holder.agreed = true
     }
 
-    fun assertAgreed(component: String) {
-        check(agreed) {
+    fun assertAgreed(component: String): Unit {
+        check(holder.agreed) {
             "AMap $component 在用户同意隐私政策前被初始化（DEV §1.5 红线）"
         }
     }

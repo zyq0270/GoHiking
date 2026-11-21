@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.altitude
 
 import org.junit.Assert.assertEquals
@@ -24,7 +25,7 @@ class ThresholdAccumulatorTest {
         acc.accept(3.0)
         acc.accept(6.0)
         assertEquals(6.0, acc.ascent, 1e-9)
-        assertEquals(6.0, acc.currentAnchor()!!, 1e-9)
+        assertEquals(6.0, requireNotNull(acc.currentAnchor()) { "阈值触发后应有锚点" }, 1e-9)
     }
 
     @Test

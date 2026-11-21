@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.source
 
 import com.gohiking.core.location.LocationFix
@@ -58,7 +59,7 @@ class SwitchingLocationProvider(
     private var primaryCollectJob: Job? = null
     private var backupCollectJob: Job? = null
 
-    override fun start(intervalMs: Long) {
+    override fun start(intervalMs: Long): Unit {
         primary.start(intervalMs)
         // N-06：主源报不可用错误（KEY 鉴权失败 7 / 缺权限 12 / 定位失败 14）时切备源。
         // 此前该回调全仓库零赋值点——DEV §6.2 的「主源报不可用错误 → 切备源」完全没接线，
@@ -112,7 +113,7 @@ class SwitchingLocationProvider(
     }
 
     /** 切备源；主源保留待恢复（H-03：此前 stop 主源会让「恢复后切回」永远不可达） */
-    private fun switchToBackup(intervalMs: Long) {
+    private fun switchToBackup(intervalMs: Long): Unit {
         if (usingBackup) return
         val b = backup
         if (b == null) {
@@ -132,7 +133,7 @@ class SwitchingLocationProvider(
         collectBackup()
     }
 
-    private fun collectBackup() {
+    private fun collectBackup(): Unit {
         if (backupCollectJob?.isActive == true) return
         val b = backup ?: return
         backupCollectJob = scope.launch {
@@ -144,7 +145,7 @@ class SwitchingLocationProvider(
         }
     }
 
-    override fun stop() {
+    override fun stop(): Unit {
         watchdogJob?.cancel()
         watchdogJob = null
         primaryCollectJob?.cancel()

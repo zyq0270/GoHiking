@@ -1,7 +1,7 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.map.route
 
 import android.content.Context
-import android.util.Log
 import com.amap.api.maps.model.LatLng
 import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.route.RouteSearch
@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import timber.log.Timber
 
 /** 规划出的单条步行线路（任务 #19/#20 消费；本批先落可用封装） */
 data class PlannedPath(
@@ -157,7 +158,7 @@ class RouteSearchClient(context: Context) {
                 isCancellation = t is CancellationException,
             )
             if (err == null) throw t
-            Log.w(TAG, "高德步行规划 $tag 请求失败或超时", t)
+            Timber.w("高德步行规划 $tag 请求失败或超时", t)
             GhResult.Err(err)
         }
 
@@ -178,26 +179,42 @@ class RouteSearchClient(context: Context) {
                 // V2 关键：不设置 ShowFields 时 steps/polyline/distance 全为空（日志实锤「原始备选=3 有效=0」）
                 query.showFields = RouteSearchV2.ShowFields.POLINE or RouteSearchV2.ShowFields.COST
                 search.setRouteSearchListener(object : RouteSearchV2.OnRouteSearchListener {
-                    override fun onWalkRouteSearched(result: WalkRouteResultV2?, rCode: Int) {
-                        if (rCode != RCODE_OK) Log.w(TAG, "高德步行规划 V2 rCode=$rCode")
+                    override fun onWalkRouteSearched(result: WalkRouteResultV2?, rCode: Int): Unit {
+                        if (rCode != RCODE_OK) Timber.w("高德步行规划 V2 rCode=$rCode")
                         if (cont.isActive) {
                             cont.resume(
                                 if (rCode == RCODE_OK && result != null) {
                                     // 部分路线（过短 / 不可步行）会返回 distance 有值但 steps/polyline 为空——
                                     // 必须剔除，否则「假成功」一路走到 chips / 保存 / 详情
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
-                                        .also { Log.i(TAG, "高德步行规划 V2 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                        .also {
+                                            Timber.i(
+                                                "高德步行规划 V2 原始备选=${result.paths.size} " +
+                                                    "有效=${it.size} dist=${it.firstOrNull()?.distanceM}",
+                                            )
+                                        }
                                 } else {
-                                    Log.w(TAG, "高德步行规划 V2 失败 rCode=$rCode")
+                                    Timber.w("高德步行规划 V2 失败 rCode=$rCode")
                                     emptyList()
                                 },
                             )
                         }
                     }
 
-                    override fun onDriveRouteSearched(result: com.amap.api.services.route.DriveRouteResultV2?, rCode: Int) = Unit
-                    override fun onBusRouteSearched(result: com.amap.api.services.route.BusRouteResultV2?, rCode: Int) = Unit
-                    override fun onRideRouteSearched(result: com.amap.api.services.route.RideRouteResultV2?, rCode: Int) = Unit
+                    override fun onDriveRouteSearched(
+                        result: com.amap.api.services.route.DriveRouteResultV2?,
+                        rCode: Int,
+                    ) = Unit
+
+                    override fun onBusRouteSearched(
+                        result: com.amap.api.services.route.BusRouteResultV2?,
+                        rCode: Int,
+                    ) = Unit
+
+                    override fun onRideRouteSearched(
+                        result: com.amap.api.services.route.RideRouteResultV2?,
+                        rCode: Int,
+                    ) = Unit
                 })
                 search.calculateWalkRouteAsyn(query)
                 // 取消 / 超时后摘掉监听，避免闭包继续持有 continuation（S-03）
@@ -220,25 +237,41 @@ class RouteSearchClient(context: Context) {
                     RouteSearch.WalkRouteQuery(fromAndTo)
                 }
                 search.setRouteSearchListener(object : RouteSearch.OnRouteSearchListener {
-                    override fun onWalkRouteSearched(result: WalkRouteResult?, rCode: Int) {
-                        if (rCode != RCODE_OK) Log.w(TAG, "高德步行规划 V1 rCode=$rCode")
+                    override fun onWalkRouteSearched(result: WalkRouteResult?, rCode: Int): Unit {
+                        if (rCode != RCODE_OK) Timber.w("高德步行规划 V1 rCode=$rCode")
                         if (cont.isActive) {
                             cont.resume(
                                 if (rCode == RCODE_OK && result != null) {
                                     result.paths.map { it.toPlannedPath() }.filter { it.points.size >= 2 }
                                         // V1 分支使用正确的 V1 日志文案
-                                        .also { Log.i(TAG, "高德步行规划 V1 原始备选=${result.paths.size} 有效=${it.size} dist=${it.firstOrNull()?.distanceM}") }
+                                        .also {
+                                            Timber.i(
+                                                "高德步行规划 V1 原始备选=${result.paths.size} " +
+                                                    "有效=${it.size} dist=${it.firstOrNull()?.distanceM}",
+                                            )
+                                        }
                                 } else {
-                                    Log.w(TAG, "高德步行规划 V1 失败 rCode=$rCode")
+                                    Timber.w("高德步行规划 V1 失败 rCode=$rCode")
                                     emptyList()
                                 },
                             )
                         }
                     }
 
-                    override fun onDriveRouteSearched(result: com.amap.api.services.route.DriveRouteResult?, rCode: Int) = Unit
-                    override fun onBusRouteSearched(result: com.amap.api.services.route.BusRouteResult?, rCode: Int) = Unit
-                    override fun onRideRouteSearched(result: com.amap.api.services.route.RideRouteResult?, rCode: Int) = Unit
+                    override fun onDriveRouteSearched(
+                        result: com.amap.api.services.route.DriveRouteResult?,
+                        rCode: Int,
+                    ) = Unit
+
+                    override fun onBusRouteSearched(
+                        result: com.amap.api.services.route.BusRouteResult?,
+                        rCode: Int,
+                    ) = Unit
+
+                    override fun onRideRouteSearched(
+                        result: com.amap.api.services.route.RideRouteResult?,
+                        rCode: Int,
+                    ) = Unit
                 })
                 search.calculateWalkRouteAsyn(query)
                 cont.invokeOnCancellation { search.setRouteSearchListener(null) }
@@ -256,6 +289,5 @@ class RouteSearchClient(context: Context) {
         /** rCode==1000 才算成功（DEV §4.8） */
         const val RCODE_OK = 1000
         const val ROUTE_TIMEOUT_MS = 8_000L
-        const val TAG = "RouteSearchClient"
     }
 }

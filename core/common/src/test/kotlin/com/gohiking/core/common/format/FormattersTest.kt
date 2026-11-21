@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.format
 
 import org.junit.After
@@ -12,7 +13,7 @@ class FormattersTest {
      * 否则会污染同批次其它测试（它们全在默认公制下断言）。
      */
     @After
-    fun resetUnits() {
+    fun resetUnits(): Unit {
         DisplayUnitProvider.resetToMetric()
     }
 

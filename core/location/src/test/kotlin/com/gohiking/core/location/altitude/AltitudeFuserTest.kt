@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.altitude
 
 import org.junit.Assert.assertEquals
@@ -34,7 +35,8 @@ class AltitudeFuserTest {
         f.onPressure(1013.25)
         t = 10_100L
         // 标定集 = {100,102,104,101,103} 中位数 102；气压 = 标准大气 → 气压高度 ≈ pRef → 估值 ≈ 102
-        assertEquals(102.0, f.current()!!, 0.5)
+        val est = requireNotNull(f.current()) { "标定窗口结束后应给出估值" }
+        assertEquals(102.0, est, 0.5)
         assertEquals(AltitudeFuser.Source.BAROMETER_FUSED, f.source)
     }
 
@@ -50,7 +52,7 @@ class AltitudeFuserTest {
         f.onPressure(1003.25) // -10 hPa（sec 11 桶）
         t = 12_000L
         f.onPressure(1003.25) // 提交 sec 11 桶 → latest 生效
-        val est = f.current()!!
+        val est = requireNotNull(f.current()) { "气压压降后应给出估值" }
         assertTrue("expected >105, got $est", est > 105.0) // 10hPa ≈ 84m
     }
 
@@ -73,7 +75,7 @@ class AltitudeFuserTest {
             f.onPressure(p)
         }
         t = 21_000L
-        val est = f.current()!!
+        val est = requireNotNull(f.current()) { "中值滤波后应给出估值" }
         assertTrue("spike should be filtered, got $est", est < 104.0)
     }
 
@@ -98,7 +100,7 @@ class AltitudeFuserTest {
         f.onGpsFix(110.0, 5.0)
         f.onPressure(1013.25)
         t = 71_500L
-        val est = f.current()!!
+        val est = requireNotNull(f.current()) { "漂移修正后应给出估值" }
         assertTrue("drift correction should raise estimate, got $est", est > 100.5)
         assertTrue("correction is first-order k=0.1, should stay well below 110, got $est", est < 103.0)
     }
@@ -115,7 +117,8 @@ class AltitudeFuserTest {
         t = 11_000L
         f.onGpsFix(500.0, 25.0) // 精度 >20m，不参与
         t = 11_100L
-        assertEquals(100.0, f.current()!!, 0.5)
+        val est = requireNotNull(f.current()) { "GPS_ONLY 路径应给出估值" }
+        assertEquals(100.0, est, 0.5)
         assertEquals(AltitudeFuser.Source.GPS_ONLY, f.source)
     }
 
@@ -129,7 +132,8 @@ class AltitudeFuserTest {
         t = 11_000L
         f.onGpsFix(120.0, 5.0) // 候选变化，但只出现一次
         t = 11_100L
-        assertEquals("unstable change must not confirm", 100.0, f.current()!!, 1.0)
+        val unstable = requireNotNull(f.current()) { "未稳定变化时仍应给出估值" }
+        assertEquals("unstable change must not confirm", 100.0, unstable, 1.0)
         // 连续稳定 10 秒
         for (i in 12..25) {
             t = i * 1000L
@@ -138,7 +142,8 @@ class AltitudeFuserTest {
         t = 26_000L
         f.onGpsFix(120.0, 5.0)
         t = 26_100L
-        assertEquals("stable change should confirm to 120", 120.0, f.current()!!, 1.0)
+        val stable = requireNotNull(f.current()) { "稳定变化确认后应给出估值" }
+        assertEquals("stable change should confirm to 120", 120.0, stable, 1.0)
     }
 
     @Test
@@ -151,7 +156,8 @@ class AltitudeFuserTest {
         t = 11_000L
         f.onGpsFix(50.0, 5.0, mslAltM = 100.0)
         t = 11_100L
-        assertEquals(100.0, f.current()!!, 0.5)
+        val est = requireNotNull(f.current()) { "MSL 优先路径应给出估值" }
+        assertEquals(100.0, est, 0.5)
     }
 
     // —— 手动校准 ——
@@ -166,9 +172,10 @@ class AltitudeFuserTest {
         t = 11_000L
         f.onGpsFix(100.0, 5.0)
         t = 11_100L
-        val before = f.current()!!
+        val before = requireNotNull(f.current()) { "手动校准前应有估值" }
         f.calibrateTo(before + 13.0)
-        assertEquals(before + 13.0, f.current()!!, 0.1)
+        val after = requireNotNull(f.current()) { "手动校准后应有估值" }
+        assertEquals(before + 13.0, after, 0.1)
         assertEquals(AltitudeFuser.Source.MANUAL_CALIBRATED, f.source)
     }
 
@@ -194,6 +201,8 @@ class AltitudeFuserTest {
         f.onSessionPause()
         t += 5_000L
         f.onPressure(1013.25)
-        assertEquals(before!!, f.current()!!, 0.5)
+        val beforeAlt = requireNotNull(before) { "暂停前应有估值" }
+        val afterAlt = requireNotNull(f.current()) { "暂停后仍应有估值" }
+        assertEquals(beforeAlt, afterAlt, 0.5)
     }
 }

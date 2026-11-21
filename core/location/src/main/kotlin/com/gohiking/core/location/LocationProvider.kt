@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location
 
 /** 定位修复（DEV §6.2）。坐标统一 GCJ-02：高德源不转，Fused 源必须先转 */
@@ -30,8 +31,8 @@ interface LocationProvider {
      */
     val lastFixAtMs: kotlinx.coroutines.flow.StateFlow<Long?> get() = NO_FIX_FLOW
 
-    fun start(intervalMs: Long)
-    fun stop()
+    fun start(intervalMs: Long): Unit
+    fun stop(): Unit
 
     companion object {
         /** 恒 null 的默认流：不单独采集定位时间的实现共享此单一实例兜底 */

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.source
 
 import android.content.Context
@@ -86,7 +87,7 @@ class AmapLocationSource @Inject constructor(
         }
     }
 
-    override fun start(intervalMs: Long) {
+    override fun start(intervalMs: Long): Unit {
         if (option == null || option?.interval != intervalMs) {
             option = AMapLocationClientOption().apply {
                 locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
@@ -106,7 +107,7 @@ class AmapLocationSource @Inject constructor(
         if (lastValidFixAtMs == 0L) lastValidFixAtMs = now
     }
 
-    override fun stop() {
+    override fun stop(): Unit {
         client?.stopLocation()
         // L-02：release() 此前 grep 零命中 —— AMapLocationClient 持有的原生资源与后台
         // 定位线程从进程启动就一直活着，暂停/停止后从不释放。
@@ -126,7 +127,7 @@ class AmapLocationSource @Inject constructor(
         return AMapLocationClient(context.applicationContext).also { client = it }
     }
 
-    fun release() {
+    fun release(): Unit {
         client?.onDestroy()
         client = null
     }

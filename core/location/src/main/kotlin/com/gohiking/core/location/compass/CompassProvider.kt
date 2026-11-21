@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.compass
 
 import android.content.Context
@@ -82,7 +83,7 @@ interface CompassProvider {
     val availability: StateFlow<CompassAvailability>
 
     /** 注销传感器监听（离开页面必须调用） */
-    fun close()
+    fun close(): Unit
 }
 
 /**
@@ -109,7 +110,7 @@ class RotationVectorCompassProvider(
         MutableStateFlow(resolveAvailability(sensorManager)).asStateFlow()
 
     private val listener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
+        override fun onSensorChanged(event: SensorEvent): Unit {
             if (event.sensor?.type != Sensor.TYPE_ROTATION_VECTOR) return
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
             val matrix = if (displayRotation != null) {
@@ -166,7 +167,7 @@ class RotationVectorCompassProvider(
         }
     }
 
-    override fun close() {
+    override fun close(): Unit {
         sensorManager.unregisterListener(listener)
         producer = null
     }

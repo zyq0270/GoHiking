@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.map.location
 
 import com.amap.api.maps.LocationSource
@@ -26,7 +27,7 @@ class ProviderLocationSource(
     private var listener: LocationSource.OnLocationChangedListener? = null
     private var job: Job? = null
 
-    override fun activate(l: LocationSource.OnLocationChangedListener?) {
+    override fun activate(l: LocationSource.OnLocationChangedListener?): Unit {
         listener = l
         job?.cancel()
         job = scope.launch {
@@ -36,7 +37,7 @@ class ProviderLocationSource(
         }
     }
 
-    override fun deactivate() {
+    override fun deactivate(): Unit {
         job?.cancel()
         job = null
         listener = null

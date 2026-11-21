@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.common.diag
 
 import android.content.Context
@@ -29,12 +30,20 @@ object GhDiagnostics {
 
     private const val DIR_NAME = "diagnostics"
 
-    /** install 时缓存 applicationContext（进程级单例，不泄漏 Activity）；供无 context 参数的 [record] 使用。 */
-    @Volatile
-    private var appContext: Context? = null
+    /**
+     * Holder 模式（DEV §1.2「禁 `object` 单例中的可变字段」）：
+     * 进程级可变状态放在 Holder **实例**里，`object` 本身只保留一个不可变引用。
+     */
+    private class Holder {
+        /** install 时缓存 applicationContext（进程级单例，不泄漏 Activity）；供无 context 参数的 [record] 使用。 */
+        @Volatile
+        var appContext: Context? = null
 
-    @Volatile
-    private var installed = false
+        @Volatile
+        var installed = false
+    }
+
+    private val holder = Holder()
 
     /**
      * 注册全局未捕获异常处理器。**保留原 handler**：写完崩溃文件后原样委托它，
@@ -43,16 +52,16 @@ object GhDiagnostics {
      * 重复调用安全：`installed` 标志 + 检查当前 handler 是否已是本类的 `CrashHandler`，
      * 避免层层嵌套导致一次崩溃写多份、委托链变长。
      */
-    fun install(context: Context) {
-        appContext = context.applicationContext
-        if (installed) return
+    fun install(context: Context): Unit {
+        holder.appContext = context.applicationContext
+        if (holder.installed) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         if (previous is CrashHandler) {
-            installed = true
+            holder.installed = true
             return
         }
         Thread.setDefaultUncaughtExceptionHandler(CrashHandler(previous))
-        installed = true
+        holder.installed = true
     }
 
     /**
@@ -61,8 +70,8 @@ object GhDiagnostics {
      *
      * 文本经 [DiagFormat.sanitizeLine] 压成单行；[writeWithinLimit] 保证单文件不超过 256 KB。
      */
-    fun record(tag: String, message: String) {
-        val ctx = appContext ?: return
+    fun record(tag: String, message: String): Unit {
+        val ctx = holder.appContext ?: return
         runCatching {
             val dir = diagDir(ctx) ?: return@runCatching
             enforceCapacity(dir)
@@ -94,7 +103,7 @@ object GhDiagnostics {
         runCatching { listFiles(context) }.getOrDefault(emptyList())
 
     /** 清空全部诊断文件；单个删除失败不影响其余文件。 */
-    fun clear(context: Context) {
+    fun clear(context: Context): Unit {
         runCatching {
             listFiles(context).forEach { f -> runCatching { f.delete() } }
         }
@@ -128,7 +137,7 @@ object GhDiagnostics {
      *
      * 诊断场景「保新不保旧」，比新建分片文件更简单且文件名恒为 `log-<date>.txt`。
      */
-    private fun writeWithinLimit(file: File, text: String, append: Boolean) {
+    private fun writeWithinLimit(file: File, text: String, append: Boolean): Unit {
         runCatching {
             val incoming = text.toByteArray(Charsets.UTF_8)
             val existing = if (append && file.exists()) {
@@ -147,7 +156,7 @@ object GhDiagnostics {
     }
 
     /** 容量防线：文件数 ≤ 20，超出按 lastModified 删最旧；并兜底删除任何已超限的历史文件。 */
-    private fun enforceCapacity(dir: File) {
+    private fun enforceCapacity(dir: File): Unit {
         runCatching {
             val arr = dir.listFiles()?.toList().orEmpty()
                 .filter { it.isFile && it.name.endsWith(".txt") }
@@ -165,7 +174,7 @@ object GhDiagnostics {
     }
 
     /** 写崩溃文件：头部（时间/线程/包名/版本） + 完整堆栈。 */
-    private fun writeCrash(context: Context, thread: Thread, error: Throwable) {
+    private fun writeCrash(context: Context, thread: Thread, error: Throwable): Unit {
         runCatching {
             val dir = diagDir(context) ?: return@runCatching
             enforceCapacity(dir)
@@ -221,8 +230,8 @@ object GhDiagnostics {
     private class CrashHandler(
         private val previous: Thread.UncaughtExceptionHandler?,
     ) : Thread.UncaughtExceptionHandler {
-        override fun uncaughtException(t: Thread, e: Throwable) {
-            runCatching { appContext?.let { writeCrash(it, t, e) } }
+        override fun uncaughtException(t: Thread, e: Throwable): Unit {
+            runCatching { holder.appContext?.let { writeCrash(it, t, e) } }
             previous?.uncaughtException(t, e)
         }
     }

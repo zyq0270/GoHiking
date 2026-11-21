@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.step
 
 import android.content.Context
@@ -23,14 +24,14 @@ interface StepSource {
     val wire: String
 
     /** 暂停期间不计步：暂停时冻结计数（级①更新基准），默认空实现 */
-    fun pause() {}
-    fun resume() {}
+    fun pause(): Unit {}
+    fun resume(): Unit {}
 
     /**
      * 释放底层资源（注销传感器监听）。H-04：此前三处 registerListener 均无配对 unregister，
      * 记录停止后加速度计仍按 SENSOR_DELAY_GAME 采样，持续耗电。
      */
-    fun close() {}
+    fun close(): Unit {}
 }
 
 object StepWire {
@@ -64,7 +65,7 @@ class SensorCounterStepSource(
     private var paused = false
 
     private val listener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
+        override fun onSensorChanged(event: SensorEvent): Unit {
             val raw = event.values.firstOrNull()?.toLong() ?: return
             if (raw < lastRaw) {
                 // F-REC-72：current < lastRaw → 设备重启 → 本段不再累加，UI 提示
@@ -88,7 +89,7 @@ class SensorCounterStepSource(
         }
     }
 
-    override fun pause() {
+    override fun pause(): Unit {
         // 暂停期间不计步：把当前 raw 冻结进累计
         if (lastRaw >= 0 && baseRaw >= 0 && !regressed) {
             accumulated += (lastRaw - baseRaw).toInt()
@@ -97,11 +98,11 @@ class SensorCounterStepSource(
         paused = true
     }
 
-    override fun resume() {
+    override fun resume(): Unit {
         paused = false
     }
 
-    override fun close() {
+    override fun close(): Unit {
         paused = true
         sensorManager.unregisterListener(listener)
     }
@@ -116,7 +117,7 @@ class SensorDetectorStepSource(private val sensorManager: SensorManager) : StepS
     private var paused = false
 
     private val listener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
+        override fun onSensorChanged(event: SensorEvent): Unit {
             if (paused) return
             if (event.sensor?.type == Sensor.TYPE_STEP_DETECTOR) {
                 flow.value = flow.value + 1
@@ -132,15 +133,15 @@ class SensorDetectorStepSource(private val sensorManager: SensorManager) : StepS
         }
     }
 
-    override fun pause() {
+    override fun pause(): Unit {
         paused = true
     }
 
-    override fun resume() {
+    override fun resume(): Unit {
         paused = false
     }
 
-    override fun close() {
+    override fun close(): Unit {
         paused = true
         sensorManager.unregisterListener(listener)
     }
@@ -159,7 +160,7 @@ class AccelAlgorithmStepSource(
     private var paused = false
 
     private val listener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
+        override fun onSensorChanged(event: SensorEvent): Unit {
             if (paused) return
             val v = event.values
             // 50Hz：靠 SENSOR_DELAY_GAME 近似，无需自行节流（重复样本无峰值影响）
@@ -177,15 +178,15 @@ class AccelAlgorithmStepSource(
         }
     }
 
-    override fun pause() {
+    override fun pause(): Unit {
         paused = true
     }
 
-    override fun resume() {
+    override fun resume(): Unit {
         paused = false
     }
 
-    override fun close() {
+    override fun close(): Unit {
         paused = true
         sensorManager.unregisterListener(listener)
     }

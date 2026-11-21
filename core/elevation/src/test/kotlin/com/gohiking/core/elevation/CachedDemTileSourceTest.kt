@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.elevation
 
 import com.gohiking.core.common.result.GhResult
@@ -24,7 +25,7 @@ class CachedDemTileSourceTest {
     // ---------- 插值正确值 ----------
 
     @Test
-    fun interpolate_等距三点_返回加权均值() {
+    fun interpolate_等距三点_返回加权均值(): Unit {
         // 三点距 (0,0) 都 ≈111.19m，IDW 权重相等 → 算术平均 (100+200+300)/3
         val samples = listOf(
             s(-0.001, 0.0, 100.0),
@@ -33,11 +34,12 @@ class CachedDemTileSourceTest {
         )
         val v = ElevationInterpolator.interpolate(samples, 0.0, 0.0)
         assertNotNull(v)
-        assertEquals(200.0, v!!, 0.5)
+        val value = requireNotNull(v) { "等距三点插值不应返回 null" }
+        assertEquals(200.0, value, 0.5)
     }
 
     @Test
-    fun interpolate_近点权重更高() {
+    fun interpolate_近点权重更高(): Unit {
         val samples = listOf(
             s(0.0005, 0.0, 100.0), // ≈55m（近）
             s(0.002, 0.0, 200.0),  // ≈222m
@@ -45,7 +47,7 @@ class CachedDemTileSourceTest {
         )
         val v = ElevationInterpolator.interpolate(samples, 0.0, 0.0)
         assertNotNull(v)
-        val value = v!!
+        val value = requireNotNull(v) { "近点权重插值不应返回 null" }
         assertTrue("应偏向近点 100：value=$value", value in 100.0..150.0)
         assertTrue("严格小于简单均值 200：value=$value", value < 200.0)
     }
@@ -53,13 +55,13 @@ class CachedDemTileSourceTest {
     // ---------- 样本不足 / 重复点 / 半径 ----------
 
     @Test
-    fun interpolate_不同坐标少于三_返回null() {
+    fun interpolate_不同坐标少于三_返回null(): Unit {
         val samples = listOf(s(0.0005, 0.0, 100.0), s(0.0, 0.0005, 200.0))
         assertNull(ElevationInterpolator.interpolate(samples, 0.0, 0.0)) // 绝不编造 / 沿用
     }
 
     @Test
-    fun interpolate_重复坐标去重_不虚增样本返回null() {
+    fun interpolate_重复坐标去重_不虚增样本返回null(): Unit {
         val samples = listOf(
             s(0.0005, 0.0, 100.0),
             s(0.0005, 0.0, 200.0),
@@ -73,7 +75,7 @@ class CachedDemTileSourceTest {
     }
 
     @Test
-    fun interpolate_超出半径样本被过滤_返回null() {
+    fun interpolate_超出半径样本被过滤_返回null(): Unit {
         val samples = listOf(
             s(0.005, 0.0, 100.0),  // ≈556m > 300m
             s(-0.005, 0.0, 200.0),
@@ -83,7 +85,7 @@ class CachedDemTileSourceTest {
     }
 
     @Test
-    fun failureReason_本地无缓存与样本不足() {
+    fun failureReason_本地无缓存与样本不足(): Unit {
         assertEquals(
             ElevationInterpolator.REASON_NO_CACHE,
             ElevationInterpolator.failureReason(emptyList(), 0.0, 0.0),
@@ -99,7 +101,7 @@ class CachedDemTileSourceTest {
     // ---------- 坐标系一致性（GCJ-02 ↔ WGS-84 不混算） ----------
 
     @Test
-    fun 坐标系一致性_WGS84样本命中_GCJ02偏移样本不混入() {
+    fun 坐标系一致性_WGS84样本命中_GCJ02偏移样本不混入(): Unit {
         val lat = 30.0
         val lng = 120.0 // 中国境内，GCJ-02 偏移显著
         val wgs = listOf(
@@ -141,8 +143,10 @@ class CachedDemTileSourceTest {
         }
         val m = RouteEvaluator.evaluate(pts, fake)
         assertTrue(m.elevationAvailable)
-        assertEquals(500.0, m.maxAltitudeM!!, 0.0) // 采样点最大值
-        assertEquals(100.0, m.minAltitudeM!!, 0.0)
+        val maxAlt = requireNotNull(m.maxAltitudeM) { "高程可用时最大海拔不应为 null" }
+        val minAlt = requireNotNull(m.minAltitudeM) { "高程可用时最小海拔不应为 null" }
+        assertEquals(500.0, maxAlt, 0.0) // 采样点最大值
+        assertEquals(100.0, minAlt, 0.0)
         assertTrue("estimatedAscentM 与 ascentM 同源", m.ascentM == m.estimatedAscentM)
         assertEquals(m.estimatedDurationSec, m.durationSec)
         assertEquals((m.distanceM / (3.5 / 3.6)).toLong(), m.durationSec) // 距离 ÷ 3.5km/h
@@ -152,7 +156,7 @@ class CachedDemTileSourceTest {
     // ---------- 难度边界（PRD 6.2.3 严格不等号） ----------
 
     @Test
-    fun difficulty_严格不等号边界() {
+    fun difficulty_严格不等号边界(): Unit {
         // 恰好 5km/300m 不满足 EASY → MODERATE；恰好 10km/800m → HARD；恰好 15km/1500m → CHALLENGING
         assertEquals(Difficulty.MODERATE, RouteEvaluator.difficultyOf(5_000.0, 300.0))
         assertEquals(Difficulty.HARD, RouteEvaluator.difficultyOf(10_000.0, 800.0))

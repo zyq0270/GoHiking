@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.core.location.sampler
 
 import com.gohiking.core.location.LocationFix
@@ -36,7 +37,8 @@ class TrackSamplerTest {
         // ~55m 位移
         val sample = sampler.accept(fix(40.0005, 116.0))
         assertNotNull(sample)
-        assertEquals(0, sample!!.quality)
+        val quality = requireNotNull(sample) { "位移达标时应入库并给出采样点" }
+        assertEquals(0, quality.quality)
     }
 
     @Test
@@ -44,7 +46,8 @@ class TrackSamplerTest {
         val sampler = TrackSampler()
         sampler.accept(fix(40.0, 116.0))
         val sample = sampler.accept(fix(40.001, 116.0, accuracy = 80f))
-        assertEquals(1, sample!!.quality)
+        val quality = requireNotNull(sample) { "位移达标时应入库并给出采样点" }
+        assertEquals(1, quality.quality)
     }
 
     @Test
@@ -53,7 +56,8 @@ class TrackSamplerTest {
         sampler.accept(fix(40.0, 116.0, ts = 0))
         // 500m / 10s = 50 m/s > 30km/h，且 SDK speed 缺失走差分
         val sample = sampler.accept(fix(40.0045, 116.0, ts = 10_000))
-        assertEquals(2, sample!!.quality)
+        val quality = requireNotNull(sample) { "超速时仍应入库并给出采样点" }
+        assertEquals(2, quality.quality)
     }
 
     @Test
@@ -62,8 +66,9 @@ class TrackSamplerTest {
         sampler.accept(fix(40.0, 116.0, ts = 0))
         // 差分会得出高速，但 SDK speed=1.5 → quality 正常
         val sample = sampler.accept(fix(40.0045, 116.0, speed = 1.5f, ts = 10_000))
-        assertEquals(0, sample!!.quality)
-        assertEquals(1.5f, sample.fix.speedMps, 1e-6f)
+        val quality = requireNotNull(sample) { "位移达标时应入库并给出采样点" }
+        assertEquals(0, quality.quality)
+        assertEquals(1.5f, quality.fix.speedMps, 1e-6f)
     }
 
     @Test
