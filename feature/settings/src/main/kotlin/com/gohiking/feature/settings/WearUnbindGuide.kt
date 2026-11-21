@@ -95,6 +95,13 @@ private fun vendorCopy(vendorKey: String): VendorUnbindCopy = when (vendorKey) {
         stepsRes = CoreR.string.wear_unbind_steps_huawei,
         labelRes = CoreR.string.wear_unbind_vendor_huawei,
     )
+    // ⚠ LuckRing 的官方 App **只能用来解绑**（它会占住 Bluetooth peer，第三方连不上）
+    //   ⇒ 这里给的是「去官方 App 解绑」的入口，不是取数入口。
+    VendorUnbindGuides.KEY_LUCKRING -> VendorUnbindCopy(
+        appNameRes = CoreR.string.wear_unbind_app_luckring,
+        stepsRes = CoreR.string.wear_unbind_steps_luckring,
+        labelRes = CoreR.string.wear_unbind_vendor_luckring,
+    )
     else -> VendorUnbindCopy(
         appNameRes = 0,
         stepsRes = CoreR.string.wear_unbind_steps_generic,

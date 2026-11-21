@@ -11,6 +11,8 @@
     <queries>
         <!-- 华为运动健康（官方 App） -->
         <package android:name="com.huawei.health" />
+        <!-- LuckRing 官方 App（只能用来解绑：它会占住 Bluetooth peer，取数不能靠它） -->
+        <package android:name="com.kewo.coolring" />
     </queries>
 
 </manifest>

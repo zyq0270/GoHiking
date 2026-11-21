@@ -765,9 +765,12 @@
     <string name="wear_pair_notice_steps_title">How to unbind, by brand</string>
     <string name="wear_pair_notice_data">Unbinding does not touch the data you have in the official app. Once connected, GoHiking and the official app keep their data apart, so the data on both sides is unaffected.</string>
     <string name="wear_unbind_vendor_huawei">Huawei</string>
+    <string name="wear_unbind_vendor_luckring">LuckRing</string>
     <string name="wear_unbind_vendor_generic">Other brands</string>
     <string name="wear_unbind_app_huawei">HUAWEI Health</string>
+    <string name="wear_unbind_app_luckring">LuckRing app</string>
     <string name="wear_unbind_steps_huawei">Open HUAWEI Health → Devices → pick this device → Unbind</string>
+    <string name="wear_unbind_steps_luckring">Open the official LuckRing app → Me → Devices → pick this ring → Unbind</string>
     <string name="wear_unbind_steps_generic">Open the official app of the brand → Devices → Unbind (menu names differ by brand)</string>
     <string name="wear_pair_unbind_card_title">One step before the first connection</string>
     <string name="wear_pair_unbind_card_body">Before you connect “%1$s” for the first time, unbind it in %2$s (otherwise the watch refuses third-party connections). Once connected, the data on both sides stays separate.</string>

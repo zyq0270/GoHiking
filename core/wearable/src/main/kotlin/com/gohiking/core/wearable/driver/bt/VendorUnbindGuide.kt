@@ -62,6 +62,9 @@ object VendorUnbindGuides {
     /** 厂商键 · 华为。 */
     const val KEY_HUAWEI: String = "huawei"
 
+    /** 厂商键 · LuckRing（智能戒指）。 */
+    const val KEY_LUCKRING: String = "luckring"
+
     /** 厂商键 · 兜底（认不出是哪家 / 没有已知的官方 App）。 */
     const val KEY_GENERIC: String = "generic"
 
@@ -69,14 +72,27 @@ object VendorUnbindGuides {
     const val HUAWEI_HEALTH_PACKAGE: String = "com.huawei.health"
 
     /**
+     * LuckRing 官方 App 的包名。
+     *
+     * ⚠ **官方 App 只能用来解绑，不能用来取数**：它一旦连上这台戒指就会**占住 Bluetooth peer**
+     *   （GATT 通道被官方 App 握在手里）⇒ 第三方 App 再也连不上去、拿不到任何数据。
+     *   ⇒ 本 App 走自己的路连表取数，**解绑**这一步只能交给官方 App 做。
+     */
+    const val LUCKRING_APP_PACKAGE: String = "com.kewo.coolring"
+
+    /**
      * 驱动 `vendorId` → 厂商键（**已认领**的设备走这条）。
      *
      * ⚠ 字面量 `"huawei-watch"` 与 `HuaweiHealthDriver.VENDOR_ID` 一致 ——
      * 这里**故意不 import** `driver.huawei` 的常量：那样会让 `driver/bt → driver/huawei`
      * 形成反向依赖（驱动层是 `huawei → bt` 的方向）。
+     *
+     * ⚠ 同理：字面量 `"luckring"` 与 LuckRing 驱动的 `VENDOR_ID` 一致，**同样不 import**
+     *   （否则又变成 `driver/bt → driver/luckring` 的反向依赖）。
      */
     private val VENDOR_ID_TO_KEY: Map<String, String> = mapOf(
         "huawei-watch" to KEY_HUAWEI,
+        "luckring" to KEY_LUCKRING,
     )
 
     /**
@@ -84,14 +100,19 @@ object VendorUnbindGuides {
      *
      * ⚠ 只认**厂商名本身**（如 `huawei`）—— 不认 `watch` / `band` 这类通用词
      * （手环、手表都可能是别家的；认错了就是给错步骤）。
+     *
+     * ⚠ `luckring` 认的是**品牌名本身**（LuckRing）；不认 `cool` / `ring` 这类通用词
+     *   （`ring` 是「戒指」的通用词，别家的智能戒指也叫这个）。
      */
     private val NAME_MARKERS: List<Pair<String, String>> = listOf(
         "huawei" to KEY_HUAWEI,
+        "luckring" to KEY_LUCKRING,
     )
 
     /** 厂商键 → 官方 App 包名（**没有官方 App 的厂商就不出现在这张表里**）。 */
     private val OFFICIAL_APP_PACKAGES: Map<String, String> = mapOf(
         KEY_HUAWEI to HUAWEI_HEALTH_PACKAGE,
+        KEY_LUCKRING to LUCKRING_APP_PACKAGE,
     )
 
     /**
@@ -100,7 +121,7 @@ object VendorUnbindGuides {
      * ⚠ 这里只列**确实知道官方 App 与路径**的厂商；
      * 「其他品牌」的通用步骤由界面单独补一行（不在本表里）。
      */
-    val knownVendorKeys: List<String> = listOf(KEY_HUAWEI)
+    val knownVendorKeys: List<String> = listOf(KEY_HUAWEI, KEY_LUCKRING)
 
     /**
      * 这台设备该给哪一套解绑指引。

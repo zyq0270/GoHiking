@@ -764,9 +764,12 @@
     <string name="wear_pair_notice_steps_title">各厂商的解绑步骤</string>
     <string name="wear_pair_notice_data">解除绑定不会动到你在官方 App 里的数据。连接成功后，GoHiking 与官方 App 各存各的，两边的数据互不影响。</string>
     <string name="wear_unbind_vendor_huawei">华为</string>
+    <string name="wear_unbind_vendor_luckring">LuckRing</string>
     <string name="wear_unbind_vendor_generic">其他品牌</string>
     <string name="wear_unbind_app_huawei">华为运动健康</string>
+    <string name="wear_unbind_app_luckring">LuckRing 官方 App</string>
     <string name="wear_unbind_steps_huawei">打开「华为运动健康」→「设备」→ 选中这台设备 →「解除绑定」</string>
+    <string name="wear_unbind_steps_luckring">打开官方「LuckRing」App →「我的」里的「设备」→ 找到这只戒指 → 点「解除绑定」</string>
     <string name="wear_unbind_steps_generic">打开该品牌的官方 App →「设备」→ 解除绑定（各家菜单名称略有不同）</string>
     <string name="wear_pair_unbind_card_title">首次连接前，先做一步</string>
     <string name="wear_pair_unbind_card_body">首次连接「%1$s」前，请先在 %2$s 里解除绑定这台设备（否则手表会拒绝第三方连接）。连接成功后两边的数据互不影响。</string>
