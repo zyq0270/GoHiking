@@ -195,7 +195,8 @@ object SplitsCalculator {
             val dist = GeoMath.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
             val sec = ((b.timestamp - a.timestamp) / 1000).coerceAtLeast(0)
             val before = acc.ascent
-            val counted = acc.accept(b.altitude!!)
+            // ⚠ 审查修复：STD-4-01 —— 禁 `!!`；缺海拔 ⇒ 显式失败（与原 NPE 同义）
+            val counted = acc.accept(requireNotNull(b.altitude) { "轨迹点缺海拔，无法累计爬升" })
             confirmedGain = acc.ascent
             out[index] = out[index].copy(
                 distanceM = out[index].distanceM + dist,

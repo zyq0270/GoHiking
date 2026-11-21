@@ -73,7 +73,8 @@ class IoRepository @Inject constructor(
             generator = generator,
         )
         output.buffered().use {
-            it.write(IoCodecs.json.encodeToString(PlannedRouteEnvelope.serializer(), envelope).toByteArray(Charsets.UTF_8))
+            it.write(IoCodecs.json.encodeToString(PlannedRouteEnvelope.serializer(),
+                envelope).toByteArray(Charsets.UTF_8))
         }
         true
     }

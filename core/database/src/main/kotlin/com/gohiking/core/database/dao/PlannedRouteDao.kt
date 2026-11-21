@@ -14,47 +14,58 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface PlannedRouteDao {
     @Insert
-    suspend fun insert(route: PlannedRouteEntity)
+    suspend fun insert(route: PlannedRouteEntity): Unit
 
     @Insert
-    suspend fun insertLegs(legs: List<PlannedLegEntity>)
+    suspend fun insertLegs(legs: List<PlannedLegEntity>): Unit
 
     /** 线路与段同事务落库（半截数据无意义：route 无 legs 时管理列表会显示空壳） */
     @Transaction
-    suspend fun saveWithLegs(route: PlannedRouteEntity, legs: List<PlannedLegEntity>) {
+    suspend fun saveWithLegs(route: PlannedRouteEntity, legs: List<PlannedLegEntity>): Unit {
         insert(route)
         insertLegs(legs)
     }
 
+    /**
+     * 全部线路（含段），按创建时刻倒序。
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(createdAt DESC, id ASC)`
+     *   （`id` = UUID 主键 ⇒ 同一创建时刻的多条线路顺序**确定**）。
+     */
     @Transaction
-    @Query("SELECT * FROM planned_route ORDER BY createdAt DESC")
+    @Query("SELECT * FROM planned_route ORDER BY createdAt DESC, id ASC")
     fun observeAllWithLegs(): Flow<List<PlannedRouteWithLegs>>
 
     @Transaction
     @Query("SELECT * FROM planned_route WHERE id = :id")
     suspend fun withLegs(id: String): PlannedRouteWithLegs?
 
-    /** 导出全量备份用（F-IO-03） */
+    /**
+     * 导出全量备份用（F-IO-03）
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(createdAt DESC, id ASC)`
+     *   （与 [observeAllWithLegs] 同一排序键 ⇒ 导出顺序与界面顺序一致）。
+     */
     @Transaction
-    @Query("SELECT * FROM planned_route ORDER BY createdAt DESC")
+    @Query("SELECT * FROM planned_route ORDER BY createdAt DESC, id ASC")
     suspend fun allWithLegs(): List<PlannedRouteWithLegs>
 
     @Update
-    suspend fun update(route: PlannedRouteEntity)
+    suspend fun update(route: PlannedRouteEntity): Unit
 
     /** 计划详情编辑保存（P-07→详情）：同事务替换段 + 更新主表（半截数据无意义） */
     @Transaction
-    suspend fun replaceLegsAndSave(route: PlannedRouteEntity, legs: List<PlannedLegEntity>) {
+    suspend fun replaceLegsAndSave(route: PlannedRouteEntity, legs: List<PlannedLegEntity>): Unit {
         deleteLegsOf(route.id)
         update(route)
         insertLegs(legs)
     }
 
     @Query("DELETE FROM planned_leg WHERE plannedRouteId = :routeId")
-    suspend fun deleteLegsOf(routeId: String)
+    suspend fun deleteLegsOf(routeId: String): Unit
 
     @Query("DELETE FROM planned_route WHERE id = :id")
-    suspend fun deleteById(id: String)
+    suspend fun deleteById(id: String): Unit
 
     /** 「原路返回」用：把去程折线反向 */
     @Query("SELECT polylineJson FROM planned_leg WHERE id = :legId")
@@ -66,7 +77,7 @@ interface PlannedRouteDao {
 
     /** 导入重建途经点（F-IO-21；M2 规划链路暂不写该表，导入端先支持） */
     @Insert
-    suspend fun insertWaypoints(items: List<PlannedWaypointEntity>)
+    suspend fun insertWaypoints(items: List<PlannedWaypointEntity>): Unit
 
     /** 导出计划线路途经点（F-PLAN-43） */
     @Query("SELECT * FROM planned_waypoint WHERE legId IN (:legIds) ORDER BY orderIndex")

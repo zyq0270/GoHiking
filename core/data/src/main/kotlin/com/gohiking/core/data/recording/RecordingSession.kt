@@ -18,6 +18,7 @@ import com.gohiking.core.data.alert.AlertSample
 import com.gohiking.core.data.arbitration.HealthArbitrationSession
 import com.gohiking.core.data.arbitration.HealthStepSourceWire
 import com.gohiking.core.data.arbitration.PhoneHealthSources
+import com.gohiking.core.data.arbitration.arbitrationConfig
 import com.gohiking.core.data.arbitration.deviceHealthSource
 import com.gohiking.core.data.arbitration.toHealthSamples
 import com.gohiking.core.data.alert.AlertSettings
@@ -55,10 +56,13 @@ import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
 import com.gohiking.core.wearable.arbitration.ArbitrationOutcome
 import com.gohiking.core.wearable.arbitration.DataSourceRef
+import com.gohiking.core.wearable.arbitration.EffectiveArbitrationConfig
+import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SourceCandidate
 import com.gohiking.core.wearable.arbitration.SourceKind
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
+import com.gohiking.core.wearable.arbitration.resolveArbitrationConfig
 import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.domain.HealthSample
 import androidx.room.withTransaction
@@ -298,9 +302,9 @@ class RecordingSession @Inject constructor(
     private val markers = mutableListOf<MarkerEntity>()
     // DateTimeFormatter 线程安全且不可变，无需 ThreadLocal（K2 起 SimpleDateFormat?.get() 可空告警）
     /** F-REC-10：自动暂停期间的定位探测间隔（ms；比正常 1 s 采样省电，又不至于恢复太慢） */
-    private val AUTO_PAUSE_PROBE_MS = 5_000L
+    private val autoPauseProbeMs = 5_000L
 
-    private val DATE_TIME_FORMAT =
+    private val dateTimeFormatter =
         java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.ROOT)
     private var sequenceByType = mutableMapOf<String, Int>()
 
@@ -325,9 +329,28 @@ class RecordingSession @Inject constructor(
      *
      * ⚠ **记录期不能直接落库**：`trip` 行在停止时才 insert，而 `health_sample` 的外键指向
      * `trip(id)`（CASCADE）⇒ 记录期写库必然 FOREIGN KEY constraint failed。
-     * 所以记录期只进这个内存缓冲（已按 10 秒降采样），停止后随 trip 同事务批量落库。
+     * 所以记录期只进这个内存缓冲（⚠ 审查修复：STD-6-01 / SPC-6-01 —— 缓冲的职责是
+     * **按窗口聚合**，产出的每一行都是**窗口行**，不再是「窗口列为 NULL 的原始行」），
+     * 停止后随 trip 同事务批量落库。
      */
+    @Volatile
     private var healthBuffer = HealthSampleBuffer()
+
+    /**
+     * **「运动套」的生效仲裁配置**（PRD `F-WEAR-41` ①：记录进行中用「运动」套）。
+     *
+     * ⚠ 审查修复：SPC-6-04 —— 记录期**必须**读设置里的「运动套」
+     *   （策略 / 优先级 / 滞回 / 冻结 / 融合 / **输出颗粒度**）⇒ 否则用户改了设置也零效果。
+     *
+     * ⚠ **生效时机**：
+     * - **开始记录时**用当时的生效配置初始化（仲裁规则 + 窗口颗粒度）；
+     * - **记录进行中**用户改了设置 ⇒ 由下面的「变更监听」立即换规则 / 换颗粒度
+     *   ⇒ **下一个落库窗口**即生效（⚠ **不重算历史**：已定稿的窗口行一律不动，
+     *   PRD `F-WEAR-41` ④）。
+     */
+    private val sportArbitrationConfig: StateFlow<EffectiveArbitrationConfig> =
+        settingsRepository.arbitrationConfig(GranularityScenario.SPORT)
+            .stateIn(scope, SharingStarted.Eagerly, resolveArbitrationConfig(GranularityScenario.SPORT))
 
     /**
      * 健康采集协程（连接设备 + 订阅样本流）。
@@ -345,7 +368,28 @@ class RecordingSession @Inject constructor(
     //   **仍由各自的既有链负责**，本会话只把它们的输出当「候选源」送进来。
     //
     // ⚠ **逐场重建**：上一场的冻结源（可累加量必须锁源）绝不能继承到下一场。
-    private var arbitration = HealthArbitrationSession()
+    //
+    // ⚠ 审查修复：SPC-6-04 —— 规则**来自「运动套」设置**（`HealthArbitrationSession.withConfig`），
+    //   不再是固定的缺省规则表 ⇒ 用户改的策略 / 优先级 / 滞回 / 冻结 / 融合**真正生效**。
+    @Volatile
+    private var arbitration = HealthArbitrationSession.withConfig(sportArbitrationConfig.value)
+
+    /**
+     * 「运动套」设置的**变更监听**（审查修复：SPC-6-04）。
+     *
+     * ⚠ 用户在记录**进行中**改了「运动套」⇒ **下一个落库窗口**即生效：
+     * - **仲裁规则**换新（策略 / 优先级 / 滞回 / 冻结 / 融合）—— 不重建会话
+     *   ⇒ 已有的仲裁状态（生效源 / 切源时刻 / 冻结源）**保留**（改设置不让曲线乱跳）；
+     * - **输出颗粒度**换新 ⇒ 只对**新**窗口生效（⚠ **不重算历史**，PRD `F-WEAR-41` ④）。
+     */
+    init {
+        scope.launch {
+            sportArbitrationConfig.collect { config ->
+                arbitration.applyRules(config.rules)
+                healthBuffer.applySettings(config.toGranularitySettings())
+            }
+        }
+    }
 
     /** 手机侧候选源（身份固定 ⇒ 每场建一次；显示名本地化 ⇒ 由文案资源给）。 */
     private var phoneBarometerSource: DataSourceRef? = null
@@ -412,7 +456,8 @@ class RecordingSession @Inject constructor(
         }
 
     /** —— 开始记录（F-REC-01/02）—— */
-    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {        if (_state.value !is SessionState.Idle && _state.value !is SessionState.Finished) return
+    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {        if (_state.value !is
+        SessionState.Idle && _state.value !is SessionState.Finished) return
         // 气压计探测（DEV §4.4）：Sensor.TYPE_PRESSURE 定义在 Sensor 类上，
         // 通过 SensorManager.getDefaultSensor 判断气压计是否可用
         hasBarometer = context.getSystemService(SensorManager::class.java)
@@ -444,7 +489,8 @@ class RecordingSession @Inject constructor(
         sequenceByType.clear()
         buffer.clear()
         // 逐场重建健康样本缓冲（D-83）：上一场的样本在 save / discard 时已清空，这里兜底防串场
-        healthBuffer = HealthSampleBuffer()
+        // ⚠ 审查修复：SPC-6-04 —— 缓冲按**「运动套」的生效输出颗粒度**建（PRD F-WEAR-41 ①）
+        healthBuffer = HealthSampleBuffer(sportArbitrationConfig.value.toGranularitySettings())
         healthJob?.cancel()
         healthJob = null
         // ⚠ 本场尚未开始采健康样本 ⇒ 仓库侧**不写常态行**（见 HealthRepository.setRecordingActive）
@@ -458,7 +504,8 @@ class RecordingSession @Inject constructor(
         lowBattery = false // 逐场重建；startLocationCollection 自读 / UI 会刷新
         currentSteps = -1
         // 仲裁会话逐场重建（可累加量的冻结源绝不能跨场继承）
-        arbitration = HealthArbitrationSession()
+        // ⚠ 审查修复：SPC-6-04 —— 用**「运动套」**的生效规则建（策略 / 优先级 / 滞回 / 冻结 / 融合）
+        arbitration = HealthArbitrationSession.withConfig(sportArbitrationConfig.value)
         stepBaselines.clear()
         pendingPhoneSteps = null
         phoneStepEligibleAtMs = 0L
@@ -694,7 +741,7 @@ class RecordingSession @Inject constructor(
                 ?.let { context.getString(com.gohiking.core.resources.R.string.blind_trip_name, it) }
                 ?: context.getString(com.gohiking.core.resources.R.string.blind_trip_name_unrevealed)
         } else {
-            planName ?: DATE_TIME_FORMAT.format(
+            planName ?: dateTimeFormatter.format(
                 java.time.Instant.ofEpochMilli(startedAtMs).atZone(java.time.ZoneId.systemDefault())
             )
         }
@@ -787,8 +834,23 @@ class RecordingSession @Inject constructor(
                 // 健康样本与 trip 同事务（D-83）：
                 // ⚠ **必须排在 insert(trip) 之后** —— health_sample 的外键指向 trip(id)，
                 // 行程行还没落库就插样本会被外键拒绝（FOREIGN KEY constraint failed）。
+                // ⚠ 审查修复：STD-6-01 / SPC-6-01 —— 缓冲产出的是**窗口行**（窗口五列齐全），
+                //   **原始行不再落库**（PRD F-WEAR-42）。
+                // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`insertWindowRowsIfAbsent`：
+                //   同一窗口第二次来时照样命中 ⇒ 不重复落；且**只认窗口行** ⇒ 老原始行不挡路）。
+                //   整个批次在**同一个事务**里 ⇒ 中途失败不留半截数据。
                 val healthEntities = healthBuffer.toEntities(draft.trip.id)
-                if (healthEntities.isNotEmpty()) db.healthSampleDao().insertAll(healthEntities)
+                if (healthEntities.isNotEmpty()) {
+                    val inserted = db.healthSampleDao().insertWindowRowsIfAbsent(healthEntities)
+                    // ⚠ **诊断日志**：被唯一键挡下的行 = 同一窗口已存在（正常：重连重拉）
+                    if (inserted.any { it < 0L }) {
+                        Timber.i(
+                            "健康样本窗口行已存在（跳过）：本轮=%d 行 落库=%d 行",
+                            healthEntities.size,
+                            inserted.count { it >= 0L },
+                        )
+                    }
+                }
                 db.recordingStateDao().clear()
             }
             // ⚠ 事务**提交后**才清缓冲：事务失败（回滚）时缓冲仍在，用户重试保存不会丢健康数据
@@ -913,7 +975,10 @@ class RecordingSession @Inject constructor(
         blindWalkedM = restoredWalkedM
         currentSteps = -1
         // 崩溃恢复 = 新的一场 ⇒ 仲裁会话与基准都重建（不继承上一场的冻结源）
-        arbitration = HealthArbitrationSession()
+        // ⚠ 审查修复：SPC-6-04 —— 同样按**「运动套」**的生效规则建
+        arbitration = HealthArbitrationSession.withConfig(sportArbitrationConfig.value)
+        // 崩溃恢复的缓冲是空的（进程被杀 ⇒ 内存缓冲全丢）⇒ 按「运动套」颗粒度重建一份
+        healthBuffer = HealthSampleBuffer(sportArbitrationConfig.value.toGranularitySettings())
         stepBaselines.clear()
         pendingPhoneSteps = null
         phoneStepEligibleAtMs = 0L
@@ -1201,12 +1266,14 @@ class RecordingSession @Inject constructor(
     }
 
     /**
-     * 仲裁结果 → **健康样本缓冲** + **行程统计**。
+     * 仲裁结果 → **健康样本窗口缓冲** + **行程统计**。
      *
      * - **样本**：仲裁选中的值（带 `sourceId` / `sourceName`）⇒ 落库后能按来源分组统计（PRD F-WEAR-25）；
      * - **行程步数**：**同一个值**（一份口径，D-37）⇒ 不会出现「样本是设备的、行程是手机的」两个步数。
      *
      * ⚠ 值不可用（`null`）⇒ **不产出样本**（绝不写 0 冒充）。
+     * ⚠ 审查修复：STD-6-01 / SPC-6-01 —— 这里的样本**只作聚合输入**
+     *   （缓冲按窗口聚合成**窗口行**才落库；PRD F-WEAR-42「原始样本只作仲裁输入、不落库」）。
      */
     private fun applyArbitrated(metric: MetricClass, outcome: ArbitrationOutcome) {
         val isSteps = metric == MetricClass.STEPS
@@ -1462,7 +1529,9 @@ class RecordingSession @Inject constructor(
         // 最高速度：仅统计有效点（与 PRD 6.5.2 的 quality==0 口径一致）
         if (sample.quality == 0) {
             val sp = sample.fix.speedMps.toDouble()
-            if (maxSpeedMps == null || sp > maxSpeedMps!!) maxSpeedMps = sp
+            // ⚠ 审查修复：STD-4-01 —— `maxSpeedMps` 是 `var` ⇒ 不能 smart cast ⇒ 先取局部值
+            val knownMaxSpeed = maxSpeedMps
+            if (knownMaxSpeed == null || sp > knownMaxSpeed) maxSpeedMps = sp
         }
         // 海拔融合（DEV §4.3）：每个 fix 都喂给 fuser（精度门控/稳定确认由 fuser 内部处理）
         altitudeFuser?.onGpsFix(fix.altitudeM, fix.verticalAccuracyM?.toDouble(), fix.mslAltitudeM)
@@ -1470,8 +1539,11 @@ class RecordingSession @Inject constructor(
         val altitude = if (sample.quality == 0) altitudeFuser?.current() else null
         if (altitude != null) {
             statAccumulator.accept(altitude)
-            if (maxAltitudeM == null || altitude > maxAltitudeM!!) maxAltitudeM = altitude
-            if (minAltitudeM == null || altitude < minAltitudeM!!) minAltitudeM = altitude
+            // ⚠ 审查修复：STD-4-01 —— 同上：`var` 属性不能 smart cast ⇒ 取局部值再比
+            val knownMaxAltitude = maxAltitudeM
+            if (knownMaxAltitude == null || altitude > knownMaxAltitude) maxAltitudeM = altitude
+            val knownMinAltitude = minAltitudeM
+            if (knownMinAltitude == null || altitude < knownMinAltitude) minAltitudeM = altitude
             // 海拔 / 爬升 → 候选源（派生量**继承输入源**，不另立第二套口径；PRD F-WEAR-29）
             phoneAltitudeSource?.let { src ->
                 submitPhone(MetricClass.ALTITUDE, src, altitude, receivedAtMs = fix.timestampMs)
@@ -1645,7 +1717,7 @@ class RecordingSession @Inject constructor(
     /**
      * F-REC-10：进入**自动**暂停。
      *
-     * 与手动 [pause] 的关键差别：**不停定位**，只把采样间隔降到 [AUTO_PAUSE_PROBE_MS]。
+     * 与手动 [pause] 的关键差别：**不停定位**，只把采样间隔降到 [autoPauseProbeMs]。
      * 原因：手动暂停是用户的明确意图，停采最省电；自动暂停必须自己知道「用户又开始走了」，
      * 停了定位就永远恢复不了（初版正是这里踩空：`pause()` 内 `locationProvider.stop()`，
      * 自动恢复成了永远不会执行的死代码）。
@@ -1666,7 +1738,7 @@ class RecordingSession @Inject constructor(
         scope.launch { persistSessionState() }
         _state.value = s.copy(status = "PAUSED", pausedAtMs = lastPausedAtMs, autoPaused = true)
         // 低频探测：5 秒一个点，走出 5 m 后的一两个周期内即可恢复
-        locationProvider.start(intervalMs = AUTO_PAUSE_PROBE_MS)
+        locationProvider.start(intervalMs = autoPauseProbeMs)
         Timber.d("自动暂停 segment=%d（保留低频定位用于恢复判定）", currentSegment)
     }
 

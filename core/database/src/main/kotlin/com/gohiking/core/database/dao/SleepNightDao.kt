@@ -42,7 +42,7 @@ abstract class SleepNightDao {
 
     /** 更新一夜（按主键匹配）。 */
     @Update
-    abstract suspend fun updateNight(entity: SleepNightEntity)
+    abstract suspend fun updateNight(entity: SleepNightEntity): Unit
 
     /**
      * 删掉某一夜（**整行**删）。
@@ -51,15 +51,15 @@ abstract class SleepNightDao {
      *   ⇒ ⇒ 不会留下「指向不存在的一夜的孤儿段」。
      */
     @Query("DELETE FROM sleep_night WHERE id = :nightId")
-    abstract suspend fun deleteNight(nightId: Long)
+    abstract suspend fun deleteNight(nightId: Long): Unit
 
     /** 删掉某一夜的**全部**分段（替换语义的第一步）。 */
     @Query("DELETE FROM sleep_segment WHERE nightId = :nightId")
-    abstract suspend fun deleteSegmentsOf(nightId: Long)
+    abstract suspend fun deleteSegmentsOf(nightId: Long): Unit
 
     /** 批量写入分段。 */
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    abstract suspend fun insertSegments(list: List<SleepSegmentEntity>)
+    abstract suspend fun insertSegments(list: List<SleepSegmentEntity>): Unit
 
     /**
      * 按**去重键**取那一夜；没有 ⇒ null。

@@ -107,6 +107,25 @@ class HealthSampleDaoTest {
         assertEquals("HEART_RATE", left.single().capability)
     }
 
+    /**
+     * ④ 审查修复：SPC-6-02 —— **原始行不参与聚合**（avg/max/min 不与窗口行混算）。
+     *
+     * ⚠ 原始行与窗口行混算 ⇒ 出来的平均值**用户从没测过**（伪数据）
+     *   ⇒ 与 PRD `F-WEAR-42` ③「导出与记录详情统计**同一口径**（都读聚合行）」对齐。
+     */
+    @Test
+    fun aggregateQueries_ignoreRawRows() = runBlocking {
+        val dao = db.healthSampleDao()
+        // ⚠ 一条**原始行**（窗口列全空）+ 一条**窗口行**（值不同 ⇒ 混算就能看出来）
+        dao.insert(rawSample("t1", "HEART_RATE", 1_000, 10.0))
+        dao.insert(sample("t1", "HEART_RATE", 1_000, 80.0))
+
+        val rows = dao.summaryBySource("t1")
+        assertEquals(1, rows.size)
+        assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
+        assertEquals(80.0, rows.single().avg!!, 0.001)
+    }
+
     private fun trip(id: String) = TripEntity(
         id = id,
         name = "行程 $id",
@@ -136,6 +155,35 @@ class HealthSampleDaoTest {
     )
 
     private fun sample(
+        tripId: String?,
+        capability: String,
+        timestamp: Long,
+        value: Double,
+        sourceId: String = "WEARABLE|jring|ring-1|heart-rate",
+        sourceName: String? = "指环 3 Pro",
+    ) = HealthSampleEntity(
+        id = 0,
+        tripId = tripId,
+        capability = capability,
+        timestamp = timestamp,
+        value = value,
+        sourceId = sourceId,
+        sourceName = sourceName,
+        // ⚠ 审查修复：SPC-6-02 聚合查询**只读窗口行**（`windowStartMs IS NOT NULL`）
+        //   ⇒ 这里造的是**窗口行**（生产落库形状：PRD `F-WEAR-42`「落库只存聚合行」）。
+        windowStartMs = timestamp,
+        windowEndMs = timestamp + 60_000,
+        minValue = value,
+        maxValue = value,
+        sampleCount = 1,
+    )
+
+    /**
+     * 一条**原始行**（老版本落下的：窗口五列全空）。
+     *
+     * ⚠ 审查修复：SPC-6-02 ⇒ 原始行**不参与聚合**（avg/max/min 不与窗口行混算）。
+     */
+    private fun rawSample(
         tripId: String?,
         capability: String,
         timestamp: Long,

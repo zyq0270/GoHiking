@@ -197,6 +197,19 @@ data class HealthJson(
  * - [sourceId] ⭐ **数据来源的稳定标识**（PRD F-WEAR-25）：**可选** ⇒ 老备份没有这一项也能导入
  *   （导入时填 "unknown"）；值 = 仲裁层 `DataSourceId` 的 wire 串（不含 MAC / 序列号）。
  * - [sourceName] ⭐ **来源显示名的快照**（可空）：写样本那一刻的名字；解绑 / 改名不影响历史（F-WEAR-19）。
+ *
+ * ## ⚠ 窗口五列（审查修复：SPC-6-03 —— PRD `F-WEAR-42` ③）
+ *
+ * ⚠ **导出必须带窗口口径** —— 「导出（`HealthJson` 段）与记录详情统计**同一口径**（都读聚合行）」
+ *   ⇒ ⇒ 导出丢了窗口列 ⇒ 导入还原出来的行**全是原始行** ⇒ 往返一次就把口径改了。
+ *
+ * - [windowStartMs] / [windowEndMs]：窗口起止（epoch 毫秒）；**成对**才有意义；
+ * - [minValue] / [maxValue]：窗口内最高 / 最低（**仅均值窗口有意义**，其它为 null）；
+ * - [sampleCount]：窗口内参与聚合的样本条数。
+ *
+ * ⚠ **兼容老导出文件**：老文件**没有**这几列 ⇒ 全部为 null ⇒
+ *   导入时**按原始行处理**（窗口列为空）⇒ **绝不静默编造窗口值**
+ *   （PRD `F-WEAR-42` ⑤：窗口列非空 = 这一行是聚合行；空 = 原始行）。
  */
 @Serializable
 data class HealthSampleJson(
@@ -207,6 +220,16 @@ data class HealthSampleJson(
     val sourceId: String? = null,
     /** 数据来源显示名的快照（可空） */
     val sourceName: String? = null,
+    /** 聚合窗口起点（epoch 毫秒）；null = 原始行（老备份没有这一列） */
+    val windowStartMs: Long? = null,
+    /** 聚合窗口终点（epoch 毫秒）；null = 原始行（老备份没有这一列） */
+    val windowEndMs: Long? = null,
+    /** 窗口内最低值（仅均值窗口有意义）；null = 原始行 / 不适用 */
+    val minValue: Double? = null,
+    /** 窗口内最高值（仅均值窗口有意义）；null = 原始行 / 不适用 */
+    val maxValue: Double? = null,
+    /** 窗口内参与聚合的样本条数；null = 原始行（老备份没有这一列） */
+    val sampleCount: Int? = null,
 )
 
 /** splits 为计算型字段透传（F-IO-09 默认全含；导入不落库，冻结决策 14） */

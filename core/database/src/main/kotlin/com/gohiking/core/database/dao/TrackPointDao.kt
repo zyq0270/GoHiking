@@ -12,10 +12,10 @@ import kotlinx.coroutines.flow.Flow
 interface TrackPointDao {
     /** 批量插入：每批 10 点 / 每 5 秒一次事务（DEV §3.4），调用方必须包在事务里 */
     @Insert
-    suspend fun insertAll(points: List<TrackPointEntity>)
+    suspend fun insertAll(points: List<TrackPointEntity>): Unit
 
     @Transaction
-    suspend fun insertBatch(points: List<TrackPointEntity>) = insertAll(points)
+    suspend fun insertBatch(points: List<TrackPointEntity>): Unit = insertAll(points)
 
     @Query("SELECT * FROM track_point WHERE tripId = :tripId ORDER BY segmentIndex, seq")
     suspend fun allOf(tripId: String): List<TrackPointEntity>
@@ -34,5 +34,5 @@ interface TrackPointDao {
     suspend fun countOf(tripId: String): Int
 
     @Query("DELETE FROM track_point WHERE tripId = :tripId")
-    suspend fun deleteOf(tripId: String)
+    suspend fun deleteOf(tripId: String): Unit
 }

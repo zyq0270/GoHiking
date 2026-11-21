@@ -76,7 +76,8 @@ class ImportEngine(private val sink: ImportSink) {
                 suspected.add(t.envelope.trip.id)
             }
         }
-        val startTimes = tripFiles.mapNotNull { IoCodecs.fromIso(it.envelope.trip.startTime, 0L).takeIf { ms -> ms > 0 } }
+        val startTimes = tripFiles.mapNotNull { IoCodecs.fromIso(it.envelope.trip.startTime, 0L).takeIf { ms -> ms > 0
+            } }
         val crsValues = tripFiles.map { it.envelope.trip.crs ?: WGS84 }.toSet() // 缺失按 WGS-84（PRD 7.5）
         return ImportPreview(
             tripCount = tripFiles.size,
@@ -140,7 +141,7 @@ class ImportEngine(private val sink: ImportSink) {
                 // 依旧返回一份报告，并凭空多出一条 FAILED 记录（F-IO-28 的故障隔离
                 // 只针对真实异常，不针对取消）。
                 if (t is CancellationException) throw t
-                Timberw(t)
+                logImportFailure(t)
                 items.add(ItemResult(f.name, ItemResult.Status.FAILED, ImportReasonCode.IMPORT_FAILED))
             }
         }
@@ -200,7 +201,7 @@ class ImportEngine(private val sink: ImportSink) {
                 // 依旧返回一份报告，并凭空多出一条 FAILED 记录（F-IO-28 的故障隔离
                 // 只针对真实异常，不针对取消）。
                 if (t is CancellationException) throw t
-                Timberw(t)
+                logImportFailure(t)
                 items.add(ItemResult(f.name, ItemResult.Status.FAILED, ImportReasonCode.IMPORT_FAILED))
             }
         }
@@ -420,7 +421,14 @@ class ImportEngine(private val sink: ImportSink) {
         // 时间轴与坐标系无关，原样搬运；样本值在库里就是非空的（导出端已保证）。
         // ⭐ 数据来源（PRD F-WEAR-25）：sourceId 缺省 / 空白 ⇒ "unknown"（老备份没这两个字段也能导入）；
         //   sourceName 是显示名**快照**，原样搬运（解绑 / 改名不影响历史，F-WEAR-19）。
+        // ⚠ 审查修复：SPC-6-03 —— **窗口五列一起还原**（PRD F-WEAR-42 ③「导出与记录详情统计同一口径」）
+        //   ⇒ 往返一次之后仍是**窗口行**（不是原始行）。
+        // ⚠ **老导出文件没有窗口列** ⇒ 全部为 null ⇒ **按原始行处理**（**绝不编造窗口值**）：
+        //   窗口起止**只认成对的**（缺一 ⇒ 半截窗口 ⇒ 当作原始行，不落半个窗口）。
         val health = t.health?.samples.orEmpty().map { s ->
+            val windowStart = s.windowStartMs
+            val windowEnd = s.windowEndMs
+            val isWindowRow = windowStart != null && windowEnd != null
             com.gohiking.core.database.entity.HealthSampleEntity(
                 id = 0, // 自增主键由 Room 生成
                 tripId = t.id,
@@ -429,6 +437,11 @@ class ImportEngine(private val sink: ImportSink) {
                 value = s.v,
                 sourceId = s.sourceId?.takeIf { it.isNotBlank() } ?: UNKNOWN_SOURCE_ID,
                 sourceName = s.sourceName?.takeIf { it.isNotBlank() },
+                windowStartMs = if (isWindowRow) windowStart else null,
+                windowEndMs = if (isWindowRow) windowEnd else null,
+                minValue = if (isWindowRow) s.minValue else null,
+                maxValue = if (isWindowRow) s.maxValue else null,
+                sampleCount = if (isWindowRow) s.sampleCount else null,
             )
         }
 
@@ -502,7 +515,9 @@ class ImportEngine(private val sink: ImportSink) {
         if (values.any { it == null }) null else values.sumOf { it ?: 0.0 }
 
     /** 单条失败不中断整批（F-IO-28）；技术堆栈只进日志，不给用户看（M-10） */
-    private fun Timberw(t: Throwable) {
+    // ⚠ 审查修复：STD-4-03 —— 原名 `Timberw`（大驼峰）会被 detekt 的 FunctionNaming 判错，
+    //   且长得像 `Timber` 对象 ⇒ 改成明确的意图名。
+    private fun logImportFailure(t: Throwable) {
         Timber.w(t, "单条导入失败")
     }
 

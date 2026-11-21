@@ -109,7 +109,8 @@ class AlertEngine(settings: AlertSettings) {
     fun onSettingsChanged(new: AlertSettings) {
         if (new.elevationIntervalM != settings.elevationIntervalM) {
             elevationAccumulator = ThresholdAccumulator(new.elevationIntervalM.toDouble()).also {
-                it.restore(elevationAccumulator.currentAnchor(), elevationAccumulator.ascent, elevationAccumulator.descent)
+                it.restore(elevationAccumulator.currentAnchor(), elevationAccumulator.ascent,
+                    elevationAccumulator.descent)
             }
         }
         settings = new

@@ -13,10 +13,10 @@ interface RecordingStateDao {
     suspend fun get(): RecordingStateEntity?
 
     @Upsert
-    suspend fun save(state: RecordingStateEntity)
+    suspend fun save(state: RecordingStateEntity): Unit
 
     @Query("DELETE FROM recording_state")
-    suspend fun clear()
+    suspend fun clear(): Unit
 }
 
 @Dao
@@ -30,10 +30,10 @@ interface ElevationCacheDao {
     suspend fun query(latKeys: List<Double>, lngKeys: List<Double>): List<ElevationCacheRow>
 
     @Upsert
-    suspend fun upsert(items: List<ElevationCacheEntity>)
+    suspend fun upsert(items: List<ElevationCacheEntity>): Unit
 
     @Query("DELETE FROM elevation_cache")
-    suspend fun clear()
+    suspend fun clear(): Unit
 
     @Query("SELECT COUNT(*) FROM elevation_cache")
     suspend fun count(): Int

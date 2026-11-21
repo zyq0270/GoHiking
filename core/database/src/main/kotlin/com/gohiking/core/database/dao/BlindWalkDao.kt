@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface BlindWalkDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(item: BlindWalkEntity)
+    suspend fun insert(item: BlindWalkEntity): Unit
 
     @Query("SELECT * FROM blind_walk WHERE tripId = :tripId")
     suspend fun byTripId(tripId: String): BlindWalkEntity?
@@ -20,17 +20,22 @@ interface BlindWalkDao {
     @Query("SELECT * FROM blind_walk WHERE tripId = :tripId")
     fun observeByTripId(tripId: String): Flow<BlindWalkEntity?>
 
-    /** 导出全量备份用（F-IO-03） */
-    @Query("SELECT * FROM blind_walk ORDER BY createdAt DESC")
+    /**
+     * 导出全量备份用（F-IO-03）
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(createdAt DESC, tripId ASC)`
+     *   （`blind_walk` 的主键是 `tripId` ⇒ 同一创建时刻的多条盲步记录顺序**确定**）。
+     */
+    @Query("SELECT * FROM blind_walk ORDER BY createdAt DESC, tripId ASC")
     suspend fun all(): List<BlindWalkEntity>
 
     @Delete
-    suspend fun delete(item: BlindWalkEntity)
+    suspend fun delete(item: BlindWalkEntity): Unit
 
     /** 覆盖导入前先清掉该行程的盲步信息 */
     @Query("DELETE FROM blind_walk WHERE tripId = :tripId")
-    suspend fun deleteOf(tripId: String)
+    suspend fun deleteOf(tripId: String): Unit
 
     @Query("DELETE FROM blind_walk")
-    suspend fun clear()
+    suspend fun clear(): Unit
 }

@@ -76,7 +76,7 @@ class MediaScanner @Inject constructor(
      * **一条都没落库**，下次进来又从第一张重读 → 又崩一次。改成小批落库后，
      * 已扫过的部分立刻生效，下次只补没扫完的那几张。
      */
-    private val WRITE_BATCH_SIZE = 200
+    private val writeBatchSize = 200
 
     data class Result(
         val scanned: Int,
@@ -121,7 +121,7 @@ class MediaScanner @Inject constructor(
         var located = 0
         var approximate = 0
         val seenKeys = HashSet<Pair<Long, String>>(rows.size)
-        val toWrite = ArrayList<MediaIndexEntity>(WRITE_BATCH_SIZE)
+        val toWrite = ArrayList<MediaIndexEntity>(writeBatchSize)
         var reread = 0
 
         rows.forEachIndexed { index, row ->
@@ -147,9 +147,9 @@ class MediaScanner @Inject constructor(
             // ⚠ **分批落库**（2026-11-10 真机崩溃修复）：
             // 原来是把七千条全部攒完再一次性 upsert —— 内存峰值高，而且**在全部读完之前
             // 一条都没落库**：扫描中途 OOM / 被杀，下次进来又是「从第一张重读」，于是又崩一次。
-            // 现在每 [WRITE_BATCH_SIZE] 条落一次库：内存有界，且已扫过的部分**落库即生效**，
+            // 现在每 [writeBatchSize] 条落一次库：内存有界，且已扫过的部分**落库即生效**，
             // 下次进来靠增量比对只补没扫完的那几张，**不会重演整轮扫描**。
-            if (toWrite.size >= WRITE_BATCH_SIZE) {
+            if (toWrite.size >= writeBatchSize) {
                 mediaDao.upsertIndex(toWrite)
                 toWrite.clear()
             }
@@ -254,7 +254,8 @@ class MediaScanner @Inject constructor(
                                 // MediaStore DATE_MODIFIED 单位是秒；DATE_TAKEN 是毫秒
                                 dateModifiedMs = c.getLong(modifiedCol) * 1000,
                                 dateTakenMs = if (takenCol >= 0 && !c.isNull(takenCol)) c.getLong(takenCol) else null,
-                                durationMs = if (durationCol >= 0 && !c.isNull(durationCol)) c.getLong(durationCol) else null,
+                                durationMs = if (durationCol >= 0 && !c.isNull(durationCol)) c.getLong(durationCol)
+                                    else null,
                                 sizeBytes = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else null,
                             ),
                         )
@@ -364,7 +365,11 @@ class MediaScanner @Inject constructor(
         val located = latWgs != null && lngWgs != null
         val isApproximate = located && !hasMediaLocation // 无位置谈不上模糊（F-MEDIA-05）
         val (latGcj, lngGcj) = if (located) {
-            val (a, b) = CoordinateConverter.wgs84ToGcj02(latWgs!!, lngWgs!!)
+            // ⚠ 审查修复：STD-4-01 —— `located` 已保证两者非空 ⇒ 用显式断言代替 `!!`
+            val (a, b) = CoordinateConverter.wgs84ToGcj02(
+                requireNotNull(latWgs) { "located ⇒ latWgs 非空" },
+                requireNotNull(lngWgs) { "located ⇒ lngWgs 非空" },
+            )
             a to b
         } else {
             null to null

@@ -147,8 +147,9 @@ class HealthAmbientPersistDedupTest {
 /**
  * **[HealthSampleDao] 的内存假实现**（只实现落库去重这一段）。
  *
- * ⚠ `existsWindowAt` **严格照抄生产 SQL 的语义**：**只认窗口行**
- *   （`windowStartMs IS NOT NULL` 且等于参数）⇒ **老原始行不算存在**。
+ * ⚠ `insertIgnore` / `insertAllIgnore` **照抄生产语义**：`INSERT OR IGNORE` + 唯一索引
+ *   `(capability, sourceId, windowStartMs)` ⇒ 撞键 ⇒ **不写**（返回 -1）。
+ *   ⇒ ⇒ **老原始行**（`windowStartMs IS NULL`）**撞不了键** ⇒ **不挡路**。
  *   （真实 SQL 由 `:core:database` 的 Robolectric 测试用**真实 SQLite** 验。）
  */
 private class FakeHealthSampleDao : HealthSampleDao {
@@ -156,17 +157,28 @@ private class FakeHealthSampleDao : HealthSampleDao {
     /** 库里的行（假实现 ⇒ 直接放内存里）。 */
     val rows = mutableListOf<HealthSampleEntity>()
 
+    /** 自增主键（假实现 ⇒ 自己发号）。 */
+    private var nextId = 1L
+
     override suspend fun insert(item: HealthSampleEntity) {
-        rows += item
+        rows += item.copy(id = nextId++)
     }
 
     override suspend fun insertAll(items: List<HealthSampleEntity>) {
-        rows += items
+        items.forEach { insert(it) }
     }
 
-    /** ⚠ **任意行**都算（老口径；窗口行的去重**不用**它）。 */
-    override suspend fun existsAt(capability: String, sourceId: String, timestamp: Long): Int =
-        rows.count { it.capability == capability && it.sourceId == sourceId && it.timestamp == timestamp }
+    /** ⚠ **幂等写入**：撞唯一键 ⇒ 不写 ⇒ 返回 -1。 */
+    override suspend fun insertIgnore(item: HealthSampleEntity): Long {
+        if (item.windowStartMs != null && rows.any { it.hitsWindowKeyOf(item) }) return -1L
+        val id = nextId++
+        rows += item.copy(id = id)
+        return id
+    }
+
+    /** ⚠ **批量幂等写入**：逐行返回行 id（撞键 ⇒ -1）。 */
+    override suspend fun insertAllIgnore(items: List<HealthSampleEntity>): List<Long> =
+        items.map { insertIgnore(it) }
 
     /** ⚠ **只认窗口行**（= 生产 SQL 的语义；老原始行**不算存在**）。 */
     override suspend fun existsWindowAt(
@@ -179,6 +191,13 @@ private class FakeHealthSampleDao : HealthSampleDao {
             it.windowStartMs != null &&
             it.windowStartMs == windowStartMs
     }
+
+    /** ⚠ **唯一键** = (能力, 来源, 窗口起点)（只对窗口行生效）。 */
+    private fun HealthSampleEntity.hitsWindowKeyOf(other: HealthSampleEntity): Boolean =
+        capability == other.capability &&
+            sourceId == other.sourceId &&
+            windowStartMs != null &&
+            windowStartMs == other.windowStartMs
 
     // ⚠ 其余方法本测试用不到 ⇒ 直接报错（**别让假实现悄悄吞掉调用**）
 

@@ -102,6 +102,12 @@ fun deviceHealthSource(
  * ⚠ 手机计步链自己的级别（`SENSOR_COUNTER` / `SENSOR_DETECTOR` / `ACCEL_ALGORITHM` / `UNAVAILABLE`）
  *   描述的是「**手机**用哪一级计步」；一旦**设备步数**被仲裁选中，继续写那个值就是**谎报来源**
  *   ⇒ 这里单开一个值 `WEARABLE`（PRD `F-WEAR-33`：行程步数 = 仲裁选中的那一个值，来源可标注）。
+ *
+ * ⚠⚠ **规格待所有者裁定**（审查发现：SPC-6-09）：PRD **§7.1** 的 `stepSource` 枚举目前只登记了
+ *   「`SENSOR_COUNTER` / `SENSOR_DETECTOR` / `ACCEL_ALGORITHM` / `MANUAL` / `UNAVAILABLE`」，
+ *   **§7.5** 的导入兼容规则也**未登记** `WEARABLE` ⇒ 与 §7.1 的枚举条文**冲突**。
+ *   ⇒ 这里**保留实现**（值本身是对的：设备侧步数确实需要**独立来源**，塞进手机的级别就是谎报）
+ *   ⇒ ⚠ **需要所有者 / docs lane 在 PRD §7.1 与 §7.5 补登 `WEARABLE`**（本条不改规格）。
  */
 object HealthStepSourceWire {
     /** 行程步数来自**可穿戴设备**（仲裁选中了设备步数）。 */

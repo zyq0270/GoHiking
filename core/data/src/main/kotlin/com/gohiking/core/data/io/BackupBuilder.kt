@@ -309,8 +309,10 @@ object IoParser {
                 )
             }
             when (schema) {
-                TripEnvelope.SCHEMA -> ParsedFile.TripFile(name, IoCodecs.json.decodeFromString(TripEnvelope.serializer(), text))
-                PlannedRouteEnvelope.SCHEMA -> ParsedFile.RouteFile(name, IoCodecs.json.decodeFromString(PlannedRouteEnvelope.serializer(), text))
+                TripEnvelope.SCHEMA -> ParsedFile.TripFile(name,
+                    IoCodecs.json.decodeFromString(TripEnvelope.serializer(), text))
+                PlannedRouteEnvelope.SCHEMA -> ParsedFile.RouteFile(name,
+                    IoCodecs.json.decodeFromString(PlannedRouteEnvelope.serializer(), text))
                 else -> ParsedFile.Invalid(
                     name,
                     ImportReasonCode.SCHEMA_UNKNOWN,
@@ -539,7 +541,8 @@ object BackupReader {
                 val bytes = buf.toByteArray()
                 when {
                     name == MANIFEST_ENTRY -> try {
-                        manifest = IoCodecs.json.decodeFromString(BackupManifest.serializer(), bytes.toString(Charsets.UTF_8))
+                        manifest = IoCodecs.json.decodeFromString(BackupManifest.serializer(),
+                            bytes.toString(Charsets.UTF_8))
                     } catch (t: Throwable) {
                         warnings.add(
                             ImportWarning(

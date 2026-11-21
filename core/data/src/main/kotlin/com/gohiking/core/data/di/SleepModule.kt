@@ -1,7 +1,7 @@
 package com.gohiking.core.data.di
 
 import com.gohiking.core.data.impl.sleep.SleepRepositoryImpl
-import com.gohiking.core.data.sleep.SleepRepository
+import com.gohiking.core.data.repository.SleepRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn

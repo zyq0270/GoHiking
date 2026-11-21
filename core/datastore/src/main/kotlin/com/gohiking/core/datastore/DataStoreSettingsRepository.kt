@@ -36,47 +36,49 @@ fun normalizeNickname(raw: String): String = raw.trim().take(MAX_NICKNAME_LENGTH
 interface SettingsRepository {
     val settings: Flow<AppSettings>
 
-    suspend fun setLanguage(v: String)
-    suspend fun setThemeMode(v: String)
-    suspend fun setBodyWeightKg(v: Int)
-    suspend fun setAlertMasterEnabled(v: Boolean)
-    suspend fun setAlertVoiceEnabled(v: Boolean)
-    suspend fun setAlertDistanceEnabled(v: Boolean)
-    suspend fun setAlertDistanceIntervalM(v: Int)
-    suspend fun setAlertAltitudeEnabled(v: Boolean)
-    suspend fun setAlertAltitudeIntervalM(v: Int)
-    suspend fun setAlertVibrateEnabled(v: Boolean)
-    suspend fun setRecordLocationMode(v: String)
-    suspend fun setRecordAutoPause(v: Boolean)
-    suspend fun setRecordKeepScreenOn(v: Boolean)
-    suspend fun setRecordBackgroundEnabled(v: Boolean)
-    suspend fun setUnitDistance(v: String)
-    suspend fun setUnitAltitude(v: String)
-    suspend fun setUnitPaceDisplay(v: String)
-    suspend fun setMapType(v: String)
-    suspend fun setMapTrackWidth(v: String)
-    suspend fun setMapShowMediaCluster(v: Boolean)
-    suspend fun setIoExportCrs(v: String)
-    suspend fun setIoExtraFormats(v: Set<String>)
-    suspend fun setIoBackupIncludeMedia(v: Boolean)
-    suspend fun setIoBackupIncludeChecksum(v: Boolean)
-    suspend fun setIoImportConflictPolicy(v: String)
-    suspend fun setPrivacyAgreed(v: Boolean)
-    suspend fun setBarometerHintShown(v: Boolean)
-    suspend fun setStepAlgorithmWarnAccepted(v: Boolean)
-    suspend fun setManualAltitudeCalibrationM(v: Double?)
+    // ⚠ 审查修复：STD-6-11 **公开 API 必须显式声明返回类型**（DEV §1.2）
+    //   ⇒ 本接口的每个挂起方法都补上 `: Unit`（原先是**隐式** Unit）。
+    suspend fun setLanguage(v: String): Unit
+    suspend fun setThemeMode(v: String): Unit
+    suspend fun setBodyWeightKg(v: Int): Unit
+    suspend fun setAlertMasterEnabled(v: Boolean): Unit
+    suspend fun setAlertVoiceEnabled(v: Boolean): Unit
+    suspend fun setAlertDistanceEnabled(v: Boolean): Unit
+    suspend fun setAlertDistanceIntervalM(v: Int): Unit
+    suspend fun setAlertAltitudeEnabled(v: Boolean): Unit
+    suspend fun setAlertAltitudeIntervalM(v: Int): Unit
+    suspend fun setAlertVibrateEnabled(v: Boolean): Unit
+    suspend fun setRecordLocationMode(v: String): Unit
+    suspend fun setRecordAutoPause(v: Boolean): Unit
+    suspend fun setRecordKeepScreenOn(v: Boolean): Unit
+    suspend fun setRecordBackgroundEnabled(v: Boolean): Unit
+    suspend fun setUnitDistance(v: String): Unit
+    suspend fun setUnitAltitude(v: String): Unit
+    suspend fun setUnitPaceDisplay(v: String): Unit
+    suspend fun setMapType(v: String): Unit
+    suspend fun setMapTrackWidth(v: String): Unit
+    suspend fun setMapShowMediaCluster(v: Boolean): Unit
+    suspend fun setIoExportCrs(v: String): Unit
+    suspend fun setIoExtraFormats(v: Set<String>): Unit
+    suspend fun setIoBackupIncludeMedia(v: Boolean): Unit
+    suspend fun setIoBackupIncludeChecksum(v: Boolean): Unit
+    suspend fun setIoImportConflictPolicy(v: String): Unit
+    suspend fun setPrivacyAgreed(v: Boolean): Unit
+    suspend fun setBarometerHintShown(v: Boolean): Unit
+    suspend fun setStepAlgorithmWarnAccepted(v: Boolean): Unit
+    suspend fun setManualAltitudeCalibrationM(v: Double?): Unit
     // 盲步（盲步 F-BLIND-21）
-    suspend fun setBlindDefaultDistanceM(v: Int)
-    suspend fun setBlindDefaultMode(v: String)
-    suspend fun setBlindVoiceEnabled(v: Boolean)
-    suspend fun setBlindShowMap(v: Boolean)
+    suspend fun setBlindDefaultDistanceM(v: Int): Unit
+    suspend fun setBlindDefaultMode(v: String): Unit
+    suspend fun setBlindVoiceEnabled(v: Boolean): Unit
+    suspend fun setBlindShowMap(v: Boolean): Unit
     // 个人信息（P-21 / F-PROF-01）
-    suspend fun setProfileNickname(v: String)
+    suspend fun setProfileNickname(v: String): Unit
     // 可穿戴健康设备（F-WEAR-12/13；D-82）
-    suspend fun setWearCollectEnabled(v: Boolean)
-    suspend fun setWearSaveEnabled(v: Boolean)
+    suspend fun setWearCollectEnabled(v: Boolean): Unit
+    suspend fun setWearSaveEnabled(v: Boolean): Unit
     /** 写入绑定登记（一次写全，四个字段同属一条记录）。 */
-    suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String)
+    suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String): Unit
     /**
      * 写入**长期密钥**（华为 authCode；**十六进制**小写字符串）。
      *
@@ -86,12 +88,31 @@ interface SettingsRepository {
      * ⚠ **只对 [deviceId] 这一台设备有效** ⇒ 换设备时随登记替换一并清掉；
      *   **与登记里的设备对不上 ⇒ 不写**（避免把别的设备的密钥挂到当前设备上）。
      */
-    suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String)
+    suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String): Unit
     /** 清空长期密钥（换设备 / 解绑）。 */
-    suspend fun clearWearDeviceAuthCode()
+    suspend fun clearWearDeviceAuthCode(): Unit
+    /**
+     * 写入**华为账号 ID**（HMS 的 `huid`；**原样透传**，不转大小写）。
+     *
+     * ⚠⚠ **敏感凭据**（PRD `F-WEAR-38`）：只存本机、**不导出、不上传、不进日志**
+     *   （备份导出是显式白名单 ⇒ 这个键不在其中）。
+     *
+     * ⚠ **空串 = 清掉**（调用方先 trim + 校验 ⇒ 非法值根本到不了这里）。
+     */
+    suspend fun setWearHuaweiAccountId(value: String): Unit
+    /** 清空**华为账号 ID**（用户撤销 / 换账号）。 */
+    suspend fun clearWearHuaweiAccountId(): Unit
+    /**
+     * 写入**采集频率档位**（PRD `F-WEAR-35`；口径对齐 `F-WEAR-43`）。
+     *
+     * ⚠ 值 = `Granularity` 的**枚举名**（`ONE_MINUTE` / `THIRTY_MINUTES`）——
+     *   与仲裁设置里的 `arbitration_*_granularity` 同一口径。
+     * ⚠ 认不出来的值 ⇒ 由上层落回缺省（**不崩**）。
+     */
+    suspend fun setWearCollectGranularity(value: String): Unit
     /** 清空绑定登记（解绑）。已写入行程的健康样本不受影响（F-WEAR-19）。 */
-    suspend fun clearWearDevice()
-    suspend fun resetToDefault() // F-SET-03
+    suspend fun clearWearDevice(): Unit
+    suspend fun resetToDefault(): Unit // F-SET-03
 
     // —— 数据仲裁设置（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）——
 
@@ -105,13 +126,13 @@ interface SettingsRepository {
         metricKey: String,
         scenarioKey: String,
         entry: ArbitrationOverrideEntry,
-    )
+    ): Unit
 
     /** **恢复缺省** = 删掉这一项（指标 × 场景）的覆盖；⚠ 其它格**不动**。 */
-    suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String)
+    suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String): Unit
 
     /** **全部恢复缺省**（两套场景 × 15 项）。 */
-    suspend fun resetArbitrationSettings()
+    suspend fun resetArbitrationSettings(): Unit
 }
 
 /**
@@ -185,6 +206,11 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
             wearDeviceIdentity = this[stringPreferencesKey(k.WEAR_DEVICE_IDENTITY)] ?: "",
             // ⚠⚠ **长期密钥**：只存本机、不导出（备份导出是显式白名单 ⇒ 这个键不在其中）
             wearDeviceAuthCode = this[stringPreferencesKey(k.WEAR_DEVICE_AUTH_CODE)] ?: "",
+            // ⚠⚠ **华为账号 ID**：敏感凭据 ⇒ 只存本机、不导出（同样不在备份白名单里）
+            wearHuaweiAccountId = this[stringPreferencesKey(k.WEAR_HUAWEI_ACCOUNT_ID)] ?: "",
+            // 采集频率档位（`Granularity` 的枚举名；认不出来 ⇒ 落回缺省）
+            wearCollectGranularity = this[stringPreferencesKey(k.WEAR_COLLECT_GRANULARITY)]
+                ?: AppSettings().wearCollectGranularity,
             // 数据仲裁设置（PRD F-WEAR-39/41/43）
             arbitration = this.toArbitrationSettings(),
         )
@@ -234,122 +260,122 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
         store.edit(transform)
     }
 
-    override suspend fun setLanguage(v: String) = edit { it[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)] = v }
-    override suspend fun setThemeMode(v: String) = edit { it[stringPreferencesKey(SettingsKeys.THEME_MODE)] = v }
-    override suspend fun setBodyWeightKg(v: Int) = edit { it[intPreferencesKey(SettingsKeys.BODY_WEIGHT_KG)] = v }
-    override suspend fun setAlertMasterEnabled(v: Boolean) =
+    override suspend fun setLanguage(v: String): Unit = edit { it[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)] = v }
+    override suspend fun setThemeMode(v: String): Unit = edit { it[stringPreferencesKey(SettingsKeys.THEME_MODE)] = v }
+    override suspend fun setBodyWeightKg(v: Int): Unit = edit { it[intPreferencesKey(SettingsKeys.BODY_WEIGHT_KG)] = v }
+    override suspend fun setAlertMasterEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_MASTER_ENABLED)] = v }
 
-    override suspend fun setAlertVoiceEnabled(v: Boolean) =
+    override suspend fun setAlertVoiceEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_VOICE_ENABLED)] = v }
 
-    override suspend fun setAlertDistanceEnabled(v: Boolean) =
+    override suspend fun setAlertDistanceEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_DISTANCE_ENABLED)] = v }
 
-    override suspend fun setAlertDistanceIntervalM(v: Int) =
+    override suspend fun setAlertDistanceIntervalM(v: Int): Unit =
         edit { it[intPreferencesKey(SettingsKeys.ALERT_DISTANCE_INTERVAL_M)] = v }
 
-    override suspend fun setAlertAltitudeEnabled(v: Boolean) =
+    override suspend fun setAlertAltitudeEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_ALTITUDE_ENABLED)] = v }
 
-    override suspend fun setAlertAltitudeIntervalM(v: Int) =
+    override suspend fun setAlertAltitudeIntervalM(v: Int): Unit =
         edit { it[intPreferencesKey(SettingsKeys.ALERT_ALTITUDE_INTERVAL_M)] = v }
 
-    override suspend fun setAlertVibrateEnabled(v: Boolean) =
+    override suspend fun setAlertVibrateEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.ALERT_VIBRATE_ENABLED)] = v }
 
-    override suspend fun setRecordLocationMode(v: String) =
+    override suspend fun setRecordLocationMode(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.RECORD_LOCATION_MODE)] = v }
 
-    override suspend fun setRecordAutoPause(v: Boolean) =
+    override suspend fun setRecordAutoPause(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.RECORD_AUTO_PAUSE)] = v }
 
-    override suspend fun setRecordKeepScreenOn(v: Boolean) =
+    override suspend fun setRecordKeepScreenOn(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.RECORD_KEEP_SCREEN_ON)] = v }
 
-    override suspend fun setRecordBackgroundEnabled(v: Boolean) =
+    override suspend fun setRecordBackgroundEnabled(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.RECORD_BACKGROUND_ENABLED)] = v }
 
-    override suspend fun setUnitDistance(v: String) =
+    override suspend fun setUnitDistance(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.UNIT_DISTANCE)] = v }
 
-    override suspend fun setUnitAltitude(v: String) =
+    override suspend fun setUnitAltitude(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.UNIT_ALTITUDE)] = v }
 
-    override suspend fun setUnitPaceDisplay(v: String) =
+    override suspend fun setUnitPaceDisplay(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.UNIT_PACE_DISPLAY)] = v }
 
-    override suspend fun setMapType(v: String) = edit { it[stringPreferencesKey(SettingsKeys.MAP_TYPE)] = v }
-    override suspend fun setMapTrackWidth(v: String) =
+    override suspend fun setMapType(v: String): Unit = edit { it[stringPreferencesKey(SettingsKeys.MAP_TYPE)] = v }
+    override suspend fun setMapTrackWidth(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.MAP_TRACK_WIDTH)] = v }
 
-    override suspend fun setMapShowMediaCluster(v: Boolean) =
+    override suspend fun setMapShowMediaCluster(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.MAP_SHOW_MEDIA_CLUSTER)] = v }
 
-    override suspend fun setIoExportCrs(v: String) =
+    override suspend fun setIoExportCrs(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.IO_EXPORT_CRS)] = v }
 
-    override suspend fun setIoExtraFormats(v: Set<String>) =
+    override suspend fun setIoExtraFormats(v: Set<String>): Unit =
         edit { it[stringSetPreferencesKey(SettingsKeys.IO_EXTRA_FORMATS)] = v }
 
-    override suspend fun setIoBackupIncludeMedia(v: Boolean) =
+    override suspend fun setIoBackupIncludeMedia(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.IO_BACKUP_INCLUDE_MEDIA)] = v }
 
-    override suspend fun setIoBackupIncludeChecksum(v: Boolean) =
+    override suspend fun setIoBackupIncludeChecksum(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.IO_BACKUP_INCLUDE_CHECKSUM)] = v }
 
-    override suspend fun setIoImportConflictPolicy(v: String) =
+    override suspend fun setIoImportConflictPolicy(v: String): Unit =
         edit { it[stringPreferencesKey(SettingsKeys.IO_IMPORT_CONFLICT_POLICY)] = v }
 
-    override suspend fun setPrivacyAgreed(v: Boolean) =
+    override suspend fun setPrivacyAgreed(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.PRIVACY_AGREED)] = v }
 
-    override suspend fun setBarometerHintShown(v: Boolean) =
+    override suspend fun setBarometerHintShown(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.BAROMETER_HINT_SHOWN)] = v }
 
-    override suspend fun setStepAlgorithmWarnAccepted(v: Boolean) =
+    override suspend fun setStepAlgorithmWarnAccepted(v: Boolean): Unit =
         edit { it[booleanPreferencesKey(SettingsKeys.STEP_ALGORITHM_WARN_ACCEPTED)] = v }
 
-    override suspend fun setManualAltitudeCalibrationM(v: Double?) = edit { prefs ->
+    override suspend fun setManualAltitudeCalibrationM(v: Double?): Unit = edit { prefs ->
         val key = doublePreferencesKey(SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M)
         if (v == null) prefs.remove(key) else prefs[key] = v
     }
 
     // —— 盲步（盲步 F-BLIND-21）——
 
-    override suspend fun setBlindDefaultDistanceM(v: Int) = edit {
+    override suspend fun setBlindDefaultDistanceM(v: Int): Unit = edit {
         it[intPreferencesKey(SettingsKeys.BLIND_DEFAULT_DISTANCE_M)] = v
     }
 
-    override suspend fun setBlindDefaultMode(v: String) = edit {
+    override suspend fun setBlindDefaultMode(v: String): Unit = edit {
         it[stringPreferencesKey(SettingsKeys.BLIND_DEFAULT_MODE)] = v
     }
 
-    override suspend fun setBlindVoiceEnabled(v: Boolean) = edit {
+    override suspend fun setBlindVoiceEnabled(v: Boolean): Unit = edit {
         it[booleanPreferencesKey(SettingsKeys.BLIND_VOICE_ENABLED)] = v
     }
 
-    override suspend fun setBlindShowMap(v: Boolean) = edit {
+    override suspend fun setBlindShowMap(v: Boolean): Unit = edit {
         it[booleanPreferencesKey(SettingsKeys.BLIND_SHOW_MAP)] = v
     }
 
     // —— 个人信息（P-21 / F-PROF-01）——
 
-    override suspend fun setProfileNickname(v: String) = edit {
+    override suspend fun setProfileNickname(v: String): Unit = edit {
         it[stringPreferencesKey(SettingsKeys.PROFILE_NICKNAME)] = normalizeNickname(v)
     }
 
     // —— 可穿戴健康设备（F-WEAR-12/13；D-82）——
 
-    override suspend fun setWearCollectEnabled(v: Boolean) = edit {
+    override suspend fun setWearCollectEnabled(v: Boolean): Unit = edit {
         it[booleanPreferencesKey(SettingsKeys.WEAR_COLLECT_ENABLED)] = v
     }
 
-    override suspend fun setWearSaveEnabled(v: Boolean) = edit {
+    override suspend fun setWearSaveEnabled(v: Boolean): Unit = edit {
         it[booleanPreferencesKey(SettingsKeys.WEAR_SAVE_ENABLED)] = v
     }
 
-    override suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String) = edit {
+    override suspend fun setWearDevice(id: String, vendor: String, name: String, identity: String): Unit = edit {
         // ⚠ **换设备 ⇒ 旧设备的长期密钥对新设备无效 ⇒ 一并清掉**
         //   （authCode 只对签发它的那台表有效；留着只会让新设备拿着别人的密钥去握手）
         val previousId = it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)]
@@ -367,14 +393,33 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
      *
      * ⚠ **与登记里的设备对不上 ⇒ 不写**（不把别的设备的密钥挂到当前设备上）。
      */
-    override suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String) = edit {
+    override suspend fun setWearDeviceAuthCode(deviceId: String, authCodeHex: String): Unit = edit {
         val registeredId = it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID)]
         if (registeredId != deviceId) return@edit
         it[stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE)] = authCodeHex
     }
 
-    override suspend fun clearWearDeviceAuthCode() = edit {
+    override suspend fun clearWearDeviceAuthCode(): Unit = edit {
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_AUTH_CODE))
+    }
+
+    /**
+     * 写入**华为账号 ID**（HMS `huid`；原样透传）。
+     *
+     * ⚠⚠ **敏感凭据** ⇒ 只存本机、不导出、不上传、不进日志。
+     * ⚠ **空串 ⇒ 直接删键**（不留一个「空账号」的痕迹）。
+     */
+    override suspend fun setWearHuaweiAccountId(value: String): Unit = edit { prefs ->
+        val key = stringPreferencesKey(SettingsKeys.WEAR_HUAWEI_ACCOUNT_ID)
+        if (value.isBlank()) prefs.remove(key) else prefs[key] = value
+    }
+
+    override suspend fun clearWearHuaweiAccountId(): Unit = edit {
+        it.remove(stringPreferencesKey(SettingsKeys.WEAR_HUAWEI_ACCOUNT_ID))
+    }
+
+    override suspend fun setWearCollectGranularity(value: String): Unit = edit {
+        it[stringPreferencesKey(SettingsKeys.WEAR_COLLECT_GRANULARITY)] = value
     }
 
     /**
@@ -383,7 +428,7 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
      * ⚠⚠ **长期密钥一并清掉** —— 否则解绑后旧密钥仍留在本机（换绑别的设备时它毫无用处，
      *   却是能解密旧设备会话的材料 ⇒ 换绑后必须清）。
      */
-    override suspend fun clearWearDevice() = edit {
+    override suspend fun clearWearDevice(): Unit = edit {
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_ID))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_VENDOR))
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_DEVICE_NAME))
@@ -400,7 +445,7 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
         metricKey: String,
         scenarioKey: String,
         entry: ArbitrationOverrideEntry,
-    ) = edit { prefs ->
+    ): Unit = edit { prefs ->
         val k = ArbitrationSettingsKeys
         prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_STRATEGY, entry.strategy)
         prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_SOURCE_PREFERENCE, entry.sourcePreference)
@@ -422,14 +467,14 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
      *
      * ⚠ 同一指标的另一套场景、同一场景的其它指标**都不动**。
      */
-    override suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String) = edit { prefs ->
+    override suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String): Unit = edit { prefs ->
         for (field in ArbitrationSettingsKeys.ALL_FIELDS) {
             prefs.removeArbitrationField(metricKey, scenarioKey, field)
         }
     }
 
     /** **全部恢复缺省**（删掉所有 `arbitration_` 前缀的键）。 */
-    override suspend fun resetArbitrationSettings() = edit { prefs ->
+    override suspend fun resetArbitrationSettings(): Unit = edit { prefs ->
         val names = prefs.asMap().keys.map { it.name }
             .filter { it.startsWith(ArbitrationSettingsKeys.PREFIX) }
         for (name in names) {
@@ -499,7 +544,7 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
      * 而合规上更糟的是：同意记录凭空消失，无法自证此前取得过同意。
      * 与 SettingsBackupMapper.EXCLUDED_KEYS（备份导入不覆盖语言与同意态）保持同一口径。
      */
-    override suspend fun resetToDefault() {
+    override suspend fun resetToDefault(): Unit {
         // 先取出要保留的项（typed 读取，避免 Preferences.Key<*> 的泛型擦除问题）
         val snapshot = store.data.first()
         val language = snapshot[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)]

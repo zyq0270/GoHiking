@@ -37,7 +37,8 @@ class StatsCalculatorsTest {
 
     private fun marker(type: String, ts: Long, alt: Double?) = MarkerEntity(
         id = "M-$type-$ts", tripId = "T", type = type, timestamp = ts,
-        latitude = lastLat, longitude = 120.0, altitude = alt, label = null, note = null, sequence = 1, extraJson = null,
+        latitude = lastLat, longitude = 120.0, altitude = alt, label = null, note = null, sequence = 1, extraJson =
+            null,
     )
 
     // —— TripStatsCalculator ——

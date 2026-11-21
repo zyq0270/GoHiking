@@ -24,8 +24,10 @@ class AppSettingsValidateTest {
         assertEquals(30, AppSettings(alertAltitudeIntervalM = 5).validate(hasBarometer = false).alertAltitudeIntervalM)
         assertEquals(30, AppSettings(alertAltitudeIntervalM = 20).validate(hasBarometer = false).alertAltitudeIntervalM)
         // 步进 10
-        assertEquals(340, AppSettings(alertAltitudeIntervalM = 345).validate(hasBarometer = true).alertAltitudeIntervalM)
-        assertEquals(1000, AppSettings(alertAltitudeIntervalM = 5000).validate(hasBarometer = true).alertAltitudeIntervalM)
+        assertEquals(340, AppSettings(alertAltitudeIntervalM = 345).validate(hasBarometer =
+            true).alertAltitudeIntervalM)
+        assertEquals(1000, AppSettings(alertAltitudeIntervalM = 5000).validate(hasBarometer =
+            true).alertAltitudeIntervalM)
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.gohiking.core.data.recording
 import com.gohiking.core.wearable.domain.HealthCapability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,7 @@ import org.junit.Test
  * - 白名单是「健康指标」（心率 / 血氧 / 体温 / 压力 / 步数），
  *   但**设备状态**（电量 / 设备信息）与未知能力仍然不落库（F-WEAR-09）；
  * - ⚠ **睡眠也不落库**（它走独立通道 `sleep_night` / `sleep_segment`）。
+ * - ⚠ 审查修复：STD-6-01 / SPC-6-01 —— 落库的每一行都是**窗口行**（窗口五列齐全）。
  */
 class HealthSampleBufferAmbientTest {
 
@@ -96,6 +98,9 @@ class HealthSampleBufferAmbientTest {
         assertEquals("STEPS", entity.capability)
         assertEquals("WEARABLE|jring|ring-1|steps", entity.sourceId)
         assertEquals("指环 3 Pro", entity.sourceName)
+        // ⚠ 审查修复：STD-6-01 —— 常态行也是**窗口行**（窗口起止齐全）
+        assertNotNull(entity.windowStartMs)
+        assertNotNull(entity.windowEndMs)
     }
 
     @Test

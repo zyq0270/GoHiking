@@ -236,6 +236,9 @@ object TripJsonExporter {
      * ⭐ **每条样本带数据来源**（PRD F-WEAR-25）：`sourceId`（稳定标识）+ `sourceName`（显示名快照）。
      * ⚠ `sourceId` 是**稳定标识**（`KIND|vendorId|deviceId|channel`）⇒ **不含 MAC / 序列号**
      * （F-WEAR-18）；`sourceName` 是**快照** ⇒ 解绑 / 改名不影响历史（F-WEAR-19）。
+     *
+     * ⚠ 审查修复：SPC-6-03 —— **窗口五列一起导出**（PRD `F-WEAR-42` ③「导出与记录详情统计
+     * **同一口径**（都读聚合行）」）⇒ 不带窗口列 ⇒ 导入还原出来的行全是原始行 ⇒ 往返一次改口径。
      */
     private fun List<HealthSampleEntity>.toHealthJson(): HealthJson = HealthJson(
         schema = HealthJson.SCHEMA,
@@ -247,6 +250,12 @@ object TripJsonExporter {
                 v = s.value,
                 sourceId = s.sourceId,
                 sourceName = s.sourceName,
+                // ⚠ 窗口五列（原样搬运 ⇒ 导入后仍是**窗口行**）
+                windowStartMs = s.windowStartMs,
+                windowEndMs = s.windowEndMs,
+                minValue = s.minValue,
+                maxValue = s.maxValue,
+                sampleCount = s.sampleCount,
             )
         },
     )

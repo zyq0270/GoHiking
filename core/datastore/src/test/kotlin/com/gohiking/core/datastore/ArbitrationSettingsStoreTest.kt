@@ -103,7 +103,8 @@ class ArbitrationSettingsStoreTest {
     @Test
     fun `写入时字段为 null 表示沿用缺省 会把那个键删掉`() = runTest {
         val repo = repository(backgroundScope)
-        repo.setArbitrationEntry(METRIC, SCENARIO, ArbitrationOverrideEntry(granularity = "ONE_MINUTE", strategy = "FALLBACK"))
+        repo.setArbitrationEntry(METRIC, SCENARIO, ArbitrationOverrideEntry(granularity = "ONE_MINUTE", strategy =
+            "FALLBACK"))
 
         // ⚠ 整项替换 ⇒ strategy 为 null ⇒ 那个键被删掉 ⇒ 沿用缺省
         repo.setArbitrationEntry(METRIC, SCENARIO, ArbitrationOverrideEntry(granularity = "THIRTY_MINUTES"))

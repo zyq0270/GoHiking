@@ -15,18 +15,24 @@ import kotlinx.coroutines.flow.Flow
 interface MediaDao {
     // ---- media_ref ----
     @Insert
-    suspend fun insertRef(ref: MediaRefEntity)
+    suspend fun insertRef(ref: MediaRefEntity): Unit
 
-    @Query("SELECT * FROM media_ref WHERE tripId = :tripId ORDER BY timestamp")
+    /**
+     * 某行程的媒体引用，按时刻升序。
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(timestamp ASC, id ASC)`
+     *   （`id` = UUID 主键 ⇒ 同一时刻的多个引用顺序**确定**）。
+     */
+    @Query("SELECT * FROM media_ref WHERE tripId = :tripId ORDER BY timestamp ASC, id ASC")
     suspend fun refsOf(tripId: String): List<MediaRefEntity>
 
     @Query("DELETE FROM media_ref WHERE tripId = :tripId")
-    suspend fun deleteRefsOf(tripId: String)
+    suspend fun deleteRefsOf(tripId: String): Unit
 
     // ---- media_index ----
     /** 增量写入：由复合主键 (mediaStoreId, mediaType) 判定插入还是更新（DEV §3.1.1） */
     @Upsert
-    suspend fun upsertIndex(items: List<MediaIndexEntity>)
+    suspend fun upsertIndex(items: List<MediaIndexEntity>): Unit
 
     @Query("SELECT * FROM media_index WHERE latGcj02 IS NOT NULL")
     suspend fun allLocated(): List<MediaIndexEntity>
@@ -56,13 +62,13 @@ interface MediaDao {
      * 现在按 mediaType 分组一次删完。
      */
     @Query("DELETE FROM media_index WHERE mediaType = :mediaType AND mediaStoreId IN (:mediaStoreIds)")
-    suspend fun deleteIndexBatch(mediaStoreIds: List<Long>, mediaType: String)
+    suspend fun deleteIndexBatch(mediaStoreIds: List<Long>, mediaType: String): Unit
 
     @Query("SELECT COUNT(*) FROM media_index")
     suspend fun countIndex(): Int
 
     @Query("DELETE FROM media_index")
-    suspend fun clearIndex()
+    suspend fun clearIndex(): Unit
 
     @Query("SELECT COUNT(*) FROM media_index WHERE dateTakenMs BETWEEN :from AND :to")
     fun observeCountInRange(from: Long, to: Long): Flow<Int>

@@ -1,4 +1,4 @@
-package com.gohiking.core.data.sleep
+package com.gohiking.core.data.repository
 
 import com.gohiking.core.wearable.domain.SleepNight
 import java.time.LocalDate
@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * **睡眠仓储**（落库通道；PRD `F-WEAR-44` ㉔）。
+ *
+ * ⚠ 审查修复：STD-6-08 —— 本接口**搬到 `repository/` 包**（DEV §2.1 明写
+ *   「接口放 `:core:data` 的 `repository/` 包，实现放 `impl/`」；同轮的 `HealthRepository`
+ *   就在 `repository/`）⇒ ⇒ 实现仍在 `impl/sleep/`（`SleepRepositoryImpl`）。
  *
  * ## ⭐ 为什么睡眠要走**独立通道**（而不是复用健康样本那条路）
  *

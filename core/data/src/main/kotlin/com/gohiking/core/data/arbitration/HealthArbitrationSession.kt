@@ -186,9 +186,10 @@ class HealthArbitrationSession(
         /**
          * 按**生效配置**造一个会话（记录期用 `SPORT` 套）。
          *
-         * ⚙ **调用点在 `:core:data` 的记录链**（`RecordingSession`）—— 本轮**未接**
-         *   （不在本轮写入范围内）⇒ 下一轮把
-         *   `resolveArbitrationConfig(SPORT, 设置里的覆盖).rules` 传进来即可。
+         * ⚙ **调用点在 `:core:data` 的记录链**（`RecordingSession`）——
+         *   ⚠ 审查修复：SPC-6-04 —— **已接上**：`RecordingSession` 用
+         *   `settingsRepository.arbitrationConfig(GranularityScenario.SPORT)` 的生效配置建会话
+         *   ⇒ 「运动套」的策略 / 优先级 / 滞回 / 冻结 / 融合**真正生效**（PRD `F-WEAR-41` ①③）。
          *
          * ⚠ 仲裁**只选源**、不聚合 ⇒ 这里只带**规则**（颗粒度由窗口聚合器消费）。
          */

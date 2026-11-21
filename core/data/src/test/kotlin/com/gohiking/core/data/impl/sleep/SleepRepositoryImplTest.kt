@@ -1,6 +1,6 @@
 package com.gohiking.core.data.impl.sleep
 
-import com.gohiking.core.data.sleep.SleepNightRecord
+import com.gohiking.core.data.repository.SleepNightRecord
 import com.gohiking.core.database.dao.SleepNightDao
 import com.gohiking.core.database.entity.SleepNightEntity
 import com.gohiking.core.database.entity.SleepSegmentEntity

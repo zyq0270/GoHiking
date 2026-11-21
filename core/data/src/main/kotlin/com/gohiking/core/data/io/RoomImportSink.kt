@@ -5,6 +5,7 @@ import com.gohiking.core.database.GhDatabase
 import java.io.File
 import java.io.InputStream
 import javax.inject.Inject
+import timber.log.Timber
 
 /**
  * Room 落库实现（F-IO-65）：每条记录一个事务——行程 + 点 + 标记 + 媒体引用同事务，
@@ -60,8 +61,19 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
             // 健康样本与行程同事务（D-78）：**覆盖写**（先删后插），且必须排在行程插入之后
             // —— health_sample 的外键指向 trip(id)，行程行不在库里插样本会被外键拒绝。
             // ⭐ 样本实体自带数据来源两列（sourceId / sourceName；PRD F-WEAR-25）⇒ 原样落库。
+            // ⚠ 审查修复：SPC-6-03 —— 导入的是**窗口行**（带窗口五列）⇒ 可能与库里已有的
+            //   **同一窗口行**撞唯一键 `(capability, sourceId, windowStartMs)`
+            //   ⇒ ⇒ 改用**幂等写入**（`INSERT OR IGNORE`）：撞键的行**跳过**
+            //   （PRD `F-WEAR-42` ⑤「同一窗口第二次来时照样命中 ⇒ 不重复落」），
+            //   ⚠ **不因一行撞键让整趟导入失败**（老备份的原始行没有窗口列 ⇒ 不撞键 ⇒ 原样落库）。
             db.healthSampleDao().deleteOf(bundle.trip.id)
-            if (bundle.health.isNotEmpty()) db.healthSampleDao().insertAll(bundle.health)
+            if (bundle.health.isNotEmpty()) {
+                val inserted = db.healthSampleDao().insertAllIgnore(bundle.health)
+                val skipped = inserted.count { it < 0L }
+                if (skipped > 0) {
+                    Timber.w("导入健康样本：%d 行与库里已有的同一窗口重复（已跳过，不重复落）", skipped)
+                }
+            }
         }
     }
 

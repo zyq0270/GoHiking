@@ -134,7 +134,8 @@ class MigrationTest {
             "INSERT INTO recording_state (id, tripId, status, startedAt, lastPausedAt, accumulatedPausedMs, " +
                 "currentSegment, distanceM, ascentAccumM, descentAccumM, lastDistanceMarkM, lastAscentMarkM, " +
                 "lastDescentMarkM, stepAtStart, stepSourceUsed, hasBarometer, altitudeRefM, pressureRefHpa, " +
-                "statAnchorM, markAnchorM, movingSecBySegmentJson, blindContextJson, blindSpokenMarksJson, updatedAt) " +
+                "statAnchorM, markAnchorM, movingSecBySegmentJson, blindContextJson, blindSpokenMarksJson, updatedAt) "
+                    +
                 "VALUES (1,'tb','RECORDING',1000,NULL,0,0,100.0,0,0,0,0,0,-1,'UNAVAILABLE',0,NULL,NULL," +
                 "NULL,NULL,'{}','$ctx','$marks',1000)",
         )
@@ -998,6 +999,107 @@ class MigrationTest {
         db.close()
     }
 
+    /**
+     * MIGRATION_10_11：**重复的窗口行被清掉**（每组保留最早的那条）+ **唯一索引建成**。
+     *
+     * ⚠ 老库的落库是「先查后插」（非原子）⇒ 可能已经留下同窗口的重复行
+     *   ⇒ 不清 ⇒ 建唯一索引会失败 ⇒ 升级即崩溃。
+     * ⚠ **原始行（`windowStartMs IS NULL`）一律不动**（不参与去重、也不撞键）。
+     */
+    @Test
+    fun `迁移10到11_重复窗口行被清掉且唯一索引建成`() {
+        helper.createDatabase(dbName, 10).apply {
+            execSQL(TRIP_INSERT_V6)
+            // ⚠ 同一 (能力, 来源, 窗口起点) 的**三条**窗口行
+            execSQL(WINDOW_ROW_INSERT_V10.format(1, 70.0))
+            execSQL(WINDOW_ROW_INSERT_V10.format(2, 71.0))
+            execSQL(WINDOW_ROW_INSERT_V10.format(3, 72.0))
+            // ⚠ 别的能力（同一来源、同一窗口）⇒ **不该**被清
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName, " +
+                    "windowStartMs, windowEndMs, minValue, maxValue, sampleCount) " +
+                    "VALUES (NULL,'SPO2',1000,98.0,'S1','手表',1000,2000,NULL,NULL,5)",
+            )
+            // ⚠ **原始行**（窗口列全空）⇒ **一条都不该被清**
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                    "VALUES (NULL,'HEART_RATE',1000,70.0,'S1','手表')",
+            )
+            execSQL(
+                "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName) " +
+                    "VALUES (NULL,'HEART_RATE',1000,70.0,'S1','手表')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 11, true, MIGRATION_10_11)
+
+        // ⚠ 重复的窗口行只剩**最早落库**的那条（id = 1）
+        db.query(
+            "SELECT id, value FROM health_sample WHERE windowStartMs IS NOT NULL " +
+                "AND capability='HEART_RATE' ORDER BY id",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1L, c.getLong(0))
+            assertEquals(70.0, c.getDouble(1), 0.001)
+            assertTrue("重复的窗口行必须只剩一条", !c.moveToNext())
+        }
+        // ⚠ 别的能力**不受影响**
+        db.query("SELECT COUNT(*) FROM health_sample WHERE capability='SPO2'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1, c.getInt(0))
+        }
+        // ⚠ **原始行一条都不少**
+        db.query("SELECT COUNT(*) FROM health_sample WHERE windowStartMs IS NULL").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(2, c.getInt(0))
+        }
+        db.close()
+    }
+
+    /**
+     * MIGRATION_10_11：**唯一索引拦重复窗口行**（去重键 = 能力 + 来源 + 窗口起点）。
+     *
+     * ⚠ 索引名 / 列序 / 唯一性必须与 Room 导出的 11.json 逐字一致（Room 运行期会逐项比对）。
+     */
+    @Test
+    fun `迁移10到11_唯一索引拦重复窗口行`() {
+        helper.createDatabase(dbName, 10).apply {
+            execSQL(TRIP_INSERT_V6)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 11, true, MIGRATION_10_11)
+
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='health_sample' " +
+                "ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf(
+                "index_health_sample_capability_sourceId_windowStartMs",
+                "index_health_sample_tripId",
+                "index_health_sample_tripId_capability_sourceId",
+                "index_health_sample_tripId_timestamp",
+            ),
+            names,
+        )
+
+        db.execSQL(WINDOW_ROW_INSERT_V10.format(1, 70.0))
+        var thrown = false
+        try {
+            // ⚠⚠ 同一 (能力, 来源, 窗口起点) ⇒ **撞唯一键** ⇒ 必须被拦下
+            db.execSQL(WINDOW_ROW_INSERT_V10.format(2, 71.0))
+        } catch (e: Exception) {
+            thrown = true
+        }
+        assertTrue("同一窗口不该能插第二行", thrown)
+        db.close()
+    }
+
     private companion object {
         /** v6 的 trip 表列（v6 = v3 列 + walkType + media_index.scanTrusted 无关） */
         const val TRIP_INSERT_V6 =
@@ -1007,5 +1109,11 @@ class MigrationTest {
                 "stepSource, caloriesKcal, altitudeSource, hasBarometer, status, createdAt, walkType) " +
                 "VALUES ('t6','徒步6',NULL,NULL,1000,2000,10,10,0,1000.0,10.0,5.0,NULL,NULL,NULL,NULL," +
                 "NULL,-1,'UNAVAILABLE',NULL,'GPS_ONLY',0,'FINISHED',1000,'NORMAL')"
+
+        /** v10 的一条**窗口行**（`{0}` = id，`{1}` = 值）。 */
+        const val WINDOW_ROW_INSERT_V10 =
+            "INSERT INTO health_sample (id, tripId, capability, timestamp, value, sourceId, sourceName, " +
+                "windowStartMs, windowEndMs, minValue, maxValue, sampleCount) " +
+                "VALUES ({0},NULL,'HEART_RATE',1000,{1},'S1','手表',1000,2000,60.0,80.0,10)"
     }
 }

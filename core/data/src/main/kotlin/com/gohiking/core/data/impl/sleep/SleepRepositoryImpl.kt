@@ -1,7 +1,7 @@
 package com.gohiking.core.data.impl.sleep
 
-import com.gohiking.core.data.sleep.SleepNightRecord
-import com.gohiking.core.data.sleep.SleepRepository
+import com.gohiking.core.data.repository.SleepNightRecord
+import com.gohiking.core.data.repository.SleepRepository
 import com.gohiking.core.data.sleep.canonicalized
 import com.gohiking.core.data.sleep.toNightEntityOfCanonical
 import com.gohiking.core.data.sleep.toSegmentEntitiesOfCanonical
@@ -24,7 +24,8 @@ import timber.log.Timber
  *
  * ## 分层
  *
- * - **接口**在 `com.gohiking.core.data.sleep`（[SleepRepository]）；
+ * - **接口**在 `com.gohiking.core.data.repository`（[SleepRepository]；审查修复：STD-6-08
+ *   —— DEV §2.1「接口放 `:core:data` 的 `repository/` 包」）；
  * - **实现**在这里（`impl/<域>` 的既有约定，见 `impl/health/HealthRepositoryImpl`）；
  * - **映射**是纯函数（`com.gohiking.core.data.sleep.SleepMappers`）⇒ 可 JVM 单测。
  *

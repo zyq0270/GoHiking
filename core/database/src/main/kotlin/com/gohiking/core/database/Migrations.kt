@@ -42,8 +42,10 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         )
         db.execSQL(
             "INSERT INTO `planned_leg_new` " +
-                "(`id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`,`difficulty`,`polylineJson`) " +
-                "SELECT `id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`,`difficulty`,`polylineJson` " +
+                "(`id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`," +
+                    "`difficulty`,`polylineJson`) " +
+                "SELECT `id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`," +
+                    "`difficulty`,`polylineJson` " +
                 "FROM `planned_leg`",
         )
         db.execSQL("DROP TABLE `planned_leg`")
@@ -345,6 +347,79 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
     }
 }
 
+/**
+ * **窗口行去重键的唯一索引**（MIGRATION_10_11，Room v10 → v11；审查修复：STD-6-02）：
+ * - `health_sample` 加**唯一索引** `(capability, sourceId, windowStartMs)`；
+ * - 迁移前先**清掉重复的窗口行**（保留最早落库的那条）。
+ *
+ * ## ⭐ 为什么要有这条唯一索引（落库去重的**数据库级兜底**）
+ *
+ * ⚠⚠ 原来的常态落库是「**先 `existsWindowAt` 后 `insert`**」——**非原子两步**
+ *   ⇒ 「查」与「插」之间有**窗口期** ⇒ 中途失败留**半截数据**
+ *   ⇒ 两轮并发时**同一窗口可能重复落**
+ *   ⇒ 与 PRD `F-WEAR-42` ⑤「同一窗口第二次来时照样命中 ⇒ **不重复落**」的保证有缝隙。
+ * ⇒ ⇒ 写入改成**单条语句**的 `INSERT OR IGNORE` ⇒ 幂等由**这条唯一索引**兜底
+ *   ⇒ **原子**（单语句）+ **幂等**（撞键不写）⇒ 竞态窗口**消失**。
+ *
+ * ⚠ **去重键 = (能力, 来源, 窗口起点)**，与 [HealthSampleDao.existsWindowAt] 同一口径
+ *   ⇒ **老原始行不挡路**（`windowStartMs IS NULL` ⇒ SQLite 的唯一索引视 NULL 互不相等
+ *   ⇒ 原始行之间**互不冲突**、也**撞不了**窗口行的键）。
+ *
+ * ## ⚠⚠ 为什么迁移里要先**清重复行**（否则升级即崩溃）
+ *
+ * ⚠ 老库的落库是「先查后插」⇒ **可能已经留下同窗口的重复行**
+ *   ⇒ 直接建唯一索引会**失败**（`UNIQUE constraint failed`）⇒ **升级即崩溃**
+ *   （本库**没有** `fallbackToDestructiveMigration` ⇒ 崩溃，不是清库）。
+ * ⇒ ⇒ 先删重复行：**每组保留 `id` 最小的那条**（= **最早落库**的那条 ⇒ 与
+ *   「同一窗口以**先落**的为准」的去重语义一致）⇒ 其余删掉。
+ *
+ * ⚠ **删的行是「纯重复」**（同一能力 + 同一来源 + 同一窗口）⇒ 删掉不丢独立信息。
+ * ⚠ **原始行（`windowStartMs IS NULL`）一律不动**（它们不参与去重、也不撞键）。
+ *
+ * ## ⚠ 索引名 / 列序必须与 Room 导出的 **11.json** 逐字一致
+ *
+ * Room 的迁移校验（`runMigrationsAndValidate` / 运行期 `onValidateSchema`）会**逐项比对**
+ * 索引（**名、列序、唯一性**）⇒ 差一个字符 ⇒ 运行期抛 "Migration didn't properly handle ..."
+ * （**升级即崩溃**）。索引名 = `index_health_sample_capability_sourceId_windowStartMs`。
+ *
+ * ## ⚠ 中间表用 **TEMP 表**
+ *
+ * ⚠ `DELETE` 的子查询若读的是**正在被改的同一张表**，SQLite 的行为**未定义**
+ *   ⇒ ⇒ 先把「要保留的行 id」落进一张 **TEMP 表** ⇒ 再按 TEMP 表删 ⇒ 语义确定。
+ */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // ① 先把**重复的窗口行**清掉（每组保留 id 最小的那条 = 最早落库的那条）
+        db.execSQL(
+            "CREATE TEMP TABLE `_gh_window_row_keep` (" +
+                "`id` INTEGER PRIMARY KEY, " +
+                "`capability` TEXT NOT NULL, " +
+                "`sourceId` TEXT NOT NULL, " +
+                "`windowStartMs` INTEGER NOT NULL, " +
+                "UNIQUE (`capability`, `sourceId`, `windowStartMs`)" +
+                ")",
+        )
+        // ⚠ `INSERT OR IGNORE` + 组内 UNIQUE + `ORDER BY id ASC` ⇒ 每组只留最早的那条
+        db.execSQL(
+            "INSERT OR IGNORE INTO `_gh_window_row_keep` " +
+                "(`id`, `capability`, `sourceId`, `windowStartMs`) " +
+                "SELECT `id`, `capability`, `sourceId`, `windowStartMs` FROM `health_sample` " +
+                "WHERE `windowStartMs` IS NOT NULL ORDER BY `id` ASC",
+        )
+        db.execSQL(
+            "DELETE FROM `health_sample` WHERE `windowStartMs` IS NOT NULL AND `id` NOT IN " +
+                "(SELECT `id` FROM `_gh_window_row_keep`)",
+        )
+        db.execSQL("DROP TABLE `_gh_window_row_keep`")
+        // ② 建**唯一索引**（去重键 = 能力 + 来源 + 窗口起点）⇒ 幂等落库的数据库级兜底
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                "`index_health_sample_capability_sourceId_windowStartMs` " +
+                "ON `health_sample` (`capability`, `sourceId`, `windowStartMs`)",
+        )
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -355,4 +430,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_7_8,
     MIGRATION_8_9,
     MIGRATION_9_10,
+    MIGRATION_10_11,
 )

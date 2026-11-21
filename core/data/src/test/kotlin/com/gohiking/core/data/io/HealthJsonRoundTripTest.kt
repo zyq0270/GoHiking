@@ -257,4 +257,107 @@ class HealthJsonRoundTripTest {
         assertTrue(bundle.health.all { it.sourceId == "unknown" })
         assertTrue(bundle.health.all { it.sourceName == null })
     }
+
+    // —— 窗口五列（审查修复：SPC-6-03 —— PRD F-WEAR-42 ③）——
+
+    @Test
+    fun `窗口五列往返保留`() {
+        // ⚠ 落库行 = **一个窗口的聚合结果** ⇒ 导出必须带窗口口径 ⇒ 导入还原回来仍是窗口行
+        val windowed = listOf(
+            sample("HEART_RATE", 1_758_240_720_000, 75.0).copy(
+                sourceId = "WEARABLE|jring|ring-1|heart-rate",
+                sourceName = "指环 3 Pro",
+                windowStartMs = 1_758_240_720_000,
+                windowEndMs = 1_758_240_780_000,
+                minValue = 70.0,
+                maxValue = 80.0,
+                sampleCount = 12,
+            ),
+        )
+        val bundle = importBack(export(windowed))
+        val row = bundle.health.single()
+        assertEquals(1_758_240_720_000L, row.windowStartMs)
+        assertEquals(1_758_240_780_000L, row.windowEndMs)
+        assertEquals(70.0, row.minValue!!, 1e-9)
+        assertEquals(80.0, row.maxValue!!, 1e-9)
+        assertEquals(12, row.sampleCount)
+        // ⚠ 时间戳 = 窗口起点（窗口内的值代表整段）
+        assertEquals(1_758_240_720_000L, row.timestamp)
+    }
+
+    @Test
+    fun `导出的json带窗口字段`() {
+        val json = export(
+            listOf(
+                sample("HEART_RATE", 1_758_240_720_000, 75.0).copy(
+                    windowStartMs = 1_758_240_720_000,
+                    windowEndMs = 1_758_240_780_000,
+                    sampleCount = 12,
+                ),
+            ),
+        )
+        assertTrue(json.contains("\"windowStartMs\":1758240720000"))
+        assertTrue(json.contains("\"windowEndMs\":1758240780000"))
+        assertTrue(json.contains("\"sampleCount\":12"))
+    }
+
+    @Test
+    fun `老备份没有窗口列时按原始行导入`() {
+        // ⚠ 老导出文件**没有**窗口列 ⇒ **按原始行处理**（**绝不静默编造窗口值**）
+        val legacy = """
+            {
+              "schema": "gohiking.trip",
+              "schemaVersion": "1.0",
+              "trip": {
+                "id": "trip-health",
+                "name": "老备份",
+                "startTime": "2026-01-01T08:00:00+08:00",
+                "endTime": "2026-01-01T09:00:00+08:00",
+                "status": "FINISHED",
+                "hasBarometer": false,
+                "health": {
+                  "schema": "gohiking.health",
+                  "samples": [
+                    {"capability": "HEART_RATE", "t": 1758240723000, "v": 82.0}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val row = importBack(legacy).health.single()
+        assertNull("老备份的行没有窗口起点", row.windowStartMs)
+        assertNull("老备份的行没有窗口终点", row.windowEndMs)
+        assertNull(row.minValue)
+        assertNull(row.maxValue)
+        assertNull(row.sampleCount)
+    }
+
+    @Test
+    fun `窗口起止不成对时按原始行处理`() {
+        // ⚠ 只有窗口起点、没有窗口终点 ⇒ **半截窗口** ⇒ 不编造缺失的那一半 ⇒ 当原始行
+        val legacy = """
+            {
+              "schema": "gohiking.trip",
+              "schemaVersion": "1.0",
+              "trip": {
+                "id": "trip-health",
+                "name": "半截窗口",
+                "startTime": "2026-01-01T08:00:00+08:00",
+                "endTime": "2026-01-01T09:00:00+08:00",
+                "status": "FINISHED",
+                "hasBarometer": false,
+                "health": {
+                  "schema": "gohiking.health",
+                  "samples": [
+                    {"capability": "HEART_RATE", "t": 1758240723000, "v": 82.0,
+                     "windowStartMs": 1758240720000}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val row = importBack(legacy).health.single()
+        assertNull("半截窗口不落窗口起点", row.windowStartMs)
+        assertNull(row.windowEndMs)
+    }
 }

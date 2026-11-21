@@ -73,32 +73,51 @@ object SettingsBackupMapper {
     suspend fun apply(repository: SettingsRepository, changes: List<Change>, hasBarometer: Boolean) {
         changes.forEach { change ->
             when (change.key) {
-                SettingsKeys.BODY_WEIGHT_KG -> repository.setBodyWeightKg(change.backupValue.toIntOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_MASTER_ENABLED -> repository.setAlertMasterEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_VOICE_ENABLED -> repository.setAlertVoiceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_DISTANCE_ENABLED -> repository.setAlertDistanceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_DISTANCE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let { repository.setAlertDistanceIntervalM(it) }
-                SettingsKeys.ALERT_ALTITUDE_ENABLED -> repository.setAlertAltitudeEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_ALTITUDE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let { repository.setAlertAltitudeIntervalM(it) }
-                SettingsKeys.ALERT_VIBRATE_ENABLED -> repository.setAlertVibrateEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.BODY_WEIGHT_KG -> repository.setBodyWeightKg(change.backupValue.toIntOrNull() ?:
+                    return@forEach)
+                SettingsKeys.ALERT_MASTER_ENABLED ->
+                    repository.setAlertMasterEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.ALERT_VOICE_ENABLED ->
+                    repository.setAlertVoiceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.ALERT_DISTANCE_ENABLED ->
+                    repository.setAlertDistanceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.ALERT_DISTANCE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let {
+                    repository.setAlertDistanceIntervalM(it) }
+                SettingsKeys.ALERT_ALTITUDE_ENABLED ->
+                    repository.setAlertAltitudeEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.ALERT_ALTITUDE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let {
+                    repository.setAlertAltitudeIntervalM(it) }
+                SettingsKeys.ALERT_VIBRATE_ENABLED ->
+                    repository.setAlertVibrateEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
                 SettingsKeys.RECORD_LOCATION_MODE -> repository.setRecordLocationMode(change.backupValue)
-                SettingsKeys.RECORD_AUTO_PAUSE -> repository.setRecordAutoPause(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.RECORD_KEEP_SCREEN_ON -> repository.setRecordKeepScreenOn(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.RECORD_BACKGROUND_ENABLED -> repository.setRecordBackgroundEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.RECORD_AUTO_PAUSE ->
+                    repository.setRecordAutoPause(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.RECORD_KEEP_SCREEN_ON ->
+                    repository.setRecordKeepScreenOn(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.RECORD_BACKGROUND_ENABLED ->
+                    repository.setRecordBackgroundEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
                 SettingsKeys.UNIT_DISTANCE -> repository.setUnitDistance(change.backupValue)
                 SettingsKeys.UNIT_ALTITUDE -> repository.setUnitAltitude(change.backupValue)
                 SettingsKeys.UNIT_PACE_DISPLAY -> repository.setUnitPaceDisplay(change.backupValue)
                 SettingsKeys.MAP_TYPE -> repository.setMapType(change.backupValue)
                 SettingsKeys.MAP_TRACK_WIDTH -> repository.setMapTrackWidth(change.backupValue)
-                SettingsKeys.MAP_SHOW_MEDIA_CLUSTER -> repository.setMapShowMediaCluster(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.MAP_SHOW_MEDIA_CLUSTER ->
+                    repository.setMapShowMediaCluster(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
                 SettingsKeys.IO_EXPORT_CRS -> repository.setIoExportCrs(change.backupValue)
-                SettingsKeys.IO_EXTRA_FORMATS -> repository.setIoExtraFormats(change.backupValue.split(',').filter { it.isNotBlank() }.toSet())
-                SettingsKeys.IO_BACKUP_INCLUDE_MEDIA -> repository.setIoBackupIncludeMedia(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.IO_BACKUP_INCLUDE_CHECKSUM -> repository.setIoBackupIncludeChecksum(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.IO_EXTRA_FORMATS -> repository.setIoExtraFormats(change.backupValue.split(',').filter {
+                    it.isNotBlank() }.toSet())
+                SettingsKeys.IO_BACKUP_INCLUDE_MEDIA ->
+                    repository.setIoBackupIncludeMedia(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.IO_BACKUP_INCLUDE_CHECKSUM ->
+                    repository.setIoBackupIncludeChecksum(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
                 SettingsKeys.IO_IMPORT_CONFLICT_POLICY -> repository.setIoImportConflictPolicy(change.backupValue)
-                SettingsKeys.BAROMETER_HINT_SHOWN -> repository.setBarometerHintShown(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.STEP_ALGORITHM_WARN_ACCEPTED -> repository.setStepAlgorithmWarnAccepted(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M -> repository.setManualAltitudeCalibrationM(change.backupValue.toDoubleOrNull())
+                SettingsKeys.BAROMETER_HINT_SHOWN ->
+                    repository.setBarometerHintShown(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
+                SettingsKeys.STEP_ALGORITHM_WARN_ACCEPTED ->
+                    repository.setStepAlgorithmWarnAccepted(change.backupValue.toBooleanStrictOrNull() ?:
+                    return@forEach)
+                SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M ->
+                    repository.setManualAltitudeCalibrationM(change.backupValue.toDoubleOrNull())
             }
         }
         // 数值夹回合法域（无气压计下限 30 等，F-REC-63）

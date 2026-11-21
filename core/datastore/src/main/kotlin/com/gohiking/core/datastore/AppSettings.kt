@@ -75,6 +75,22 @@ data class AppSettings(
     // ⚠ 空串 = 没有 ⇒ 驱动走 op=0x01 首配（拿到新的再写回这里）。
     // ⚠ [AppSettings.toString] 已脱敏 ⇒ 整体打印设置也不会带出密钥。
     val wearDeviceAuthCode: String = "",
+    // 可穿戴健康设备 · **华为账号 ID**（PRD `F-WEAR-38` ①「优先支持手动录入」）
+    // ⚠⚠ **敏感凭据**（可代表身份）：**只存本机、不导出、不上传、不进日志**
+    //   （与设备长期密钥同等处置，对照 PRD §9.5 披露口径）。
+    // ⇒ **不在 SettingsBackupMapper（core:data）的导出白名单里**（那是显式列举）
+    //   ⇒ 不会进 settings.json / ZIP 备份。
+    // ⚠ 空串 = **没录入** ⇒ 驱动按官方的「没登录」形态走（`0x1A05` 空账号照发 / `0x1A01` 整条不发）。
+    // ⚠ **只存原样**（不转大小写 —— 官方 `huid` 的原样值才是对的）。
+    // ⚠ [AppSettings.toString] 已脱敏 ⇒ 整体打印设置也不会带出账号。
+    val wearHuaweiAccountId: String = "",
+    // 可穿戴健康设备 · **采集频率档位**（PRD `F-WEAR-35`「提供采集频率档位」；口径对齐 `F-WEAR-43`）
+    // ⚠ **只有两档**：1 分钟 / 30 分钟（`F-WEAR-43`：颗粒度只有 1 分钟 / 30 分钟，**没有「保留原始」**）。
+    // ⚠ 值是 `Granularity` 的**枚举名**（`ONE_MINUTE` / `THIRTY_MINUTES`）——
+    //   与仲裁设置里 `arbitration_*_granularity` 同一口径（都是枚举名，不另造值域）。
+    // ⚠ `:core:datastore` **不能依赖** `:core:wearable`（依赖方向 `core:datastore ← core:data ← core:wearable`）
+    //   ⇒ 这里只存**原始串**，由上层翻译成仲裁层的枚举（认不出来 ⇒ 落回缺省，绝不崩）。
+    val wearCollectGranularity: String = WEAR_GRANULARITY_THIRTY_MINUTES,
     // 可穿戴健康设备 · **数据仲裁设置**（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）
     // ⚠ 两套场景（SPORT 记录进行中 / AMBIENT 常态采集）× 每项指标的可覆盖项
     //   （策略 / 优先级 / 滞回 / 记录期冻结 / 是否融合 / **输出颗粒度**）。
@@ -102,6 +118,15 @@ data class AppSettings(
         const val BLIND_DISTANCE_STEP = 100
         const val BLIND_MODE_WALK = "WALK"
         const val BLIND_MODE_BIKE = "BIKE"
+
+        // —— 采集频率档位（PRD F-WEAR-35 / F-WEAR-43）——
+        // ⚠ 值 = `com.gohiking.core.wearable.arbitration.Granularity` 的**枚举名**
+        //   （本模块不能依赖 `:core:wearable` ⇒ 只存原始串，由上层翻译）。
+        /** 1 分钟档（运动场景缺省）。 */
+        const val WEAR_GRANULARITY_ONE_MINUTE = "ONE_MINUTE"
+
+        /** 30 分钟档（**常态采集缺省**；PRD `F-WEAR-43` 所有者 2026-11-19 选定）。 */
+        const val WEAR_GRANULARITY_THIRTY_MINUTES = "THIRTY_MINUTES"
     }
 
     /**
@@ -110,7 +135,8 @@ data class AppSettings(
      */
     fun validate(hasBarometer: Boolean): AppSettings {
         val d = DISTANCE_INTERVAL_STEP
-        val distance = ((alertDistanceIntervalM / d) * d).coerceIn(DISTANCE_INTERVAL_RANGE.first, DISTANCE_INTERVAL_RANGE.last)
+        val distance = ((alertDistanceIntervalM / d) * d).coerceIn(DISTANCE_INTERVAL_RANGE.first,
+            DISTANCE_INTERVAL_RANGE.last)
         val a = ALTITUDE_INTERVAL_STEP
         val altMin = if (hasBarometer) ALTITUDE_INTERVAL_RANGE.first else ALTITUDE_INTERVAL_MIN_NO_BAROMETER
         val altitude = ((alertAltitudeIntervalM / a) * a).coerceIn(altMin, ALTITUDE_INTERVAL_RANGE.last)
@@ -130,20 +156,25 @@ data class AppSettings(
     }
 
     /**
-     * **脱敏的 toString**（⚠ **长期密钥不进日志**）。
+     * **脱敏的 toString**（⚠ **长期密钥 / 账号 ID 不进日志**）。
      *
      * ⚠ 数据类默认的 `toString` 会把**每个构造字段**都打出来 ⇒ 长期密钥（authCode）
-     *   会跟着进日志（PRD F-WEAR-18「本地留存不外传」）⇒ 这里显式覆写。
+     *   与账号 ID（`huid`）会跟着进日志（PRD `F-WEAR-18` / `F-WEAR-38`）
+     *   ⇒ 这里显式覆写。
      *
      * ⚠ **只列可安全打印的字段**（键名保留、密钥值打码）—— 其余字段不在这里出现。
      */
     override fun toString(): String {
         // ⚠ 密钥值一律打码（空 = 没有密钥 ⇒ 打印空串）
         val maskedAuthCode = if (wearDeviceAuthCode.isEmpty()) "" else "***"
+        // ⚠ 审查修复：SPC-7-02 —— 账号 ID 同样是**敏感凭据** ⇒ 一律打码（不进日志）。
+        val maskedAccountId = if (wearHuaweiAccountId.isEmpty()) "" else "***"
         return "AppSettings(language=$language, themeMode=$themeMode, " +
             "wearDeviceId=$wearDeviceId, wearDeviceVendor=$wearDeviceVendor, " +
             "wearDeviceName=$wearDeviceName, wearDeviceIdentity=$wearDeviceIdentity, " +
-            "wearDeviceAuthCode=$maskedAuthCode)"
+            "wearDeviceAuthCode=$maskedAuthCode, " +
+            "wearHuaweiAccountId=$maskedAccountId, " +
+            "wearCollectGranularity=$wearCollectGranularity)"
     }
 }
 
@@ -200,4 +231,17 @@ object SettingsKeys {
      *   （core:data 的 SettingsBackupMapper 是**显式列举**的白名单）。
      */
     const val WEAR_DEVICE_AUTH_CODE = "wear_device_auth_code"
+    /**
+     * **华为账号 ID** 的键名（PRD `F-WEAR-38` ①「手动录入」）。
+     *
+     * ⚠⚠ **敏感凭据** ⇒ **不在备份导出的白名单里** ⇒ 不会进 settings.json / ZIP 备份
+     *   （core:data 的 SettingsBackupMapper 是**显式列举**的白名单）。
+     */
+    const val WEAR_HUAWEI_ACCOUNT_ID = "wear_huawei_account_id"
+    /**
+     * **采集频率档位** 的键名（PRD `F-WEAR-35`）。
+     *
+     * ⚠ 值 = `Granularity` 的枚举名（`ONE_MINUTE` / `THIRTY_MINUTES`）。
+     */
+    const val WEAR_COLLECT_GRANULARITY = "wear_collect_granularity"
 }

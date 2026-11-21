@@ -1,6 +1,7 @@
 package com.gohiking.core.data.impl.health
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.gohiking.core.data.arbitration.AmbientFetchLoop
 import com.gohiking.core.data.arbitration.AmbientPersistCoalescer
 import com.gohiking.core.data.arbitration.AmbientRowPlanner
@@ -23,7 +24,6 @@ import com.gohiking.core.data.repository.ImmediateFetchOutcome
 import com.gohiking.core.data.repository.immediateFetchOutcomeOf
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
-import com.gohiking.core.database.dao.insertWindowRowIfAbsent
 import com.gohiking.core.wearable.arbitration.DataSourceRef
 import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.GranularitySettings
@@ -261,7 +261,8 @@ class HealthRepositoryImpl @Inject constructor(
      * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
      * ⚠ **聚合不跨源**（`F-WEAR-27`）⇒ 聚合器按 (指标 × 来源) 分桶 ⇒ 手机与设备互不混算。
      * ⚠ **去重只在「窗口行」之间做**（PRD `F-WEAR-42` ⑤）：去重键 = (能力, 来源, **窗口起点**)，
-     *   且**只认窗口行** ⇒ **老原始行不挡路**（详见 [insertWindowRowIfAbsent]）。
+     *   且**只认窗口行** ⇒ **老原始行不挡路**（详见 [HealthSampleDao.insertWindowRowsIfAbsent]）。
+     * ⚠ **一轮多行同事务写入**（审查修复：SPC-6-02）⇒ 中途失败不留半截数据。
      */
     private fun persistAmbientSample(sample: HealthSample) {
         if (recordingActive) return
@@ -270,6 +271,10 @@ class HealthRepositoryImpl @Inject constructor(
         val source = sourceOf(sample)
         // ⚠ **只有能映射到数据类的能力才落库**（气压 / 海拔 / 爬升 / 配速 / 速度各有权威口径 ⇒ 不造第二份，D-37）
         val metric = sample.capability.toMetricClass() ?: return
+        // ⚠⚠ 审查修复：SPC-6-11 —— **睡眠压根不进数值仲裁**（PRD v1.68 ㊱ ③ / §6.11.7 ③）：
+        //   睡眠走**独立两表**（`sleep_night` / `sleep_segment` + `SleepRepository`）
+        //   ⇒ ⇒ 这里**显式排除** ⇒ 绝不会有 `capability = "sleep"` 的窗口行混进通用样本表。
+        if (metric == MetricClass.SLEEP) return
         val capability = metric.toHealthCapability() ?: return
         // ⚠ **用「测量时刻」**（不是接收时间）：批量拉回的样本是**一次性**到的
         //   （实测 7 天历史在 20 秒内全到）⇒ 用接收时间会把它们**几乎全丢掉**。
@@ -312,34 +317,38 @@ class HealthRepositoryImpl @Inject constructor(
             var written = 0
             runCatching {
                 val dao = db.healthSampleDao()
-                for (entity in rows) {
-                    // ⚠ **诊断日志**（2026-11-19 真机落库排查补的）：
-                    //   「**迟到样本**」= 时刻早于当前窗口的样本 ⇒ 聚合器**丢弃**它（不混进当前窗口）。
-                    //   ⚠ 驱动每次重连都会把**同一批历史**再拉一遍 ⇒ 那一批里较旧的部分
-                    //   就会被判成迟到 ⇒ **静默丢** ⇒ 不打出来就没人知道「这段时间的数据不全」。
-                    Timber.i(
-                        "健康样本窗口落库：指标=%s 窗口=%d~%d 样本数=%d 累计丢弃迟到样本=%d",
-                        entity.capability,
-                        entity.windowStartMs,
-                        entity.windowEndMs,
-                        entity.sampleCount,
-                        ambientPlanner.droppedLateSamples,
-                    )
-                    // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
-                    //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
-                    //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
-                    //   ⚠ **去重键 = (能力, 来源, 窗口起点)** 且**只认窗口行**
-                    //   ⇒ **老原始行（窗口列 NULL）不挡路**（PRD `F-WEAR-42` ⑤）
-                    //   ⇒ 但**窗口行之间仍然去重**（重连重拉同一批历史不会重复落）。
-                    if (dao.insertWindowRowIfAbsent(entity)) {
-                        written++
-                    } else {
-                        // ⚠ **诊断日志**：这一行没落 ⇒ 要么「同一窗口已存在」（正常：重连重拉），
-                        //   要么「不是窗口行」（结构上到不了这里）⇒ 打出来才能查。
+                // ⚠ 审查修复：SPC-6-02 —— 一轮多行**同事务**写入（中途失败不留半截数据）
+                db.withTransaction {
+                    for (entity in rows) {
+                        // ⚠ **诊断日志**（2026-11-19 真机落库排查补的）：
+                        //   「**迟到样本**」= 时刻早于当前窗口的样本 ⇒ 聚合器**丢弃**它（不混进当前窗口）。
+                        //   ⚠ 驱动每次重连都会把**同一批历史**再拉一遍 ⇒ 那一批里较旧的部分
+                        //   就会被判成迟到 ⇒ **静默丢** ⇒ 不打出来就没人知道「这段时间的数据不全」。
                         Timber.i(
-                            "健康样本窗口落库跳过（已存在或非窗口行）：指标=%s 窗口起点=%s",
+                            "健康样本窗口落库：指标=%s 窗口=%d~%d 样本数=%d 累计丢弃迟到样本=%d",
                             entity.capability,
                             entity.windowStartMs,
+                            entity.windowEndMs,
+                            entity.sampleCount,
+                            ambientPlanner.droppedLateSamples,
+                        )
+                        // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
+                        //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
+                        //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
+                        //   ⚠ **去重键 = (能力, 来源, 窗口起点)** 且**只认窗口行**
+                        //   ⇒ **老原始行（窗口列 NULL）不挡路**（PRD `F-WEAR-42` ⑤）
+                        //   ⇒ 但**窗口行之间仍然去重**（重连重拉同一批历史不会重复落）。
+                    }
+                    // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`INSERT OR IGNORE` + 唯一索引）
+                    //   ⇒ 一轮多行要么全落、要么全不落（中途失败不留半截数据）。
+                    val inserted = dao.insertWindowRowsIfAbsent(rows)
+                    written = inserted.count { it >= 0L }
+                    // ⚠ **诊断日志**：被唯一键挡下的行 = 同一窗口已存在（正常：重连重拉）
+                    if (inserted.any { it < 0L }) {
+                        Timber.i(
+                            "健康样本窗口落库跳过（已存在）：本轮=%d 行 落库=%d 行",
+                            rows.size,
+                            written,
                         )
                     }
                 }

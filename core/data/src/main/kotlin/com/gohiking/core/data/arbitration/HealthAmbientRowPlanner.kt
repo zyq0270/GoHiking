@@ -15,10 +15,13 @@ import com.gohiking.core.wearable.domain.HealthSample
  *
  * ## 它保证什么
  *
- * ⚠ **窗口列必填** —— 库里那一行 = **一个窗口的聚合结果** ⇒ 必须带
- *   `windowStartMs` / `windowEndMs` / `minValue` / `maxValue` / `sampleCount`：
+ * ⚠ **窗口起止必填** —— 库里那一行 = **一个窗口的聚合结果** ⇒ 必须带
+ *   `windowStartMs` / `windowEndMs`（⚠ 审查修复：STD-6-10 —— **成对**才有意义，缺一不落）：
  * - 界面按**窗口**切段（缺测处断线）⇒ 没有窗口信息就切不出来；
  * - 「这一行代表多长时间」只有窗口能回答（PRD `F-WEAR-40`）。
+ *
+ * ⚠ `minValue` / `maxValue` **只对均值窗口有意义**（其它口径为 null —— 那是「不适用」，
+ *   **不是**「缺测」，别当缺失看）；`sampleCount` = 窗口内参与聚合的样本条数。
  *
  * ⚠ **原始样本行不落库** —— 原始样本只作聚合输入（`F-WEAR-42`）⇒
  *   行数 = **窗口数**，**不是样本数**（60 条分钟样本 ⇒ 30 分钟窗口 ⇒ 2 行）。
@@ -38,11 +41,18 @@ import com.gohiking.core.wearable.domain.HealthSample
  *   没有窗口列的值（原始样本）⇒ **返回 null** ⇒ 落不进来 ⇒
  *   库里**不可能**出现「窗口列为 NULL 的常态行」。
  *
- * @return 落库行；**不是窗口行 / 没有可用值 ⇒ null**（**绝不写 0 冒充**，PRD 红线）。
+ * ⚠ 审查修复：STD-6-10 —— **窗口起止必须成对齐全**：
+ *   `windowStartMs` 与 `windowEndMs` **缺一 ⇒ 不落库**（返回 null）。
+ *   ⇒ 库里**不可能**出现「只有窗口起点、没有窗口终点」的半截窗口行
+ *   （那一行代表多长时间就说不清 ⇒ 界面按窗口切段会切错）。
+ *
+ * @return 落库行；**不是窗口行 / 窗口起止不成对 / 没有可用值 ⇒ null**（**绝不写 0 冒充**，PRD 红线）。
  */
 fun HealthSample.toAmbientRow(): HealthSampleEntity? {
     // ⚠ 非窗口行 ⇒ 不落库（F-WEAR-42：原始样本只作聚合输入）
     val windowStart = windowStartMs ?: return null
+    // ⚠ 审查修复：STD-6-10 —— 窗口起止**必须成对**（缺一 ⇒ 半截窗口 ⇒ 不落）
+    val windowEnd = windowEndMs ?: return null
     val windowValue = value ?: return null
     return HealthSampleEntity(
         tripId = null, // 常态行：不挂行程（删行程不会动它）
@@ -52,9 +62,10 @@ fun HealthSample.toAmbientRow(): HealthSampleEntity? {
         value = windowValue,
         sourceId = sourceId,
         sourceName = sourceName,
-        // ⚠⚠ **窗口五列必填**（这就是「只存聚合行」的形状）
+        // ⚠⚠ **窗口起止必填**（这就是「只存聚合行」的形状）
         windowStartMs = windowStart,
-        windowEndMs = windowEndMs,
+        windowEndMs = windowEnd,
+        // ⚠ 最高 / 最低**只对均值窗口有意义**（其它口径为 null —— 不是缺测，别当缺失看）
         minValue = minValue,
         maxValue = maxValue,
         sampleCount = sampleCount,

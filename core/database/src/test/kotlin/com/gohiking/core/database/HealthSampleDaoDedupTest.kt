@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.gohiking.core.database.dao.HealthSampleDao
 import com.gohiking.core.database.dao.insertWindowRowIfAbsent
 import com.gohiking.core.database.entity.HealthSampleEntity
+import com.gohiking.core.database.entity.TripEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,8 +67,9 @@ class HealthSampleDaoDedupTest {
         capability: String = cap,
         sourceId: String = src,
         value: Double = 72.0,
+        tripId: String? = null,
     ) = HealthSampleEntity(
-        tripId = null,
+        tripId = tripId,
         capability = capability,
         timestamp = timestamp,
         value = value,
@@ -88,13 +90,43 @@ class HealthSampleDaoDedupTest {
         capability: String = cap,
         sourceId: String = src,
         value: Double = 70.0,
+        tripId: String? = null,
     ) = HealthSampleEntity(
-        tripId = null,
+        tripId = tripId,
         capability = capability,
         timestamp = timestamp,
         value = value,
         sourceId = sourceId,
         sourceName = "华为手表",
+    )
+
+    /** 一条行程（行程样本挂行程上 ⇒ 需要真实存在 ⇒ 外键才过得去）。 */
+    private fun trip(id: String) = TripEntity(
+        id = id,
+        name = "行程 $id",
+        note = null,
+        plannedRouteId = null,
+        startTime = 1_000,
+        endTime = 2_000,
+        durationSec = 10,
+        movingDurationSec = 10,
+        pausedDurationSec = 0,
+        distanceM = 100.0,
+        totalAscentM = 1.0,
+        totalDescentM = 1.0,
+        maxAltitudeM = null,
+        minAltitudeM = null,
+        avgSpeedMps = null,
+        avgPaceSecPerKm = null,
+        maxSpeedMps = null,
+        steps = -1,
+        stepSource = "UNAVAILABLE",
+        caloriesKcal = null,
+        altitudeSource = "GPS_ONLY",
+        hasBarometer = false,
+        status = "FINISHED",
+        createdAt = 1_000,
+        walkType = "NORMAL",
     )
 
     /** 库里落在某个时刻附近的行（按时间范围查）。 */
@@ -113,8 +145,6 @@ class HealthSampleDaoDedupTest {
     fun `老原始行不挡同分钟起点的窗口行`() = runBlocking {
         // ⚠ 库里先有一条**老原始行**（窗口列为 NULL、timestamp = 分钟头）
         dao.insert(rawRow(timestamp = t0))
-        // ⚠ 老去重口径**确实**会命中它 ⇒ 这正是撞键的根源（保留这条断言做对照）
-        assertEquals(1, dao.existsAt(cap, src, t0))
 
         // ⚠⚠ 新口径（**只认窗口行**）⇒ **不命中** ⇒ 窗口行能落进去
         assertEquals(0, dao.existsWindowAt(cap, src, t0))
@@ -184,5 +214,85 @@ class HealthSampleDaoDedupTest {
     fun `非窗口行落不进来`() = runBlocking {
         assertTrue(!dao.insertWindowRowIfAbsent(rawRow(timestamp = t0)))
         assertEquals(0, rowsAround(t0 - 1, t0 + 1).size)
+    }
+
+    // ------------------------------------------- ⑤ 原子幂等写入（审查修复：STD-6-02）
+
+    /**
+     * ⚠ **同一窗口重复落 ⇒ 第二次不写**（原子幂等：`INSERT OR IGNORE` + 唯一索引）。
+     *
+     * ⚠ 这条钉的是**新落库口径**（不再靠「先查后插」）⇒
+     *   第二次落库**返回 -1**（没落）⇒ 库里**仍然只有一行**。
+     */
+    @Test
+    fun `原子幂等写入_同一窗口第二次不写`() = runBlocking {
+        val first = dao.insertWindowRowIfAbsentOnce(windowRow(timestamp = t0))
+        assertTrue("第一次应当落进去", first > 0)
+
+        val second = dao.insertWindowRowIfAbsentOnce(windowRow(timestamp = t0))
+        assertEquals("第二次必须被唯一键挡下（-1）", -1L, second)
+
+        assertEquals(1, rowsAround(t0 - 1, t0 + 1).size)
+    }
+
+    /** ⚠ **批量原子写入**：同窗口的两行 ⇒ 只落一行（另一行返回 -1）。 */
+    @Test
+    fun `批量原子写入_同窗口只落一行`() = runBlocking {
+        val ids = dao.insertWindowRowsIfAbsent(
+            listOf(
+                windowRow(timestamp = t0),
+                windowRow(timestamp = t0),
+                windowRow(timestamp = t0 + 30 * 60_000L),
+            ),
+        )
+        assertEquals(3, ids.size)
+        assertTrue("第一行应当落进去", ids[0] > 0)
+        assertEquals("同一窗口的第二行必须被挡下", -1L, ids[1])
+        assertTrue("另一个窗口应当落进去", ids[2] > 0)
+
+        assertEquals(2, rowsAround(t0 - 1, t0 + 30 * 60_000L + 1).size)
+    }
+
+    /** ⚠ **非窗口行不进批量写入**（`windowStartMs IS NULL` ⇒ 不是窗口行 ⇒ 不落）。 */
+    @Test
+    fun `批量原子写入_非窗口行被剔除`() = runBlocking {
+        val ids = dao.insertWindowRowsIfAbsent(listOf(rawRow(timestamp = t0)))
+        assertEquals(0, ids.size)
+        assertEquals(0, rowsAround(t0 - 1, t0 + 1).size)
+    }
+
+    // --------------------------------- ⑥ 聚合只读窗口行（审查修复：SPC-6-02）
+
+    /**
+     * ⚠⚠ **行程分组统计只算窗口行**（原始行不进 avg/max/min）。
+     *
+     * ⚠ 原始行与窗口行**混算** avg/max/min ⇒ 出来的平均值**用户从没测过**（伪数据）
+     *   ⇒ 与 PRD `F-WEAR-42` ③「导出与记录详情统计**同一口径**（都读聚合行）」对齐。
+     */
+    @Test
+    fun `行程分组统计只算窗口行`() = runBlocking {
+        db.tripDao().insert(trip("t1"))
+        // ⚠ 一条**原始行**（窗口列全空）+ 一条**窗口行**（值不同 ⇒ 混算就能看出来）
+        dao.insert(rawRow(tripId = "t1", timestamp = t0, value = 10.0))
+        dao.insert(windowRow(tripId = "t1", timestamp = t0, value = 80.0))
+
+        val rows = dao.summaryBySource("t1")
+        assertEquals(1, rows.size)
+        assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
+        assertEquals(80.0, rows.single().avg!!, 0.001)
+        assertEquals(80.0, rows.single().max!!, 0.001)
+        assertEquals(80.0, rows.single().min!!, 0.001)
+    }
+
+    /** ⚠⚠ **常态分组统计只算窗口行**（原始行不进 avg/max/min）。 */
+    @Test
+    fun `常态分组统计只算窗口行`() = runBlocking {
+        dao.insert(rawRow(timestamp = t0, value = 10.0))
+        dao.insert(windowRow(timestamp = t0, value = 80.0))
+
+        val rows = dao.ambientSummaryBySource(t0 - 1, t0 + 1)
+        assertEquals(1, rows.size)
+        assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
+        assertEquals(80.0, rows.single().avg!!, 0.001)
     }
 }

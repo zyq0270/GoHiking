@@ -12,13 +12,15 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface TripDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(trip: TripEntity)
+    suspend fun insert(trip: TripEntity): Unit
 
     @Update
-    suspend fun update(trip: TripEntity)
+    suspend fun update(trip: TripEntity): Unit
 
     // 只有 FINISHED 进列表与统计（DEV 决策 13）
-    @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC")
+    // ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(startTime DESC, id ASC)`
+    //   （`id` = UUID 主键 ⇒ 同一开始时刻的多条记录顺序**确定** ⇒ 列表不「跳动」）。
+    @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC, id ASC")
     fun observeFinished(): Flow<List<TripEntity>>
 
     /**
@@ -27,19 +29,32 @@ interface TripDao {
      *
      * 走 DAO 而非内存过滤：列表与汇总统计必须用同一套 WHERE 条件，
      * 否则「列表筛了但汇总没筛」会出现口径不一致（DEV §4.12 口径纪律）。
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(startTime DESC, id ASC)`
+     *   （与 [observeFinished] 同一排序键 ⇒ 两个列表的顺序口径一致）。
      */
     @Query(
         "SELECT * FROM trip WHERE status = 'FINISHED' " +
             "AND (:walkType IS NULL OR walkType = :walkType) " +
-            "ORDER BY startTime DESC",
+            "ORDER BY startTime DESC, id ASC",
     )
     fun observeFinishedByType(walkType: String?): Flow<List<TripEntity>>
 
-    /** 导出全量用（F-IO-02）：所有 FINISHED 记录 */
-    @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC")
+    /**
+     * 导出全量用（F-IO-02）：所有 FINISHED 记录
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(startTime DESC, id ASC)`
+     */
+    @Query("SELECT * FROM trip WHERE status = 'FINISHED' ORDER BY startTime DESC, id ASC")
     suspend fun finishedAll(): List<TripEntity>
 
-    @Query("SELECT * FROM trip ORDER BY startTime DESC LIMIT :limit OFFSET :offset")
+    /**
+     * 分页取记录（历史列表翻页）。
+     *
+     * ⚠ 审查修复：STD-6-04 **排序键补 tie-breaker** = `(startTime DESC, id ASC)`
+     *   （⚠ 没有 tie-breaker ⇒ 翻页时同一时刻的记录可能在两页里重复/漏掉）。
+     */
+    @Query("SELECT * FROM trip ORDER BY startTime DESC, id ASC LIMIT :limit OFFSET :offset")
     suspend fun page(limit: Int, offset: Int): List<TripEntity>
 
     @Query("SELECT * FROM trip WHERE id = :id")
@@ -68,10 +83,10 @@ interface TripDao {
     fun observeSummaryByType(walkType: String?): Flow<TripSummaryRow>
 
     @Query("DELETE FROM trip WHERE id = :id")
-    suspend fun deleteById(id: String)
+    suspend fun deleteById(id: String): Unit
 
     @Query("DELETE FROM trip WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<String>)
+    suspend fun deleteByIds(ids: List<String>): Unit
 
     @Query("SELECT id FROM trip WHERE id IN (:ids)")
     suspend fun existingIds(ids: List<String>): List<String>

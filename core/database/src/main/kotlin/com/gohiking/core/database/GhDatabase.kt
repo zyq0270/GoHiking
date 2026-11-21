@@ -41,6 +41,9 @@ import com.gohiking.core.database.entity.TripEntity
  * - v10（MIGRATION_9_10）：**新增睡眠两表**（`sleep_night` / `sleep_segment`）——
  *   睡眠属 `MetricFamily.DEVICE_PROPERTY` ⇒ 现有落库出口会把它整批丢掉 ⇒ 必须独立通道
  *   （PRD `F-WEAR-44` ㉔）。
+ * - v11（MIGRATION_10_11）：health_sample 加**唯一索引** `(capability, sourceId, windowStartMs)`
+ *   —— 窗口行去重键的**数据库级兜底** ⇒ `INSERT OR IGNORE` 原子幂等落库
+ *   （审查修复：STD-6-02；PRD `F-WEAR-42` ⑤「同一窗口不重复落」）。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  *
@@ -68,7 +71,7 @@ import com.gohiking.core.database.entity.TripEntity
         SleepNightEntity::class,
         SleepSegmentEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {

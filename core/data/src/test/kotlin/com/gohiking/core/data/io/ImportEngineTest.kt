@@ -87,7 +87,8 @@ class ImportEngineTest {
         val eng = ImportEngine(sink)
         val file = ParsedFile.TripFile(
             "other.json",
-            TripJsonExporter.export(FakeSink.makeTrip("t-other", name = "同名", startMs = 1_000L).trip, emptyList(), emptyList(), emptyList(), crs = "GCJ-02"),
+            TripJsonExporter.export(FakeSink.makeTrip("t-other", name = "同名", startMs = 1_000L).trip, emptyList(),
+                emptyList(), emptyList(), crs = "GCJ-02"),
         )
         val preview = eng.preview(listOf(file))
         assertTrue(preview.suspectedDupTrips.contains("t-other")) // F-IO-41
@@ -102,7 +103,8 @@ class ImportEngineTest {
     fun `missing crs warns and treats as WGS-84`() = runTest {
         val sink = FakeSink()
         val eng = ImportEngine(sink)
-        val envelope = TripJsonExporter.export(FakeSink.makeTrip("t1").trip, emptyList(), emptyList(), emptyList(), crs = "GCJ-02")
+        val envelope = TripJsonExporter.export(FakeSink.makeTrip("t1").trip, emptyList(), emptyList(), emptyList(), crs
+            = "GCJ-02")
         val stripped = envelope.copy(trip = envelope.trip.copy(crs = null))
         val preview = eng.preview(listOf(ParsedFile.TripFile("a.json", stripped)))
         assertTrue(preview.crsValues.contains("WGS-84")) // PRD 7.5：缺失按 WGS-84

@@ -1,12 +1,19 @@
 package com.gohiking.core.data.recording
 
 import com.gohiking.core.database.entity.HealthSampleEntity
+import com.gohiking.core.wearable.arbitration.AggregatedWindow
+import com.gohiking.core.wearable.arbitration.GranularityScenario
+import com.gohiking.core.wearable.arbitration.GranularitySettings
+import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.arbitration.WindowAggregator
+import com.gohiking.core.wearable.arbitration.toHealthCapability
+import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
 import com.gohiking.core.wearable.session.HealthSamplingPolicy
 
 /**
- * 记录期的**健康样本缓冲**（可穿戴健康设备落到「运动记录」；DEV §9.3 D-83 /
+ * 记录期的**健康样本窗口缓冲**（可穿戴健康设备落到「运动记录」；DEV §9.3 D-83 /
  * docs/WEARABLE-HEALTH-DEVICE.md §8.1 / §8.3）。
  *
  * ## 为什么需要它（不是"绕一圈"）
@@ -16,11 +23,27 @@ import com.gohiking.core.wearable.session.HealthSamplingPolicy
  * `FOREIGN KEY constraint failed`（Room 会自动开 `PRAGMA foreign_keys`）。
  * 所以：**记录期只进内存缓冲，停止后随 trip 同事务批量落库**（D-83 的落库时机）。
  *
- * ## 为什么还要降采样
+ * ## ⭐ 它的职责 = **按窗口聚合**（不是「每 10 秒留一条」）
  *
- * 设备心率约 1 Hz；逐点落库会让一次 2 小时行程产生 7000+ 行 ⇒ **降采样到每 10 秒一条**
- * （心率变化以分钟计，10 秒足够画曲线）。降采样判据统一走
- * [HealthSamplingPolicy]（纯逻辑，单一口径，D-37）。
+ * 审查修复：STD-6-01 / SPC-6-01。
+ *
+ * PRD `F-WEAR-42`（所有者裁定）：**落库只存聚合行** —— 每行 = **一个窗口的聚合结果**
+ * （指标 + 聚合值 + 来源 + **窗口起止**）⇒ ⚠ **原始样本只作仲裁输入、不落库**；
+ * 同条 ② 进一步写明：「现有的『10 秒降采样缓冲』（`HealthSampleBuffer`）**职责改为
+ * 『按窗口聚合』**，不再是『每 10 秒留一条』」。
+ *
+ * ⇒ 本类**不再**产出「窗口列为 NULL 的原始行」：
+ * - 收进来的样本**立刻**喂给 [WindowAggregator]（`:core:wearable` 的**唯一**窗口聚合实现）
+ *   ⇒ 窗口对齐 = `floor(时刻 / 窗口) × 窗口`（**墙钟对齐**）；
+ * - 窗口**定稿**（来了更晚窗口的样本）⇒ 产出一行**窗口行**（窗口五列齐全）；
+ * - 停止记录时 [toEntities] 把**进行中**的窗口一并定稿 ⇒ 最后一段数据也不丢。
+ *
+ * ## ⚠ 口径与 `core:wearable` 的 [WindowAggregator] **完全一致**（不另造一套）
+ *
+ * - **先选源、再聚合**：聚合**绝不跨源**（PRD `F-WEAR-27`）⇒ 聚合桶 = (指标 × 来源)；
+ * - **窗口内怎么聚合**按数据类分（PRD `F-WEAR-40`）：率值类取**均值**（并保留最高 / 最低）、
+ *   可累加类（步数）取**增量之和**、`SUM_DELTA` 的基线**跨窗口延续**；
+ * - **窗口大小 = 「运动套」的生效输出颗粒度**（PRD `F-WEAR-41` ①）⇒ 由构造参数 [settings] 给出。
  *
  * ## 口径
  *
@@ -32,45 +55,34 @@ import com.gohiking.core.wearable.session.HealthSamplingPolicy
  *   **装不下「一夜多段」**（睡眠一夜多段、每段各有区间）⇒ ⇒ 睡眠样本一律不落这张表。
  * - **值不可信不收**：null = 设备没上报（≠ 值是 0，WEARABLE §2 教训 6）、NaN / ±Inf 一律不收；
  * - **两个钟各司其职**（关键）：
- *   - **降采样基准用手机时钟**（`receivedAtMs`）—— 降采样管的是「写频率」，那是**真实流逝时间**的事，
- *     不能受设备时钟偏差 / 回拨影响（设备时钟回拨会让 `now - last` 变负 ⇒ 该能力被一直丢弃）；
  *   - **落库时间戳用设备时间轴**（`measuredAtMs`，无设备时钟时退回 `receivedAtMs`）——
- *     设备时间轴用于**展示与排序**（§6.1 时钟同步）。
+ *     设备时间轴用于**展示与排序**（§6.1 时钟同步）；
+ *   - **窗口对齐也用设备时间轴**（同一口径 ⇒ 窗口边界与那一行代表的时间段一致）；
  * - ⭐ **每条样本带数据来源**（PRD F-WEAR-25）：同一个量（心率 / 血氧…）可能同时来自
  *   手机传感器链和某台设备 ⇒ 缓冲里必须把 `sourceId` / `sourceName` **一起带下来**，
  *   否则落库后无法按来源分组统计（多源并存时汇总会**混算** ⇒ 伪数据）。
- *   ⭐ 降采样基准也**按 (能力, 来源) 各算各的** —— 否则 A 源刚落了一条，B 源的样本会被
- *   当成「间隔不足 10 秒」被丢掉（等于把 B 源静默吞掉）。
  *
  * 纯逻辑（不依赖 Android）⇒ 可 JVM 单测。
+ *
+ * @param settings **运动套**的生效颗粒度设置（PRD `F-WEAR-41` ①：记录进行中用「运动」套）。
+ *   缺省 = 该场景的缺省表（共享量 1 分钟）。
  */
-class HealthSampleBuffer {
-
-    /** 一条已缓冲的样本（落库前形态：能力 + 时间戳 + 数值 + 来源） */
-    private data class BufferedSample(
-        val timestamp: Long,
-        val value: Double,
-        val sourceId: String,
-        val sourceName: String?,
-    )
+class HealthSampleBuffer(
+    settings: GranularitySettings = GranularitySettings(),
+) {
 
     /**
-     * 降采样 / 分组的键：**能力 + 来源**。
+     * **窗口聚合器**（`:core:wearable` 的唯一实现 ⇒ 记录期与常态链**同一套**窗口口径）。
      *
-     * ⚠ 必须带 sourceId：手机的心率与戒指的心率是**两个源**（PRD F-WEAR-25），
-     * 各自按 10 秒一条降采样，互不吞样本。
+     * ⚠ 场景固定 = [GranularityScenario.SPORT]（记录进行中 ⇒ 运动套）。
      */
-    private data class SampleKey(val capability: HealthCapability, val sourceId: String)
+    private val aggregator = WindowAggregator(settings, GranularityScenario.SPORT)
 
-    /** 缓冲的样本：按（能力 + 来源）分组（各组各能力的降采样基准互不影响） */
-    private val samples = mutableMapOf<SampleKey, MutableList<BufferedSample>>()
+    /** **已定稿**的窗口（来了更晚窗口的样本时产出；⇒ 这些行就是要落库的窗口行）。 */
+    private val finalizedWindows = mutableListOf<AggregatedWindow>()
 
-    /**
-     * 每个（能力 + 来源）**上一次落库**的时刻（**手机时钟** `receivedAtMs`；降采样基准）。
-     *
-     * ⚠ 必须是手机时钟：设备时钟回拨会让间隔变负 ⇒ 该能力被一直丢弃（静默吞样本）。
-     */
-    private val lastPersistedAtMs = mutableMapOf<SampleKey, Long>()
+    /** 各窗口的**来源显示名快照**（key = 指标 × 来源 × 窗口起点）。 */
+    private val windowSourceNames = mutableMapOf<WindowKey, String?>()
 
     /**
      * 缓冲锁：采集协程（后台线程写）与保存协程（IO 线程读）可能并发 ⇒ 统一在这里串行化。
@@ -79,15 +91,15 @@ class HealthSampleBuffer {
     private val lock = Any()
 
     /**
-     * 收一条样本。
+     * 收一条样本（**只作聚合输入** ⇒ 原始行不落库；PRD `F-WEAR-42`）。
      *
      * @param capability 能力；**不在白名单**（电量 / 设备信息 / 未知）⇒ 不收。
      * @param value 数值；null（设备没上报）或非有限 ⇒ 不收。
      * @param measuredAtMs 设备侧时间（已同步）；null = 设备无时钟 ⇒ 落库时间戳用 [receivedAtMs]。
-     * @param receivedAtMs 手机侧接收时间；**降采样基准用它**（不受设备时钟偏差影响）。
+     * @param receivedAtMs 手机侧接收时间；设备无时钟时**同时**用作落库时间戳。
      * @param sourceId 数据来源的**稳定标识**（PRD F-WEAR-25）；缺省 = "unknown"（无来源）。
      * @param sourceName 来源显示名的**快照**（可空）：解绑 / 改名不影响已写入的样本（F-WEAR-19）。
-     * @return 是否真的收了（能力不在白名单 / 值不可信 / 间隔不足丢弃时返回 false）。
+     * @return 是否真的收了（能力不在白名单 / 值不可信 / **迟到样本被丢弃**时返回 false）。
      */
     fun offer(
         capability: HealthCapability,
@@ -104,71 +116,122 @@ class HealthSampleBuffer {
         if (!HealthSamplingPolicy.isPersistable(value)) return false
         // isPersistable 已保证非 null 且有限；Kotlin 不跨函数 smart cast，这里显式取值
         val v = value ?: return false
+        // 能力 → 数据类（**唯一映射**）：窗口聚合按数据类决定聚合语义与颗粒度
+        val metric = capability.toMetricClass() ?: return false
         // 落库时间戳 = 设备时间轴（设备无时钟时退回手机接收时间）
         val timestamp = measuredAtMs ?: receivedAtMs
         // 来源标识不能为空串（空串会被误当成「某个匿名来源」）⇒ 空白一律归一成 "unknown"
         val source = sourceId.takeIf { it.isNotBlank() } ?: UNKNOWN_SOURCE_ID
-        val key = SampleKey(capability, source)
-        synchronized(lock) {
-            val last = lastPersistedAtMs[key]
-            // ⚠ **降采样用「测量时刻」**（不是接收时间）：批量拉取的样本是**一次性**到的
-            //   （华为的分钟块实测 46 条在 2 秒内全到）⇒ 用接收时间判间隔 ⇒ 相邻间隔全是 0
-            //   ⇒ 除第一条外**全被丢掉**（实测：46 条只落 2 条）⇒ 拉回来的历史几乎全丢。
-            //   ⚠ 没有设备时钟的实时流设备（戒指 / 心率带）⇒ 退回接收时间（与旧口径一致）。
-            // ⚠ 设备时钟回拨 ⇒ 间隔为负 ⇒ 旧基准作废 ⇒ **落这条并重置基准**
-            //   （`shouldPersistByMeasured` 内部兜住）⇒ 而不是静默吞掉该能力后续的全部样本。
-            val clock = measuredAtMs ?: receivedAtMs
-            if (!HealthSamplingPolicy.shouldPersistByMeasured(lastPersistedAtMs = last, measuredAtMs = clock)) {
-                return false
-            }
-            samples.getOrPut(key) { mutableListOf() } += BufferedSample(
-                timestamp = timestamp,
-                value = v,
+        // 审查修复：STD-6-01 / SPC-6-01 —— 显式 `return`（块体函数的隐式返回在
+        //   `synchronized` 的 inline lambda 上不可靠 ⇒ 直接写成显式返回，语义不变）。
+        return synchronized(lock) {
+            // 审查修复：STD-6-01 / SPC-6-01 样本只作**仲裁输入** ⇒ 立刻按窗口聚合，
+            //   **不产生「窗口列为 NULL 的原始行」**（PRD F-WEAR-42）。
+            val droppedBefore = aggregator.droppedLateSamples
+            val finalized = aggregator.accept(
+                metric = metric,
                 sourceId = source,
-                sourceName = sourceName?.takeIf { it.isNotBlank() },
+                value = v,
+                timestampMs = timestamp,
             )
-            lastPersistedAtMs[key] = clock
-            return true
+            finalizedWindows += finalized
+            // ⚠ **迟到样本**（时刻落在已开过的窗口之前 ⇒ 例如设备时钟回拨）⇒ 聚合器丢弃它
+            //   ⇒ 这条**不算收了**（与旧口径「收不进来就返回 false」一致）。
+            val accepted = aggregator.droppedLateSamples == droppedBefore
+            // ⚠ 来源显示名**按窗口**存快照（换名不影响已写入的行，F-WEAR-19）
+            if (accepted) {
+                val windowStart = aggregator.granularityOf(metric).windowStartOf(timestamp)
+                windowSourceNames[WindowKey(metric, source, windowStart)] = sourceName?.takeIf { it.isNotBlank() }
+            }
+            accepted
         }
     }
 
     /**
-     * 导出成可落库的实体（[HealthSampleEntity]）。
+     * 导出成可落库的**窗口行**（[HealthSampleEntity]）。
+     *
+     * ⚠⚠ **每一行都是「一个窗口的聚合结果」**（PRD `F-WEAR-42`）：窗口五列齐全
+     *   （`windowStartMs` / `windowEndMs` / `minValue` / `maxValue` / `sampleCount`）。
+     * ⚠ **进行中的窗口也在这里定稿** ⇒ 停止记录时最后一段数据**不丢**
+     *   （窗口还没结束 ⇒ 但记录已经结束 ⇒ 它就是最后一段的真实聚合结果）。
      *
      * @param tripId 归属行程 id（外键指向 `trip(id)` ⇒ 必须先有 trip 行）；
      *   **null = 常态采集样本**（不挂行程；PRD `F-WEAR-35`「采到就存」）——
      *   可空列**不参与外键检查** ⇒ 删行程不会动到它。
-     * @return 按时间戳升序的实体列表；缓冲为空时返回空列表。
+     * @return 按时间戳（= 窗口起点）升序的窗口行列表；缓冲为空时返回空列表。
      */
     fun toEntities(tripId: String?): List<HealthSampleEntity> = synchronized(lock) {
-        samples.entries
-            .flatMap { (key, list) ->
-                list.map { s ->
-                    HealthSampleEntity(
-                        id = 0, // 自增主键由 Room 生成
-                        tripId = tripId,
-                        capability = key.capability.wire(), // 枚举即协议：落库存 wire 值
-                        timestamp = s.timestamp,
-                        value = s.value,
-                        // ⭐ 数据来源随样本一起落库（PRD F-WEAR-25）：多源并存时才能按来源分组统计
-                        sourceId = s.sourceId,
-                        sourceName = s.sourceName,
-                    )
-                }
-            }
+        (finalizedWindows + aggregator.finalizeAll())
+            .mapNotNull { it.toEntity(tripId) }
             .sortedBy { it.timestamp }
     }
 
-    /** 当前缓冲的样本条数（各能力之和） */
-    val size: Int get() = synchronized(lock) { samples.values.sumOf { it.size } }
+    /** 当前缓冲的**窗口行**条数（已定稿 + 进行中；各指标 × 各来源之和）。 */
+    val size: Int get() = synchronized(lock) { finalizedWindows.size + aggregator.finalizeAll().size }
+
+    /**
+     * **换输出颗粒度**（用户改了「运动套」的颗粒度 ⇒ 对**新**窗口生效）。
+     *
+     * ⚠ **不重算历史**：已定稿的窗口行**一律不动**（PRD `F-WEAR-41` ④）；
+     * ⚠ 颗粒度变了 ⇒ **进行中**的窗口边界是按旧颗粒度算的 ⇒ **丢弃**
+     *   （它还没落库，丢了不丢历史）—— 这是 [WindowAggregator.applySettings] 的既定口径。
+     */
+    fun applySettings(newSettings: GranularitySettings) = synchronized(lock) {
+        aggregator.applySettings(newSettings)
+    }
+
+    /**
+     * 累计被丢弃的**迟到样本**数（诊断用）。
+     *
+     * ⚠ 迟到样本 = 时刻落在**已经开过的窗口之前** ⇒ 聚合器丢弃它（不混进当前窗口）。
+     * ⚠ 这个计数必须被露出来 —— 静默丢 = 数据看起来完整、其实是假的。
+     */
+    val droppedLateSamples: Int get() = aggregator.droppedLateSamples
 
     /** 清空缓冲（逐场重建 / 保存成功 / 丢弃时调用） */
     fun clear() {
         synchronized(lock) {
-            samples.clear()
-            lastPersistedAtMs.clear()
+            finalizedWindows.clear()
+            windowSourceNames.clear()
+            // ⚠ 基线也要清：跨场继承基线 ⇒ 上一场最后一个累计值会让本场第一段增量算错
+            aggregator.reset()
         }
     }
+
+    /**
+     * 一个窗口 ⇒ **一行落库记录**。
+     *
+     * ⚠ **值不可用（null）⇒ 不产出这一行**（**绝不写 0 冒充**，PRD 红线）。
+     */
+    private fun AggregatedWindow.toEntity(tripId: String?): HealthSampleEntity? {
+        val windowValue = value ?: return null
+        val capability = metric.toHealthCapability() ?: return null
+        return HealthSampleEntity(
+            id = 0, // 自增主键由 Room 生成
+            tripId = tripId,
+            capability = capability.wire(), // 枚举即协议：落库存 wire 值
+            // ⚠ **时间戳 = 窗口起点**（窗口内的值代表整段 ⇒ 与常态链 / 按天分组同一口径）
+            timestamp = windowStartMs,
+            value = windowValue,
+            // ⭐ 数据来源随样本一起落库（PRD F-WEAR-25）：多源并存时才能按来源分组统计
+            sourceId = sourceId,
+            sourceName = windowSourceNames[WindowKey(metric, sourceId, windowStartMs)],
+            // ⚠⚠ **窗口五列齐全**（这就是「只存聚合行」的形状；PRD F-WEAR-42）
+            windowStartMs = windowStartMs,
+            windowEndMs = windowEndMs,
+            // ⚠ 最高 / 最低**只对均值窗口有意义**（其它口径为 null —— 不是缺测）
+            minValue = min,
+            maxValue = max,
+            sampleCount = sampleCount,
+        )
+    }
+
+    /** 窗口行的键（指标 × 来源 × 窗口起点）—— 用来挂该窗口的来源显示名快照。 */
+    private data class WindowKey(
+        val metric: MetricClass,
+        val sourceId: String,
+        val windowStartMs: Long,
+    )
 
     private companion object {
         /**

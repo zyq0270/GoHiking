@@ -109,6 +109,21 @@ class HealthAmbientRowPlannerTest {
         assertNotNull(windowed.toAmbientRow())
     }
 
+    @Test
+    fun `窗口起止不成对时落不进来`() {
+        // ⚠ 审查修复：STD-6-10 —— **只有窗口起点、没有窗口终点** ⇒ 半截窗口 ⇒ 不落
+        //   （那一行代表多长时间说不清 ⇒ 界面按窗口切段会切错）
+        val half = HealthSample(
+            capability = HealthCapability.HEART_RATE,
+            value = 70.0,
+            measuredAtMs = t0,
+            receivedAtMs = t0,
+            origin = com.gohiking.core.wearable.domain.SampleOrigin.DEVICE_STREAM,
+            windowStartMs = t0,
+        )
+        assertNull(half.toAmbientRow())
+    }
+
     // ------------------------------------------------------------------ 行数 = 窗口数
 
     @Test

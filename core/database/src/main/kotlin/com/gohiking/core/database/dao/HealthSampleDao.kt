@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.gohiking.core.database.entity.HealthSampleEntity
 import com.gohiking.core.database.entity.HealthSourceRow
 import com.gohiking.core.database.entity.HealthSourceSummaryRow
@@ -23,11 +24,77 @@ import kotlinx.coroutines.flow.Flow
 interface HealthSampleDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(item: HealthSampleEntity)
+    suspend fun insert(item: HealthSampleEntity): Unit
 
     /** 批量写入（导入 / 批量刷盘） */
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertAll(items: List<HealthSampleEntity>)
+    suspend fun insertAll(items: List<HealthSampleEntity>): Unit
+
+    // ---- 审查修复：STD-6-02 落库去重改成**原子幂等**（`INSERT OR IGNORE` + 唯一索引）----
+    //
+    // ⚠⚠ **为什么不能「先查后插」**：「查」与「插」之间有**窗口期**
+    //   ⇒ 中途失败留半截数据 ⇒ 两轮并发时**同一窗口可能重复落**
+    //   ⇒ 与 PRD `F-WEAR-42` ⑤「同一窗口第二次来时照样命中 ⇒ **不重复落**」的保证有缝隙。
+    //
+    // ⇒ ⇒ 改成**单条语句**的 `INSERT OR IGNORE` ⇒ 幂等由**唯一索引**兜底
+    //   （`(capability, sourceId, windowStartMs)`，见 [HealthSampleEntity] 的 `Index` 声明）
+    //   ⇒ 撞键 ⇒ **不写**（返回 **-1**）⇒ **天然原子**、**天然幂等**。
+    // ⚠ **老原始行不受影响**：唯一键含 `windowStartMs` ⇒ `windowStartMs IS NULL` 的原始行
+    //   **互不冲突**（SQLite 的唯一索引视 NULL 互不相等）⇒ 老原始行照旧留在库里。
+
+    /** 单行**幂等**写入（撞唯一键 ⇒ 不写 ⇒ 返回 -1；写进去 ⇒ 返回行 id）。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(item: HealthSampleEntity): Long
+
+    /** 批量**幂等**写入（逐行返回行 id；被唯一键挡下的行 ⇒ -1）。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(items: List<HealthSampleEntity>): List<Long>
+
+    /**
+     * **原子**落一行「窗口行」（常态落库的去重口径 —— **唯一出处**；PRD `F-WEAR-42` ⑤）。
+     *
+     * ## ⚠ 与 [insertWindowRowIfAbsent] 的区别
+     *
+     * - [insertWindowRowIfAbsent]：返回 `Boolean`（落没落），实现走**本方法**；
+     * - 本方法：返回**行 id**（`-1` = 没落 ⇒ 不是窗口行 **或** 同一窗口已存在）。
+     *
+     * ## ⚠ 去重口径（**只认窗口行**）
+     *
+     * ⚠ **老原始行不挡路** —— 老版本落下的原始行（`windowStartMs IS NULL`）的 `timestamp`
+     *   = 那一分钟的**分钟头**；窗口行的 `timestamp` = **窗口起点**
+     *   ⇒ 同分钟时两者 `timestamp` **完全相同**
+     *   ⇒ 若去重时把原始行也算进去 ⇒ **那个窗口的聚合行永远落不进库**（真机实证 2026-11-19：
+     *   当天心率产出 11 个窗口、库里只有 8 个，缺的三个窗口在库里都有同分钟的原始行）。
+     *   ⇒ ⇒ 唯一键只由**窗口行**触发（原始行的 `windowStartMs` 为 NULL ⇒ 撞不了键）。
+     *
+     * @param row 要落的窗口行（`windowStartMs` 为 null ⇒ **不是窗口行** ⇒ 不落 ⇒ 返回 -1）。
+     * @return 行 id（> 0）；**没落**（不是窗口行 / 同一窗口已存在）⇒ -1。
+     */
+    @Transaction
+    suspend fun insertWindowRowIfAbsentOnce(row: HealthSampleEntity): Long {
+        // ⚠ **只有窗口行才落库**（PRD `F-WEAR-42`：原始样本只作聚合输入）
+        //   ⇒ 窗口列为空 ⇒ 压根不是窗口行 ⇒ 不落（结构上正常路径不会走到这里）
+        if (row.windowStartMs == null) return -1L
+        // ⚠ `INSERT OR IGNORE` + 唯一索引 ⇒ 同一窗口第二次来时**撞键** ⇒ 不写（-1）
+        return insertIgnore(row)
+    }
+
+    /**
+     * **批量原子**落若干行「窗口行」（一轮落库的**唯一口径**；PRD `F-WEAR-42` ⑤）。
+     *
+     * ⚠ **整体一个事务** ⇒ 中途失败**不留半截数据**（旧的「逐行写」会留）。
+     * ⚠ **非窗口行直接剔除**（`windowStartMs IS NULL` ⇒ 不是窗口行 ⇒ 不落）。
+     *
+     * @param rows 本轮要落的窗口行。
+     * @return 逐行的行 id（被唯一键挡下的行 ⇒ -1）；一行都没落 ⇒ 空列表。
+     */
+    @Transaction
+    suspend fun insertWindowRowsIfAbsent(rows: List<HealthSampleEntity>): List<Long> {
+        // ⚠ **只有窗口行才落库** ⇒ 非窗口行在这里就被剔掉（不占位、不写）
+        val windows = rows.filter { it.windowStartMs != null }
+        if (windows.isEmpty()) return emptyList()
+        return insertAllIgnore(windows)
+    }
 
     /**
      * 某次行程的全部样本，按设备时间轴升序（导出用）。
@@ -59,11 +126,24 @@ interface HealthSampleDao {
      * ⚠ `sourceName` 取 `MIN(sourceName)` —— 只是「该组里任意一条的快照」，
      * **不是**「最新的名字」（用 `MAX` 会制造出「取最新名字」的假语义）；
      * 该组全为 null 时结果仍是 null（SQLite 的 MIN 忽略 null）。
+     *
+     * ## ⚠⚠ 审查修复：SPC-6-02 **只读「窗口行」**（`windowStartMs IS NOT NULL`）
+     *
+     * ⚠⚠ **老原始行（`windowStartMs IS NULL`）不参与统计**：
+     *   原始行与窗口行**混算** avg/max/min ⇒ 出来的平均值**用户从没测过**（伪数据）。
+     *   ⇒ 与 PRD `F-WEAR-42` ③「导出与记录详情统计**同一口径**（都读聚合行）」、
+     *     `F-WEAR-44` ⑨「曲线与当天合计一律以『**落库窗口行**』为准…原始分钟样本不参与」对齐。
+     *
+     * ## ⚠ 审查修复：STD-6-03 **排序键钉死** = `(capability ASC, sourceId ASC)`
+     *
+     * ⚠ `GROUP BY` 查询的行序**不作保证**（取决于查询计划 / 索引）
+     *   ⇒ ⇒ 补 `ORDER BY`（⚠ 只能引用**结果集里有的列** ⇒ 用分组键）。
      */
     @Query(
         "SELECT capability, sourceId, MIN(sourceName) AS sourceName, " +
             "AVG(value) AS avg, MAX(value) AS max, MIN(value) AS min, COUNT(*) AS cnt " +
-            "FROM health_sample WHERE tripId = :tripId GROUP BY capability, sourceId",
+            "FROM health_sample WHERE tripId = :tripId AND windowStartMs IS NOT NULL " +
+            "GROUP BY capability, sourceId ORDER BY capability ASC, sourceId ASC",
     )
     suspend fun summaryOf(tripId: String): List<HealthSummaryRow>
 
@@ -71,10 +151,18 @@ interface HealthSampleDao {
      * 某次行程里出现过的**数据来源清单**（详情页「按来源分组统计」用）。
      *
      * ⚠ 同样用 `MIN(sourceName)` 取该来源的显示名快照（非「最新名字」）。
+     *
+     * ## ⚠⚠ 审查修复：SPC-6-02 **只认「窗口行」**（`windowStartMs IS NOT NULL`）
+     *
+     * ⚠ 口径与 [summaryOf] 一致 ⇒ 详情页的「来源清单」与「分组统计」**同一口径**
+     *   （老原始行不参与 ⇒ 不出现在清单里）。
+     *
+     * ## ⚠ 审查修复：STD-6-03 **排序键钉死** = `sourceId ASC`（分组键 ⇒ 结果集里有）。
      */
     @Query(
         "SELECT sourceId, MIN(sourceName) AS sourceName, COUNT(*) AS cnt " +
-            "FROM health_sample WHERE tripId = :tripId GROUP BY sourceId",
+            "FROM health_sample WHERE tripId = :tripId AND windowStartMs IS NOT NULL " +
+            "GROUP BY sourceId ORDER BY sourceId ASC",
     )
     suspend fun sourcesOf(tripId: String): List<HealthSourceRow>
 
@@ -84,12 +172,21 @@ interface HealthSampleDao {
      * ⚠ 与 [summaryOf] 同样的分组键（`capability, sourceId`）⇒ **多源不混算**。
      * ⚠ 多了 `MAX(timestamp) AS lastAtMs` ⇒ 界面能回答「这个来源最后一次是什么时候在报」
      *   （也用来判断「当前生效源」= 最近在报的那个）。
+     *
+     * ## ⚠⚠ 审查修复：SPC-6-02 **只读「窗口行」**（`windowStartMs IS NOT NULL`）
+     *
+     * ⚠ 口径与 [summaryOf] 一致（原始行不参与统计 ⇒ 不混算）。
+     *
+     * ## ⚠ 审查修复：STD-6-03 **排序键钉死** = `(capability ASC, sourceId ASC)`
+     *
+     * ⚠ 与 [summaryOf] 同一排序键 ⇒ 两个查询的行序**可互相对照**。
      */
     @Query(
         "SELECT capability, sourceId, MIN(sourceName) AS sourceName, " +
             "AVG(value) AS avg, MAX(value) AS max, MIN(value) AS min, COUNT(*) AS cnt, " +
             "MAX(timestamp) AS lastAtMs " +
-            "FROM health_sample WHERE tripId = :tripId GROUP BY capability, sourceId",
+            "FROM health_sample WHERE tripId = :tripId AND windowStartMs IS NOT NULL " +
+            "GROUP BY capability, sourceId ORDER BY capability ASC, sourceId ASC",
     )
     suspend fun summaryBySource(tripId: String): List<HealthSourceSummaryRow>
 
@@ -111,13 +208,23 @@ interface HealthSampleDao {
     )
     suspend fun ambientBetween(fromMs: Long, toMs: Long): List<HealthSampleEntity>
 
-    /** 常态样本按时间范围**分组统计**（数据类 → 来源 → 统计；不混算）。 */
+    /**
+     * 常态样本按时间范围**分组统计**（数据类 → 来源 → 统计；不混算）。
+     *
+     * ## ⚠⚠ 审查修复：SPC-6-02 **只读「窗口行」**（`windowStartMs IS NOT NULL`）
+     *
+     * ⚠ 与 [summaryBySource] 同一口径 ⇒ 健康页「当天合计」与记录详情统计**可互相对照**
+     *   （老原始行不参与 ⇒ 不混算）。
+     *
+     * ## ⚠ 审查修复：STD-6-03 **排序键钉死** = `(capability ASC, sourceId ASC)`（分组键）。
+     */
     @Query(
         "SELECT capability, sourceId, MIN(sourceName) AS sourceName, " +
             "AVG(value) AS avg, MAX(value) AS max, MIN(value) AS min, COUNT(*) AS cnt, " +
             "MAX(timestamp) AS lastAtMs " +
             "FROM health_sample WHERE tripId IS NULL AND timestamp >= :fromMs AND timestamp <= :toMs " +
-            "GROUP BY capability, sourceId",
+            "AND windowStartMs IS NOT NULL " +
+            "GROUP BY capability, sourceId ORDER BY capability ASC, sourceId ASC",
     )
     suspend fun ambientSummaryBySource(fromMs: Long, toMs: Long): List<HealthSourceSummaryRow>
 
@@ -128,33 +235,6 @@ interface HealthSampleDao {
      */
     @Query("SELECT * FROM health_sample WHERE tripId IS NULL ORDER BY timestamp ASC, id ASC")
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
-
-    /**
-     * **该（能力 + 来源 + 时刻）是否已落过库**（**任意行**：窗口行 + 老原始行都算）。
-     *
-     * ## ⚠ 为什么需要它
-     *
-     * 华为的分钟块是**一次性拉回**的 ⇒ 每次重连都会把**同一批历史**再拉一遍
-     * ⇒ 若照落 ⇒ **同一条测量值被反复落库**（库按重连次数线性膨胀，
-     * 而这些行的测量时刻与值**完全相同** ⇒ 是纯粹的重复）。
-     *
-     * ⚠ **不用唯一索引**：实时推流设备（戒指 1 Hz）**同一秒可能来两条**（能力 + 来源 + 时刻相同）
-     * ⇒ 唯一索引会把它们**静默丢掉一条**（数据丢失）⇒ 改成**写入前查一次**。
-     *
-     * ## ⚠⚠ **别拿它给「窗口行」去重**（PRD `F-WEAR-42` ⑤ 的坑）
-     *
-     * 它**不区分行类型** ⇒ 老版本落下的**原始行**（`windowStartMs IS NULL`，
-     * `timestamp` = 那一分钟的**分钟头**）会**挡住同分钟起点的窗口行**
-     * ⇒ 那个窗口的聚合行**永远落不进库**。
-     * ⇒ **窗口行的去重一律用 [existsWindowAt]**（只认窗口行）。
-     *
-     * @return 已存在 ⇒ 大于 0（跳过写入）；没有 ⇒ 0。
-     */
-    @Query(
-        "SELECT COUNT(*) FROM health_sample " +
-            "WHERE capability = :capability AND sourceId = :sourceId AND timestamp = :timestamp",
-    )
-    suspend fun existsAt(capability: String, sourceId: String, timestamp: Long): Int
 
     /**
      * **该（能力 + 来源 + 窗口起点）是否已落过「窗口行」**（常态落库去重用；PRD `F-WEAR-42` ⑤）。
@@ -178,6 +258,12 @@ interface HealthSampleDao {
      * ⚠ 华为每次重连都会把**同一批历史**再拉一遍 ⇒ 若窗口行之间不去重，
      * 库会**按重连次数线性膨胀** ⇒ 本查询**只看窗口行**（`windowStartMs IS NOT NULL`）
      * ⇒ 同一窗口第二次来时照样命中 ⇒ 不重复落。
+     *
+     * ## ⚠ 审查修复：STD-6-02 **写入路径已改成原子幂等**（本查询**只作「为什么这么设计」的说明**）
+     *
+     * ⚠ 落库不再走「先查后插」（有竞态）⇒ 走 [insertWindowRowIfAbsentOnce] /
+     *   [insertWindowRowsIfAbsent]（`INSERT OR IGNORE` + 唯一索引）⇒ **原子**、**幂等**。
+     *   ⇒ 本查询保留下来（**读侧**的同一口径说明 + 老口径的对照证据）。
      *
      * @param windowStartMs 窗口起点（窗口行的 `timestamp` 就是它）。
      * @return 已存在**窗口行** ⇒ 大于 0；没有（**含只有老原始行的情况**）⇒ 0。
@@ -222,10 +308,10 @@ interface HealthSampleDao {
 
     /** 覆盖导入前先清掉该行程的健康样本 */
     @Query("DELETE FROM health_sample WHERE tripId = :tripId")
-    suspend fun deleteOf(tripId: String)
+    suspend fun deleteOf(tripId: String): Unit
 
     @Query("DELETE FROM health_sample")
-    suspend fun clear()
+    suspend fun clear(): Unit
 }
 
 /**
@@ -238,22 +324,23 @@ interface HealthSampleDao {
  *   ⇒ 同分钟时两者 `timestamp` **完全相同**
  *   ⇒ 若去重时把原始行也算进去 ⇒ **那个窗口的聚合行永远落不进库**（真机实证 2026-11-19：
  *   当天心率产出 11 个窗口、库里只有 8 个，缺的三个窗口在库里都有同分钟的原始行）。
- *   ⇒ 这里**只查窗口行**（见 [HealthSampleDao.existsWindowAt]）⇒ 老原始行不参与去重。
+ *   ⇒ ⇒ 去重**只认窗口行**（唯一键含 `windowStartMs`）⇒ 老原始行不参与去重。
  *
  * ⚠ **同一窗口不重复落** —— 华为每次重连都会把**同一批历史**再拉一遍
  *   ⇒ 窗口行之间**仍然去重** ⇒ 库不会按重连次数线性膨胀。
  *
- * ⚠ **不用唯一索引**：实时推流设备（戒指 1 Hz）**同一秒可能来两条**
- *   ⇒ 唯一索引会把它们**静默丢掉一条**（数据丢失）⇒ 改成**写入前查一次**。
+ * ## ⚠⚠ 审查修复：STD-6-02 落库改成**原子幂等**（不再是「先查后插」）
  *
- * @return 真的落了 ⇒ true；**同一窗口已存在** ⇒ false（跳过，**不覆盖**）。
+ * ⚠ 原来的「先 `existsWindowAt` 再 `insert`」是**非原子两步** ⇒ 中途失败留半截数据
+ *   ⇒ 两轮并发时可能同窗口重复落 ⇒ 与 PRD `F-WEAR-42` ⑤ 的保证有缝隙。
+ * ⇒ ⇒ 本函数改为**委托**给 [HealthSampleDao.insertWindowRowIfAbsentOnce]
+ *   （`INSERT OR IGNORE` + 唯一索引 ⇒ **单条语句** ⇒ 原子 + 幂等）。
+ *
+ * @return 真的落了 ⇒ true；**同一窗口已存在**（或不是窗口行）⇒ false（跳过，**不覆盖**）。
  */
 suspend fun HealthSampleDao.insertWindowRowIfAbsent(entity: HealthSampleEntity): Boolean {
     // ⚠ **只有窗口行才落库**（PRD `F-WEAR-42`：原始样本只作聚合输入）
     //   ⇒ 窗口列为空 ⇒ 压根不是窗口行 ⇒ 不落（结构上正常路径不会走到这里）
-    val windowStartMs = entity.windowStartMs ?: return false
-    // ⚠ **去重只问「窗口行」** ⇒ 老原始行不挡路（同分钟起点的窗口行照样能落进去）
-    if (existsWindowAt(entity.capability, entity.sourceId, windowStartMs) > 0) return false
-    insert(entity)
-    return true
+    // ⚠ **去重由唯一索引兜底**（`INSERT OR IGNORE`）⇒ 老原始行不挡路、同一窗口不重复落
+    return insertWindowRowIfAbsentOnce(entity) >= 0L
 }
