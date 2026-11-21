@@ -1,0 +1,30 @@
+# GoHiking 静态检查基线（DEV §1.2 声明：ktlint + detekt）
+#
+# ⚠ 本文件是 **ktlint** 的**唯一**配置入口（ktlint 读仓库根的 `.editorconfig`）。
+#
+# ## 为什么只开 `max-line-length`
+#
+# 本仓的 Kotlin 代码风格与 ktlint `ktlint_official` 的格式约定**不一致**
+# （例如 import 顺序、参数列表换行风格）⇒ 若整组 `standard` 全开，一次性会刷出
+# 上千条**纯格式**告警，把「真问题」淹没 ⇒ 静态检查就等于没开。
+#
+# ⇒ **本轮只把「最大行宽 120」这条规则交给 ktlint 强制**（DEV §1.2 的硬规则之一），
+#   其余格式规则**暂不开**（等仓库整体格式化后再逐条放开）。
+# ⇒ 行宽之外的语义类规则由 **detekt** 负责（见 `config/detekt/detekt.yml`）。
+#
+# ⚠ `ktlint_code_style = intellij_idea` 时 `max_line_length` 的**默认值是 off**
+#   ⇒ 所以下面必须**显式**写 `max_line_length = 120`，否则规则等于没开。
+
+root = true
+
+[*.{kt,kts}]
+ktlint_code_style = intellij_idea
+max_line_length = 120
+
+# 规则集级：标准规则集**整体关掉**
+ktlint_standard = disabled
+# 规则级：**只放开最大行宽**（规则级属性优先于规则集级属性）
+ktlint_standard_max-line-length = enabled
+
+[*.{yml,yaml,json,md}]
+max_line_length = off

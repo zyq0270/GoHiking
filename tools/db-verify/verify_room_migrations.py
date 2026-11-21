@@ -13,15 +13,29 @@ Room 在运行时会拿迁移后的真实 schema 与 exportSchema 生成的 N.js
 最典型的翻车是**索引名对不上**（Room 的命名规则是 `index_<表名>_<列名>`，
 复合索引用 `_` 连接列名，顺序敏感）。
 
-⚠⚠ **唯一性 / 外键同样在 Room 的校验范围内**
-（Room 的 `TableInfo` 逐项比对索引的 `unique`、以及表的 `foreignKeys`；
-   ⚠ 多一条索引、漏一条外键 ⇒ 一样是"升级即崩溃"）
-⇒ ⇒ 本脚本**必须**比这两项，否则闸门是**假绿**：
+⚠⚠ **唯一性 / 外键 / 列默认值同样在 Room 的校验范围内**
+（Room 的 `TableInfo` 逐项比对索引的 `unique`、表的 `foreignKeys`、以及列的 `defaultValue`；
+   ⚠ 多一条索引、漏一条外键、默认值对不上 ⇒ 一样是"升级即崩溃"）
+⇒ ⇒ 本脚本**必须**比这三项，否则闸门是**假绿**：
     - 索引的 `unique` ⇒ 从索引的 `sql` 判断（`CREATE UNIQUE INDEX` ⇒ True）；
-    - 表的外键 ⇒ `PRAGMA foreign_key_list(<表>)` ⇒ 序列化成稳定结构后比对。
+    - 表的外键 ⇒ `PRAGMA foreign_key_list(<表>)` ⇒ 序列化成稳定结构后比对；
+    - 列的默认值 ⇒ `PRAGMA table_info(<表>)` 的 `dflt_value` ⇒ 与期望 JSON 的 `defaultValue` 逐列比对。
+      ⚠ 与 Room 口径一致：**期望侧（= 实体侧）没声明默认值 ⇒ 这一维度不比**
+        （Room 2.6.1 `TableInfo$Column.equals`：实体侧 defaultValue 为 null ⇒ 跳过比较）
+        ⇒ 否则会把「实体没声明、迁移 SQL 顺手补了默认值」误报成失败
+        （例：MIGRATION_3_4 给 `trip.walkType` 补了 `DEFAULT 'NORMAL'`，而实体没声明默认值）。
 
 本脚本用 Python 自带的 sqlite3 复现这条校验链路，不需要 Android：
     按 (N-1).json 建库 → 执行 Migrations.kt 里的 SQL → 与 N.json 逐项比对
+
+⚠⚠ **Windows 默认 GBK 控制台**（审查修复：STD-8-15 / SPC-6-10 / SPC-8-15）
+
+本脚本是 PRD v1.68 / CHANGELOG 定的「**发布闸门**」⇒ 闸门必须能在**项目本机**
+（CONTRIBUTING §1.1：Windows 开发环境）直接跑出绿灯 ⇒ 不能依赖 `PYTHONIOENCODING=utf-8`
+这种环境变量（CI 与本机行为必须一致）。
+⇒ 入口处把 stdout/stderr 重配为 UTF-8（`errors="replace"`）⇒ 打印 `✓` / `✗` / 中文
+**永不**抛 `UnicodeEncodeError`（原先成功分支打印 `✓`（U+2713）在 GBK 控制台直接崩
+⇒ 退出码 1 ⇒ 闸门在本机永远跑不出绿灯）。
 
 用法
 ----
@@ -42,6 +56,31 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = REPO / "core/database/schemas/com.gohiking.core.database.GhDatabase"
 MIGRATIONS_KT = REPO / "core/database/src/main/kotlin/com/gohiking/core/database/Migrations.kt"
+
+
+# ------------------------------------------------------------ 控制台编码 ----
+
+def force_utf8_console() -> None:
+    """⚠⚠ 审查修复：STD-8-15 / SPC-6-10 / SPC-8-15 —— Windows 默认 GBK 控制台不再崩。
+
+    本脚本是「**发布闸门**」⇒ 必须能在**项目本机**（CONTRIBUTING §1.1：Windows 开发环境）
+    直接跑出绿灯 ⇒ 不能靠 `PYTHONIOENCODING=utf-8` 这种环境变量（CI 与本机行为必须一致）。
+
+    ⇒ 把 stdout/stderr 重配为 UTF-8 且**不抛异常**（`errors="replace"`）：
+    万一目标流不支持某个字符，也只会被替换成 `?`，而不是抛 `UnicodeEncodeError`
+    （原先成功分支打印 `✓`（U+2713）在 GBK 控制台直接抛异常 ⇒ 退出码 1 ⇒ 闸门永远红）。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue  # 极端环境（stdout 被替换成非 TextIOWrapper）⇒ 跳过，不影响主流程
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass  # 已被读取过 / 已分离 ⇒ 忽略（宁可少一层保护，也不让脚本本身崩）
+
+
+# ⚠ 审查修复：STD-8-15 —— 入口即生效（早于脚本里任何一处 print）
+force_utf8_console()
 
 
 # ---------------------------------------------------------------- schema ----
@@ -127,6 +166,38 @@ def read_foreign_keys(con: sqlite3.Connection, table: str) -> list[dict]:
     return out
 
 
+def normalize_default(value: str | None) -> str | None:
+    """归一化**列默认值** ⇒ 实际侧与期望侧用**同一套**规则 ⇒ 避免误报。
+
+    ⚠ SQLite 的 `PRAGMA table_info` 的 `dflt_value` 是**原始 SQL 字面量**
+      （例如 `'unknown'` / `0`），Room 导出的 JSON 里 `defaultValue` 也是同一形式
+      ⇒ 归一后按字符串比对即可。
+
+    归一规则（两侧同规则）：
+      - `None`（**没有**默认值）⇒ 保持 `None`；
+      - 去首尾空白；
+      - 去**成对**的外层单/双引号（`'unknown'` ⇒ `unknown`）⇒ 消除「引号写法差异」的误报；
+      - 字符串字面量**统一大小写**；
+      - 数字字面量归一（`0` / `0.0` / `+0` ⇒ `0`）。
+
+    ⚠ 本归一比 Room **更宽松**（Room 2.6.1 的 `defaultValueEquals` 是**区分大小写**的逐字比）：
+      统一大小写 / 去引号 / 数字写法归一 ⇒ 目的是**不误报**（别让闸门因字面量书写差异变红）；
+      ⚠ **真值不同照样被抓出来**（`'unknown'` vs `'other'` ⇒ 必报）。
+    """
+    if value is None:
+        return None
+    v = str(value).strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        v = v[1:-1].strip()
+    try:
+        num = float(v)
+    except ValueError:
+        return v.lower()  # 非数字（字符串字面量 / 表达式）⇒ 统一大小写
+    if num != num or num in (float("inf"), float("-inf")):
+        return v.lower()  # NaN / inf ⇒ 当成普通字面量处理
+    return str(int(num)) if num == int(num) else repr(num)
+
+
 def read_db(con: sqlite3.Connection) -> dict:
     """读出当前库的实际 schema，归一化为可比对的结构。"""
     tables = {}
@@ -137,7 +208,15 @@ def read_db(con: sqlite3.Connection) -> dict:
         cols = {}
         for r in con.execute(f"PRAGMA table_info(`{name}`)").fetchall():
             # r = (cid, name, type, notnull, dflt_value, pk)
-            cols[r[1]] = {"affinity": r[2].upper(), "notNull": bool(r[3])}
+            cols[r[1]] = {
+                "affinity": r[2].upper(),
+                "notNull": bool(r[3]),
+                # ⚠⚠ **默认值**：Room 的 `TableInfo.Column` 逐列比对 defaultValue
+                #   ⇒ 默认值对不上 ⇒ Room 校验失败 ⇒ 升级即崩溃
+                #   （`dflt_value` = 建表 SQL 里的原始字面量，例如 `'unknown'` / `0`）
+                "defaultValue": r[4],
+                "defaultValueNorm": normalize_default(r[4]),
+            }
         pk = [r[1] for r in con.execute(f"PRAGMA table_info(`{name}`)").fetchall() if r[5]]
         tables[name] = {
             "columns": cols,
@@ -191,6 +270,10 @@ def expected_from_schema(schema: dict) -> dict:
             f["columnName"]: {
                 "affinity": f["affinity"].upper(),
                 "notNull": bool(f.get("notNull")),
+                # ⚠⚠ **默认值**：Room 导出的 JSON 里 `defaultValue` 缺省键 = **没声明默认值**
+                #   ⇒ 这里保留 `None`，比对时按 Room 的口径「实体侧没声明 ⇒ 这一维度不比」
+                "defaultValue": f.get("defaultValue"),
+                "defaultValueNorm": normalize_default(f.get("defaultValue")),
             }
             for f in e["fields"]
         }
@@ -235,6 +318,17 @@ def diff(actual: dict, expected: dict) -> list[str]:
                         problems.append(
                             f"{t}.{c} NOT NULL={av['notNull']} != 期望 {ev['notNull']}"
                         )
+                    # ⚠⚠ **列默认值**：Room 的 `TableInfo.Column` 逐列比对 defaultValue
+                    #   ⇒ 期望侧声明了默认值、实际侧对不上 ⇒ Room 校验失败 ⇒ 升级即崩溃
+                    # ⚠ 与 Room 口径一致：**期望侧（= 实体侧）没声明默认值 ⇒ 这一维度不比**
+                    #   （Room 2.6.1 `TableInfo$Column.equals`：实体侧 defaultValue 为 null ⇒ 跳过）
+                    #   ⇒ 否则会把「实体没声明、迁移 SQL 顺手补了默认值」误报成失败
+                    #   （例：MIGRATION_3_4 给 `trip.walkType` 补了 `DEFAULT 'NORMAL'`）
+                    if ev.get("defaultValue") is not None:
+                        if av.get("defaultValueNorm") != ev.get("defaultValueNorm"):
+                            problems.append(
+                                f"{t}.{c} 默认值 {av.get('defaultValue')!r} != 期望 {ev.get('defaultValue')!r}"
+                            )
             if a_t[t]["primaryKey"] != e_t[t]["primaryKey"]:
                 problems.append(f"{t} 主键 {a_t[t]['primaryKey']} != 期望 {e_t[t]['primaryKey']}")
             # ⚠⚠ **外键**：漏一条 / 多一条 / 动作不同 ⇒ Room 校验失败 ⇒ 升级即崩溃

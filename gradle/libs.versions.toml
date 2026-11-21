@@ -19,6 +19,12 @@ vico = "2.1.4"           # ⚠ 3.3.1 需 Kotlin 2.4（metadata 2.4.0），与 §
 amapCombined = "10.0.700_loc6.4.5_sea9.7.2"  # ✅ 官方三合一（3dmap 10.0.700 + location 6.4.5 + search 9.7.2），Maven Central 已核实存在（2026-09-20）
 playServicesLocation = "21.3.0" # Fused 备源（DEV D-08）；GMS 不可用时运行时降级
 javaxInject = "1"
+# 静态检查基线（审查修复 STD-4-03）：DEV §1.2 声明的 ktlint + detekt **真正接线**
+# ⚠ detekt 1.23.8 = 最后一批 1.x 稳定版；2.x 线插件 id 变成 dev.detekt 且要求 Gradle 9.x ⇒ 不采用
+# ⚠ ktlint CLI 1.5.0 内嵌的 Kotlin 恰好是 **2.1.0**（与本仓 Kotlin 版本对齐）
+detekt = "1.23.8"
+ktlintPlugin = "14.2.0"
+ktlint = "1.5.0"
 
 [libraries]
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -71,3 +77,6 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+# 静态检查基线（审查修复 STD-4-03）
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlintPlugin" }

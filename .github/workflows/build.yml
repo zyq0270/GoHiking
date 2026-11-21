@@ -228,6 +228,45 @@ jobs:
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: warn
 
+  # 静态检查基线（审查修复 STD-4-03）：
+  # DEV §1.2 声明的「ktlint（CI 强制）」+ detekt 三组规则（complexity / potential-bugs / naming）
+  # **以前只在文档里声明、仓库里没有任何接线** ⇒ 本报告里所有 `!!` / 行宽 /
+  # 公开 API 缺显式返回类型类违例**无任何自动拦截**。
+  # ⇒ 这里补两个**阻塞** job：
+  #   ① detekt —— 必须跑 `detektMain`（**带类型解析**）：`UnsafeCallOnNullableType`
+  #      （禁 `!!`）是 @RequiresTypeResolution 规则 ⇒ 只跑无类型解析的 `detekt` 它根本不执行；
+  #   ② ktlint —— 负责「最大行宽 120」（detekt 的 style 组已关 ⇒ 行宽只由它独家管，
+  #      不会重复告警）。⚠ ktlint-gradle **不会**把 `ktlintCheck` 挂到 `check` 上 ⇒ 必须显式调用。
+  static-analysis:
+    name: Static analysis (detekt + ktlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Use network Gradle distribution
+        run: |
+          sed -i 's|distributionUrl=.*|distributionUrl=https\://services.gradle.org/distributions/gradle-8.9-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Set up Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
+      - name: detekt (with type resolution)
+        run: ./gradlew detektMain --continue
+      - name: ktlint
+        run: ./gradlew ktlintCheck --continue
+      - name: Upload detekt report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detekt-report
+          path: '**/build/reports/detekt/**'
+          if-no-files-found: warn
+
   # 16 KB 页对齐复核（v0.7.0）：只报告、不阻断。
   # 高德三合一 SDK 自带的 .so 仍是 4 KB 对齐（上游缺陷，App 侧无法重打包第三方 .so），
   # 打 tag 发布时若让它 fail，CI 会永远红。故：

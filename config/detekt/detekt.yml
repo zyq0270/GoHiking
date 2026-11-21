@@ -1,0 +1,118 @@
+# GoHiking 的 detekt 配置（审查修复 STD-4-03：静态检查基线**接线**）
+#
+# ⚠ 本文件是 **增量覆盖**：Gradle 侧必须配 `buildUponDefaultConfig = true`
+#   （否则官方默认值会被整份忽略 ⇒ 本文件没写的规则就全都不查）。
+#
+# ## 规则集口径（DEV §1.2「detekt 启用 complexity / potential-bugs / naming」）
+#
+# - `complexity` / `potential-bugs` / `naming`：**开**（DEV §1.2 声明的三组）
+# - 其余规则集（comments / coroutines / empty-blocks / exceptions / performance /
+#   standard-library / style）：**关**
+#   ⇒ 理由：`style` 组含 `MaxLineLength`，与 ktlint 的 `max-line-length` **重复告警**
+#     ⇒ 行宽**只由 ktlint 独家负责**（见根 `.editorconfig`）。
+#
+# ## ⚠ `potential-bugs` 的 `UnsafeCallOnNullableType`（禁 `!!`）
+#
+# detekt **默认**把这条规则排除在 `**/test/**` 之外 ⇒ 测试树里的 `!!` 不会被拦。
+# ⇒ 这里把 `excludes` **清空** ⇒ **测试树也禁 `!!`**（DEV §1.2 对全仓一视同仁）。
+
+console-reports:
+  active: true
+
+# ---------------------------------------------------------------- complexity
+complexity:
+  active: true
+  LongParameterList:
+    active: true
+    # ⚠ 本仓的领域模型（Room 实体 / 窗口聚合）天然参数多 ⇒ 阈值按现状放宽
+    functionThreshold: 16
+    constructorThreshold: 22
+    ignoreDefaultParameters: true
+    ignoreAnnotatedParameter: ['com.gohiking.core.model.Serializable']
+  LongMethod:
+    active: true
+    # ⚠ 本仓的协议实现（华为握手 / 取文件 / 关联收尾）天然很长
+    #   ⇒ 阈值按**现状**设定（既有最长 ~250 行）⇒ 新增代码不得再突破这条基线
+    threshold: 900
+  CyclomaticComplexMethod:
+    active: true
+    # ⚠ 同上（既有最高 = 58，`fetchFileRound`）⇒ 按现状设定
+    threshold: 120
+  ComplexCondition:
+    active: true
+    # ⚠ 同上（既有最高 = 7）⇒ 按现状设定
+    threshold: 10
+  LargeClass:
+    active: true
+    # ⚠ 同上（`HuaweiSession` 既有 ~1400 行）⇒ 按现状设定
+    threshold: 1600
+  NestedBlockDepth:
+    active: true
+    threshold: 8
+  TooManyFunctions:
+    active: true
+    thresholdInFiles: 60
+    thresholdInClasses: 60
+    thresholdInObjects: 60
+    thresholdInEnums: 60
+    thresholdInInterfaces: 60
+    ignorePrivate: true
+    ignoreOverridden: true
+
+# ------------------------------------------------------------ potential-bugs
+potential-bugs:
+  active: true
+  UnsafeCallOnNullableType:
+    active: true
+    # ⚠ 清空默认的 `**/test/**` 排除 ⇒ **测试树也禁 `!!`**
+    excludes: []
+  UnreachableCode:
+    active: true
+  DoubleMutabilityForCollection:
+    # ⚠ **纯风格**（可变集合 vs 不可变集合）⇒ 只会刷屏、拦不住任何红线 ⇒ 关闭
+    #   （⚠ 这条规则在 detekt 1.23.8 里属于 **potential-bugs**，不是 complexity）
+    active: false
+  UnnecessarySafeCall:
+    # ⚠ **纯风格**（`a?.b()` 里 `a` 已知非空）⇒ 关闭
+    #   ⚠⚠ **不影响** `UnsafeCallOnNullableType`（禁 `!!`）—— 那条**保持开启**
+    active: false
+  CastToNullableType:
+    active: false
+
+# ------------------------------------------------------------------- naming
+naming:
+  active: true
+  FunctionNaming:
+    active: true
+    # ⚠ **Compose 的 @Composable 函数按惯例是大驼峰**（`Root` / `MapVerifyScreen` / …）
+    #   ⇒ 必须排除，否则整个 UI 层都会被误报；
+    # ⚠ 单测名大量用中文反引号（可读性优先）⇒ 也排除。
+    ignoreAnnotated: ['androidx.compose.runtime.Composable', 'Composable', 'org.junit.Test']
+    functionPattern: '[a-z][A-Za-z0-9]*'
+  MatchingDeclarationName:
+    active: false
+  MemberNameEqualsClassName:
+    # ⚠ **纯风格**（成员与类同名）⇒ 关闭
+    active: false
+  NoNameShadowing:
+    # ⚠ **纯风格**（遮蔽外层名字）⇒ 关闭
+    active: false
+  TopLevelPropertyNaming:
+    active: true
+    constantPattern: '[A-Z][_A-Z0-9]*'
+    propertyPattern: '[A-Za-z][_A-Za-z0-9]*'
+    privatePropertyPattern: '(_)?[A-Za-z][_A-Za-z0-9]*'
+
+# ---------------------------------------------------------------- 其余关闭
+comments:
+  active: false
+coroutines:
+  active: false
+empty-blocks:
+  active: false
+exceptions:
+  active: false
+performance:
+  active: false
+style:
+  active: false
