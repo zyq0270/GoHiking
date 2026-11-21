@@ -10,6 +10,7 @@ import com.gohiking.core.wearable.sleep.SleepDataParseResult
 import com.gohiking.core.wearable.sleep.SleepDiagnosticsReport
 import com.gohiking.core.wearable.sleep.SleepStageCalibration
 import com.gohiking.core.wearable.sleep.SleepStageDiagnostics
+import com.gohiking.core.wearable.sleep.SleepStageResolver
 // 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
 import com.gohiking.core.wearable.sleep.SleepStateParseResult
 import com.gohiking.core.wearable.sleep.ppg.PpgPayloadExtractor
@@ -148,6 +149,21 @@ class HuaweiSleepOutcome(
  * @see com.gohiking.core.wearable.sleep.SleepStageResolver 通用层阶段自算入口（⚠ **本协调器暂不调用**）
  */
 object HuaweiSleepCoordinator {
+    /**
+     * **「没有 `sleep_data.bin`」时的空解析结果**（所有者裁定 §2-4 后的分钟网格级落库）。
+     *
+     * ⚠ 用它**而不是**退回区间级口径 ⇒ ⇒ **落库口径只有一套**（不会两套漂移）；
+     * ⚠ 此时**没有任何特征**（体动 / PPG 都缺）⇒ **阶段恒 `null`**（不编数据）。
+     */
+    private val EMPTY_SLEEP_DATA: SleepDataParseResult = SleepDataParseResult(
+        accRecords = emptyList(),
+        ppgRecords = emptyList(),
+        unknownTypeCount = 0,
+        failureOffset = null,
+        failureReason = null,
+        consumedBytes = 0,
+    )
+
 
     /** 一秒 = 1000 毫秒（厂商文件是**秒**、统一结构是**毫秒** ⇒ 要换算）。 */
     private const val MILLIS_PER_SECOND: Long = 1000L
@@ -171,12 +187,30 @@ object HuaweiSleepCoordinator {
         //   ⇒ ⇒ 一夜中间醒一次不再被切成两夜 ⇒ ⇒ **库里一行 = 一个物理夜**。
         // ⚠ **归属日口径不变**：`localDate` = **分量首段起点**的本地日期（既有口径：按「开始时刻」）。
         // ⚠ **偏移注入** ⇒ ⇒ 换偏移 ⇒ 归属日随之变化（单测钉住）。
+        // ⚠ **PPG 峰**（只解一次、到处用）：诊断表与阶段自算**共用**同一份峰列表。
+        val ppgPeaks = request.dataBytes
+            // ⚠ **绝不抛异常**（协调器的契约：脏数据不许把连接搞崩）
+            ?.let { bytes ->
+                runCatching { PpgPayloadExtractor.extractPeaks(bytes) }.getOrDefault(emptyList())
+            }
+            .orEmpty()
+        // ⚠⭐ **所有者裁定（2026-11-21，审查整改 §2-4）：表侧睡眠落库口径 = 「分钟网格级」**
+        //   ⇒ ⇒ 改走**通用层生产入口** [SleepStageResolver.resolveStagedNights]
+        //   ⇒ ⇒ 产出「**分钟级**分段」（再把**相邻且同阶段**的分钟合并回去）
+        //   ⇒ ⇒ **分夜仍按「时间连通分量」**（重叠或相接 ⇒ 同一夜；中间有空档 ⇒ 不同夜）
+        //   ⇒ ⇒ 一夜中间醒一次不再被切成两夜 ⇒ ⇒ **库里一行 = 一个物理夜**
+        //   ⇒ ⇒ **归属日口径不变** = 分量首段起点的本地日期；**偏移注入** ⇒ 归属日随之变化
+        // ⚠⚠ **阶段仍恒为 `null`**（标定未完成 ⇒ `SleepStageCalibration.uncalibrated()`）
+        //   ⇒ ⇒ **绝不编数据**；等真机文件标定完，阶段一旦分出来 ⇒ 分段自然按阶段边界切开。
         val nights = if (state != null) {
-            SleepNights.groupByConnectedComponent(
-                segments = toSegments(state),
+            SleepStageResolver.resolveStagedNights(
+                segments = state.segments,
+                data = data ?: EMPTY_SLEEP_DATA,
+                calibration = SleepStageCalibration.uncalibrated(),
+                tzOffsetMinutes = request.tzOffsetMinutes,
                 sourceId = sourceId,
                 sourceName = request.sourceName,
-                tzOffsetMinutes = request.tzOffsetMinutes,
+                ppgPeaks = ppgPeaks,
             )
         } else {
             emptyList()
@@ -197,12 +231,7 @@ object HuaweiSleepCoordinator {
                 state = state,
                 data = data,
                 calibration = SleepStageCalibration.uncalibrated(),
-                ppgPeaks = request.dataBytes
-                    // ⚠ **绝不抛异常**（协调器的契约：脏数据不许把连接搞崩）
-                    ?.let { bytes ->
-                        runCatching { PpgPayloadExtractor.extractPeaks(bytes) }.getOrDefault(emptyList())
-                    }
-                    .orEmpty(),
+                ppgPeaks = ppgPeaks,
                 tzOffsetMinutes = request.tzOffsetMinutes,
                 ppgWaveforms = emptyList(),
             )
@@ -231,13 +260,5 @@ object HuaweiSleepCoordinator {
      * @param state `sleep_state.bin` 的解析结果。
      * @return 分段列表（⚠ 非法记录在解析阶段就已被丢弃 ⇒ 这里只做**结构映射**）。
      */
-    private fun toSegments(state: SleepStateParseResult): List<SleepSegment> =
-        state.segments.map { segment ->
-            SleepSegment(
-                startMs = segment.startEpochSeconds * MILLIS_PER_SECOND,
-                endMs = segment.endEpochSeconds * MILLIS_PER_SECOND,
-                // ⚠⚠ **阶段恒为 null**（闭源 `libCPC.so` ⇒ 拿不到 ⇒ **不编**）
-                stage = null,
-            )
-        }
+
 }

@@ -209,7 +209,10 @@ class HuaweiSleepCoordinatorTest {
 
         assertEquals(1, outcome.nights.size)
         val night = outcome.nights[0]
-        assertEquals(2, night.segments.size)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠现在是**一段**
+        //   （改造前按表侧上报的区间分两段）。
+        assertEquals(1, night.segments.size)
         assertEquals(utc2310Local * 1000L, night.fallAsleepAtMs)
         assertEquals((utc2310Local + 3600) * 1000L, night.wakeUpAtMs)
         assertEquals(3600L * 1000L, night.totalSleepMs)
@@ -398,7 +401,10 @@ class HuaweiSleepCoordinatorTest {
 
         assertEquals("相接 ⇒ 同一个连通分量 ⇒ 只有一夜", 1, outcome.nights.size)
         val night = outcome.nights.single()
-        assertEquals(2, night.segments.size)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠现在是**一段**
+        //   （改造前按表侧上报的区间分两段）。
+        assertEquals(1, night.segments.size)
         // ⚠ 归属 = **分量首段起点**的本地日期（23:10 ⇒ 11-19；⚠ 结束在 07:05 ⇒ 仍算 11-19）
         assertEquals(LocalDate.of(2026, 11, 19), night.localDate)
         assertEquals(utc2310Local * 1000L, night.fallAsleepAtMs)
@@ -449,7 +455,10 @@ class HuaweiSleepCoordinatorTest {
 
         assertEquals(1, outcome.nights.size)
         val night = outcome.nights.single()
-        assertEquals(2, night.segments.size)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠现在是**一段**
+        //   （改造前按表侧上报的区间分两段）。
+        assertEquals(1, night.segments.size)
         assertEquals(LocalDate.of(2026, 11, 19), night.localDate)
         assertEquals(2L * 3600L * 1000L, night.totalSleepMs)
     }

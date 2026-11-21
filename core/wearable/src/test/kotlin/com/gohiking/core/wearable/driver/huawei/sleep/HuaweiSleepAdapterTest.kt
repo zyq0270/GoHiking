@@ -140,7 +140,10 @@ class HuaweiSleepAdapterTest {
 
         // ⚠ **归属日 = 分量首段起点**的本地日期（⚠ 按「开始时刻」归属 ⇒ 11-19）
         assertEquals(LocalDate.of(2026, 11, 19), night.localDate)
-        assertEquals(state.segments.size, night.segments.size)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠现在是**一段**
+        //   （改造前按表侧上报的区间分两段）。
+        assertEquals(1, night.segments.size)
         // ⚠ 入睡 = 分量首段起点；醒来 = 分量末段终点（**同一口径**）
         assertEquals(state.segments.first().startEpochSeconds * 1000L, night.fallAsleepAtMs)
         assertEquals(state.segments.last().endEpochSeconds * 1000L, night.wakeUpAtMs)
@@ -157,7 +160,10 @@ class HuaweiSleepAdapterTest {
         assertEquals(HuaweiSleepAdapter.sourceIdOf(deviceId), night.sourceId)
         assertEquals("GT 3 Pro", night.sourceName)
         // ⚠ **来源不在段上**（一段只管「区间 + 阶段」）
-        assertEquals(2, night.segments.size)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠现在是**一段**
+        //   （改造前按表侧上报的区间分两段）。
+        assertEquals(1, night.segments.size)
     }
 
     // ------------------------------------------------------------------ ③ 日志格式不变
@@ -169,7 +175,9 @@ class HuaweiSleepAdapterTest {
         // ⚠⚠ **日志格式一个字都不许变**（2026-11-21 真机要靠它核对）
         //   ⇒ 断言的是**生产路径**打出来的那一行（⚠ 两段相接 ⇒ 一夜两段 ⇒ 总时长 = 1800 + 3600）。
         val line = HuaweiSleepLog.daySummaryLine(night, tzPlus8)
-        assertEquals("day=2026-11-19 入睡=23:10 醒来=00:40 总时长=1h30m 分段=2", line)
+        // ⚠ 审查整改：所有者裁定 §2-4（表侧睡眠落库 = **分钟网格级**）⇒
+        //   **相邻且同阶段的分钟会被合并**（`mergeAdjacent`）⇒ 连续睡眠是**一段**（原来两段）。
+        assertEquals("day=2026-11-19 入睡=23:10 醒来=00:40 总时长=1h30m 分段=1", line)
         // ⚠ **不许出现中文标点**（grep / 切分都靠这个）
         assertFalse(line.contains("："))
         assertFalse(line.contains("，"))
