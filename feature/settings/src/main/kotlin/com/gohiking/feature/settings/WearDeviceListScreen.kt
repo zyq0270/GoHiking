@@ -1,5 +1,12 @@
 package com.gohiking.feature.settings
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,25 +29,37 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SignalCellularAlt1Bar
+import androidx.compose.material.icons.filled.SignalCellularAlt2Bar
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.designsystem.component.wear.WearDeviceIcon
 import com.gohiking.core.designsystem.component.wear.WearStatusLine
+import com.gohiking.core.designsystem.component.wear.reasonTextRes
+import com.gohiking.core.designsystem.component.wear.wearReasonFixText
+import com.gohiking.core.designsystem.component.wear.wearReasonText
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
@@ -51,6 +70,9 @@ import com.gohiking.core.wearable.domain.DeviceReason
  * - **未绑定设备 ⇒ 空状态**（说明 + 「添加设备」），不画空白页；
  * - 采集开关关闭 ⇒ 顶部提示条「健康数据采集已关闭」+「去开启」；
  * - 状态行与记录页**同一句同一图标**（复用 `WearStatusLine`）。
+ * - ⭐ **第二条发现来源**（PRD `F-WEAR-66` / DEV-DESIGN `D-142`）：
+ *   「**扫描附近设备**」按钮在「**已配对设备列表的下方**」⇒ 扫到的结果**单独一区**呈现
+ *   （⚠ **不混入已配对列表**、⚠ **不显示广播名 / MAC 尾号**）。
  */
 @Composable
 fun WearDeviceListScreen(
@@ -65,6 +87,26 @@ fun WearDeviceListScreen(
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val bound by viewModel.boundDevice.collectAsStateWithLifecycle()
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    // ⚠⚠ 权限**按需索取**：只有用户点了「扫描附近设备」才申请
+    //   （⚠ **不进首启引导页**、⚠ **不自动扫**、⚠ **不在进入页面时扫**、⚠ **不在列表渲染时扫**）。
+    val scanPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        if (result.values.all { it }) {
+            viewModel.startScan()
+        } else {
+            // ⚠ 拒绝 ⇒ **降级不阻断**（已配对设备照常用）⇒ 按钮置灰 + 说明为什么
+            viewModel.onScanPermissionDenied()
+        }
+    }
+
+    // ⚠ 扫描里连上了 ⇒ 回设备详情页（与「添加设备」连上后**同一条路**）
+    LaunchedEffect(Unit) {
+        viewModel.scannedConnected.collect { device -> onOpenDevice(device.deviceId) }
+    }
 
     Column(
         modifier = modifier
@@ -113,6 +155,21 @@ fun WearDeviceListScreen(
                     Text(stringResource(CoreR.string.wear_device_add))
                 }
             }
+            // ---- ⭐ 「扫描附近设备」（第二条发现来源；按钮在**已配对设备列表的下方**） ----
+            // ⚠ 这一块**始终显示**（哪怕一台设备都没绑）⇒ 这类戒指**根本没法被系统蓝牙配对**
+            //   ⇒ ⇒ 用户只能靠这条路发现它。
+            WearScanBlock(
+                state = scanState,
+                connection = connection,
+                onScan = {
+                    if (hasScanPermission(context)) {
+                        viewModel.startScan()
+                    } else {
+                        scanPermissionLauncher.launch(requiredScanPermissions())
+                    }
+                },
+                onPick = { device, modelName -> viewModel.connectScanned(device, modelName) },
+            )
             // ---- 数据仲裁入口（PRD F-WEAR-39：设置 → 健康设备 → 数据仲裁） ----
             // ⚠ **没连设备也照样能进**：这一页管的是「多个来源冲突时听谁的」，
             //   手机自己的气压计 / 计步器 / GPS 也是候选源 ⇒ 与有没有设备无关。
@@ -128,6 +185,314 @@ fun WearDeviceListScreen(
             }
         }
     }
+}
+
+/**
+ * **「扫描附近设备」区块**（按钮 + 状态 + 结果分区）。
+ *
+ * ## 视觉与交互的取法（沿用本仓既有语言）
+ *
+ * - 按钮用**描边**（[OutlinedButton]）⇒ 与上面的「添加设备」（实心主按钮）**分主次**
+ *   （⇒ 「添加设备」= 系统已配对那条路；「扫描附近设备」= 旁边那条路）；
+ * - 结果**单独一区**（⚠ **不混入已配对列表**）⇒ 标题行写「附近设备」+「附近 N 台」；
+ * - 每行**只有两行字**：**固定型号名** + **信号强度档位**
+ *   （⚠ **绝不显示广播名**、⚠ **绝不显示 MAC**（含尾号））。
+ *
+ * @param state 扫描状态。
+ * @param connection 当前连接状态（⚠ 扫描与连接**互斥** ⇒ 连接中按钮置灰；
+ *   ⚠ 连接失败的原因也在这一区说清楚 —— 扫到的设备**还没绑定** ⇒ 没有别的行能显示它）。
+ * @param onScan 用户点了「扫描附近设备」（⚠ 界面在这里**才**去要权限）。
+ * @param onPick 用户点了某一行（⚠ **带上型号名** ⇒ 厂商细节不泄进编排层）。
+ * @param modifier 修饰符。
+ */
+@Composable
+internal fun WearScanBlock(
+    state: WearScanState,
+    connection: HealthConnection,
+    onScan: () -> Unit,
+    onPick: (ScannedNearbyDevice, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scanning = state is WearScanState.Scanning
+    val enabled = scanActionEnabled(state, connection.state)
+
+    OutlinedButton(
+        onClick = onScan,
+        enabled = enabled,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .heightIn(min = 48.dp),
+    ) {
+        if (scanning) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = LocalContentColor.current,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = stringResource(
+                if (scanning) CoreR.string.wear_scan_running else CoreR.string.wear_scan_button,
+            ),
+        )
+    }
+
+    Spacer(Modifier.height(8.dp))
+
+    when (val current = state) {
+        // ⚠ **空闲** ⇒ 什么都不显示（按钮本身就是全部提示）
+        WearScanState.Idle -> Unit
+
+        WearScanState.Scanning -> Unit
+
+        // ⚠ 权限被拒 ⇒ **降级不阻断**（已配对设备照常用）⇒ 只说清楚为什么扫不了
+        WearScanState.PermissionMissing -> WearScanMessageCard(
+            title = stringResource(CoreR.string.wear_scan_permission_missing),
+            body = stringResource(CoreR.string.wear_scan_permission_rationale),
+            emphasized = true,
+        )
+
+        WearScanState.Empty -> WearScanMessageCard(
+            title = stringResource(CoreR.string.wear_scan_empty),
+        )
+
+        is WearScanState.Failed -> WearScanMessageCard(
+            title = stringResource(
+                CoreR.string.wear_scan_failed,
+                stringResource(current.reason.reasonTextRes()),
+            ),
+            isError = true,
+        )
+
+        is WearScanState.Results -> WearScanResults(
+            devices = current.devices,
+            onPick = onPick,
+        )
+    }
+
+    // ⚠⚠ **连接失败的原因**（从扫到的那台发起连接失败时）：
+    //   扫到的设备**还没绑定** ⇒ 「已配对设备」那一行**没有东西可显示这个原因**
+    //   ⇒ ⇒ 在这一区说清楚（短句 + 行动句，与配对失败面板同一套 `wear_reason_*` 文案）。
+    if (connection.state == DeviceConnectionState.UNAVAILABLE && connection.reason != null) {
+        Spacer(Modifier.height(8.dp))
+        WearScanMessageCard(
+            title = wearReasonText(connection.reason),
+            body = wearReasonFixText(connection.reason),
+            isError = true,
+        )
+    }
+}
+
+/**
+ * **扫描结果的分区**（标题「附近设备」+「附近 N 台」+ 若干行）。
+ *
+ * ⚠ **不混入已配对列表**（PRD `F-WEAR-66` ②）⇒ 单独一张卡。
+ *
+ * @param devices 扫到的设备（⚠ 按信号强度降序；⚠ **不自动选中任何一台**）。
+ * @param onPick 用户点了某一行。
+ * @param modifier 修饰符。
+ */
+@Composable
+private fun WearScanResults(
+    devices: List<ScannedNearbyDevice>,
+    onPick: (ScannedNearbyDevice, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.padding(horizontal = 12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, end = 2.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(CoreR.string.wear_scan_section_title),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(CoreR.string.wear_scan_count, devices.size),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                devices.forEachIndexed { index, device ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    WearScanResultRow(device = device, onPick = onPick)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * **扫到的一台设备**（一行）。
+ *
+ * ⚠⚠ **只显示两样东西**：**固定型号名** + **信号强度档位**。
+ * ⚠⚠ **绝不显示广播名**（每次扫描都可能变 ⇒ 显示它等于骗用户）。
+ * ⚠⚠ **绝不显示 MAC**（含尾号）⇒ 地址只在本机用来发起连接。
+ *
+ * @param device 扫到的那台。
+ * @param onPick 用户点了这一行（⚠ 回调**带上型号名**）。
+ * @param modifier 修饰符。
+ */
+@Composable
+private fun WearScanResultRow(
+    device: ScannedNearbyDevice,
+    onPick: (ScannedNearbyDevice, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val modelName = stringResource(scannedModelNameRes(device.vendorId))
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable { onPick(device, modelName) }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = WearDeviceIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = modelName,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = device.signal.signalIcon(),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(device.signal.signalTextRes()),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * **扫描状态的一句话说明**（空结果 / 失败 / 权限缺失）。
+ *
+ * @param title 主句（⚠ 空结果与失败只有主句；权限缺失才有正文）。
+ * @param body 正文（可空）。
+ * @param isError 是不是失败（⇒ 主句用错误色）。
+ * @param emphasized 要不要用提示卡那种底色（权限缺失 ⇒ 要显眼）。
+ * @param modifier 修饰符。
+ */
+@Composable
+private fun WearScanMessageCard(
+    title: String,
+    body: String? = null,
+    isError: Boolean = false,
+    emphasized: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (emphasized) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        contentColor = if (emphasized) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = if (isError) FontWeight.Medium else FontWeight.Normal,
+                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+            if (body != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = body,
+                    fontSize = 12.sp,
+                    color = if (emphasized) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 信号强度档位 → 图标（⚠ 装饰性 ⇒ 读屏不念；信息由旁边的文字承担）。 */
+private fun WearSignalTier.signalIcon(): ImageVector = when (this) {
+    WearSignalTier.STRONG -> Icons.Filled.SignalCellularAlt
+    WearSignalTier.MEDIUM -> Icons.Filled.SignalCellularAlt2Bar
+    WearSignalTier.WEAK -> Icons.Filled.SignalCellularAlt1Bar
+}
+
+/** 信号强度档位 → 文案资源（⚠ 只给**相对强弱**，不给精确 dBm）。 */
+@StringRes
+private fun WearSignalTier.signalTextRes(): Int = when (this) {
+    WearSignalTier.STRONG -> CoreR.string.wear_scan_signal_strong
+    WearSignalTier.MEDIUM -> CoreR.string.wear_scan_signal_medium
+    WearSignalTier.WEAK -> CoreR.string.wear_scan_signal_weak
+}
+
+/**
+ * 扫描 BLE 需要的**运行时权限**。
+ *
+ * - Android 12+（API 31+）：[Manifest.permission.BLUETOOTH_SCAN]
+ *   （清单里已带 `neverForLocation` ⇒ **免定位**）；
+ * - Android 11 及以下（API ≤ 30）：**没有** `BLUETOOTH_SCAN` 这个权限
+ *   ⇒ 系统改用**定位权限**兜（清单里已有 `ACCESS_FINE_LOCATION`）。
+ */
+private fun requiredScanPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    arrayOf(Manifest.permission.BLUETOOTH_SCAN)
+} else {
+    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+}
+
+/** 扫描权限是不是已经给了（用框架自带的 checkSelfPermission，免去 androidx.core 依赖）。 */
+private fun hasScanPermission(context: Context): Boolean = requiredScanPermissions().all {
+    context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
 }
 
 /**

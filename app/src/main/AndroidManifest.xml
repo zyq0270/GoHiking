@@ -25,7 +25,10 @@
     <!-- 定位（PRD 10 权限清单）
          N-52：移除 ACCESS_BACKGROUND_LOCATION。App 全程只用前台服务（FOREGROUND_SERVICE_LOCATION）
          采集定位，从未在后台无通知地取位置，也没有任何地方动态申请该权限。
-         保留声明会白白触发 Play Console 的「后台位置信息」政策申报与审核风险。 -->
+         保留声明会白白触发 Play Console 的「后台位置信息」政策申报与审核风险。
+         ⚠ F-WEAR-66 / D-142 ④：BLE 扫描在 **Android 11 及以下（API ≤ 30）** 硬性要求定位权限
+         ⇒ 上面这条 ACCESS_FINE_LOCATION **顺带覆盖了那条路**（API 31+ 由 BLUETOOTH_SCAN 覆盖，
+         且带 neverForLocation ⇒ 不用定位）。 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
@@ -56,8 +59,16 @@
     <!-- 可穿戴健康设备（戒指 / 手环 / 手表，BLE 直连；PRD §10、DEV §9.3 D-75）。
          权限统一放 app 清单 —— core:wearable 不建自己的模块清单（DEV §2.1）。
          ⚠ 按需申请：进「健康设备」页或配对页时才申请，不在首启引导页索取（PRD §10 的索取原则）。 -->
-    <!-- Android 12+（API 31+）：连接已配对设备（⚠ 已去掉 BLUETOOTH_SCAN：不再扫描 BLE） -->
+    <!-- Android 12+（API 31+）：连接已配对设备（读 bond 列表 + 建 GATT 连接都要它） -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Android 12+（API 31+）：BLE 扫描（F-WEAR-66 / D-142 ④ ——「扫描附近设备」这条发现来源）。
+         ⚠ **按需索取**：只有用户点了「扫描附近设备」才申请（不进首启引导页、不自动扫）。
+         ⚠ neverForLocation：本 App 扫描 BLE **不用于推断位置** ⇒ API 31+ 免定位权限；
+         ⚠ API ≤ 30 没有这个权限，系统改用**定位权限**兜（清单里已有 ACCESS_FINE_LOCATION）。 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
     <!-- Android 11 及以下（API ≤ 30）：旧式蓝牙权限（运行时不再需要） -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"

@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.WearDeviceDetailRepository
 import com.gohiking.core.datastore.SettingsRepository
+import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -47,6 +48,17 @@ interface WearFeatureEntryPoint {
      * ⚠ **拿不到就显示「未读取到」**（**不编造**型号 / 固件 / 标识）。
      */
     fun wearDeviceDetailRepository(): WearDeviceDetailRepository
+
+    /**
+     * **厂商驱动注册表**（`core:wearable` 的编排层，**厂商中立**）。
+     *
+     * ⚠ 界面用它做两件事（PRD `F-WEAR-66` / DEV-DESIGN `D-142`）：
+     * 1. **扫描发现**（`discoverScanned`）—— 第二条发现来源（用户主动发起）；
+     * 2. **作废连接失败负缓存**（`invalidateFailure`）—— 用户主动重试时必须先作废。
+     *
+     * ⚠ **不是**厂商私有实现（与 [bluetoothLinkTracker] 同一层）⇒ 不违反 DEV §2.1。
+     */
+    fun healthDriverRegistry(): HealthDriverRegistry
 }
 
 /** 设置页要用的契约。 */
@@ -56,6 +68,8 @@ internal data class WearFeature(
     val linkTracker: BluetoothLinkTracker,
     /** 设备详情（**可空** = 拿不到 ⇒ 界面按「未读取到」显示）。 */
     val deviceDetail: WearDeviceDetailRepository?,
+    /** 驱动注册表（**可空** = 拿不到 ⇒ 「扫描附近设备」这条入口降级）。 */
+    val driverRegistry: HealthDriverRegistry?,
 )
 
 /** 取健康设备契约；Hilt 不可用时返回 null。 */
@@ -73,6 +87,7 @@ internal fun rememberWearFeature(): WearFeature? {
                 settings = ep.settingsRepository(),
                 linkTracker = ep.bluetoothLinkTracker(),
                 deviceDetail = runCatching { ep.wearDeviceDetailRepository() }.getOrNull(),
+                driverRegistry = runCatching { ep.healthDriverRegistry() }.getOrNull(),
             )
         }.getOrNull()
     }

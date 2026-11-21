@@ -222,6 +222,18 @@ var STR = {
     w_batt_at:'读取于 %s',
     w_collect_off:'健康数据采集已关闭', w_collect_on:'去开启',
 
+    /* 扫描附近设备（第二条发现来源；PRD F-WEAR-66 / DEV-DESIGN D-142） */
+    w_scan_btn:'扫描附近设备',
+    w_scan_running:'正在扫描…',
+    w_scan_sec:'附近设备',
+    w_scan_count:'附近 %d 台',
+    w_scan_sig_strong:'信号强', w_scan_sig_medium:'信号中', w_scan_sig_weak:'信号弱',
+    w_scan_perm_t:'需要「附近设备」权限才能扫描',
+    w_scan_perm_d:'Android 要求「附近设备」权限才能发现蓝牙设备；拒绝后仍可使用已配对的设备。',
+    w_scan_fail:'扫描失败：%s',
+    w_scan_empty:'附近没扫到设备。确认戒指已唤醒并靠近手机。',
+    w_scan_demo:'原型演示',
+
     w_pair_t:'添加设备',
     w_pair_perm_t:'需要蓝牙权限',
     w_pair_perm_d:'搜索手环、戒指和手表需要「附近设备」权限。',
@@ -394,7 +406,7 @@ var STR = {
     w_reason_occupied:'Another app is using the device', w_reason_occupied_fix:'Close that app and try again',
     w_reason_notpowered:'The device is not powered on', w_reason_notpowered_fix:'This model only turns on while charging — plug it in',
     w_reason_unsupported:'This firmware version is not supported yet', w_reason_unsupported_fix:'Update the firmware in the vendor app and try again',
-    w_reason_nodriver:'This device isn''t supported yet', w_reason_nodriver_fix:'Try another device, or pair it in the vendor app first',
+    w_reason_nodriver:'This device isn\'t supported yet', w_reason_nodriver_fix:'Try another device, or pair it in the vendor app first',
     w_reason_unknown:'Temporarily unavailable', w_reason_unknown_fix:'Try again later, or use another device',
 
     w_notice_lowbattery:'Low battery, only %d%% left',
@@ -411,6 +423,18 @@ var STR = {
     w_cap_count:'%d supported',
     w_batt_at:'Read at %s',
     w_collect_off:'Health data collection is off', w_collect_on:'Turn on',
+
+    /* Scan for nearby devices (second discovery source; PRD F-WEAR-66 / DEV-DESIGN D-142) */
+    w_scan_btn:'Scan for nearby devices',
+    w_scan_running:'Scanning…',
+    w_scan_sec:'Nearby devices',
+    w_scan_count:'%d nearby',
+    w_scan_sig_strong:'Strong signal', w_scan_sig_medium:'Medium signal', w_scan_sig_weak:'Weak signal',
+    w_scan_perm_t:'Nearby-devices permission required to scan',
+    w_scan_perm_d:'Android needs the nearby-devices permission to discover Bluetooth devices. Paired devices still work without it.',
+    w_scan_fail:'Scan failed: %s',
+    w_scan_empty:'No devices found. Wake the ring and keep it close to the phone.',
+    w_scan_demo:'Demo',
 
     w_pair_t:'Add device',
     w_pair_perm_t:'Bluetooth permission needed',
@@ -497,7 +521,14 @@ var S = {
         caps:[], fixed:{ state:'IDLE', reason:null } }
     ],
     pair: { phase:'perm', name:'智能手环 A5' },
-    cur: 'd1'
+    cur: 'd1',
+    /* 「扫描附近设备」（第二条发现来源；PRD F-WEAR-66 / DEV-DESIGN D-142）。
+       phase: idle / scanning / found / empty / failed / denied
+       ⚠ 结果里**只有固定型号名 + 信号档位**—— 绝不显示广播名 / MAC 尾号。 */
+    scan: { phase:'idle', results:[
+      { model:'LuckRing', sig:'strong' },
+      { model:'LuckRing', sig:'medium' }
+    ] }
   }
 };
 
@@ -1743,6 +1774,70 @@ function photoStrip(active) {
   return out;
 }
 
+/* 「扫描附近设备」区块（按钮 + 状态 + 结果分区）。
+   ⚠ 位置：**已配对设备列表的下方**（所有者拍板）；结果**单独一区**（不混入已配对列表）。
+   ⚠ 每行**只有两样东西**：固定型号名 + 信号强度档位 —— 绝不显示广播名 / MAC 尾号。 */
+function wearScanBlock() {
+  var sc = S.wear.scan;
+  var scanning = sc.phase === 'scanning';
+  var denied = sc.phase === 'denied';
+  var h = '';
+  /* 按钮：描边次按钮（与上面的「添加设备」主按钮分主次） */
+  h += '<div style="padding:0 12px 12px">' +
+    '<button class="btn gray block" data-act="wearscan"' + (scanning || denied ? ' disabled' : '') + '>' +
+    (scanning ? '<span class="spin" style="width:16px;height:16px;margin:0;flex:none"></span>' : '') +
+    '<span>' + esc(t(scanning ? 'w_scan_running' : 'w_scan_btn')) + '</span></button></div>';
+  if (scanning) return h;
+  if (denied) {
+    /* 权限被拒 ⇒ 按钮置灰 + 说明为什么（降级不阻断：已配对设备照常用） */
+    h += '<div class="notice" style="margin:0 12px 12px;align-items:flex-start">' +
+      ic('info', 'ic') + '<span class="tx"><b>' + esc(t('w_scan_perm_t')) + '</b><br>' +
+      esc(t('w_scan_perm_d')) + '</span></div>';
+    return h;
+  }
+  if (sc.phase === 'empty') {
+    h += '<div class="card"><div class="rowline"><div class="lb"><div class="s" style="margin-top:0">' +
+      esc(t('w_scan_empty')) + '</div></div></div></div>';
+    return h;
+  }
+  if (sc.phase === 'failed') {
+    h += '<div class="card"><div class="rowline"><div class="lb"><div class="s" style="margin-top:0;color:var(--danger-fg)">' +
+      esc(tf('w_scan_fail', wearReason('HOST_OCCUPIED').text)) + '</div></div></div></div>';
+    return h;
+  }
+  if (sc.phase === 'found') {
+    /* 结果分区：标题「附近设备」+「附近 N 台」 */
+    h += '<div class="sec-title" style="display:flex;align-items:center;justify-content:space-between">' +
+      '<span>' + esc(t('w_scan_sec')) + '</span>' +
+      '<span style="font-weight:400;letter-spacing:0">' + esc(tf('w_scan_count', sc.results.length)) + '</span></div>';
+    h += '<div class="card">' + sc.results.map(function (d) {
+      var sigText = { strong:'w_scan_sig_strong', medium:'w_scan_sig_medium', weak:'w_scan_sig_weak' }[d.sig];
+      return '<div class="wdev" data-act="wearscanpick">' +
+        '<div class="w-ico">' + ic('wear') + '</div>' +
+        '<div class="main"><div class="nm">' + esc(d.model) + '</div>' +
+        '<div class="st">' + ic('bt', 'ic') + '<span>' + esc(t(sigText)) + '</span></div></div>' +
+        '</div>';
+    }).join('') + '</div>';
+  }
+  return h;
+}
+
+/* 「扫描附近设备」的演示态下拉（原型演示用）。 */
+function wearScanDemo() {
+  var opts = [
+    ['idle', '未扫描 / Idle'],
+    ['scanning', '正在扫描 / Scanning'],
+    ['found', '扫到 2 台 / Found'],
+    ['empty', '没扫到 / Empty'],
+    ['failed', '扫描失败 / Failed'],
+    ['denied', '权限被拒 / Denied']
+  ].map(function (o) {
+    return '<option value="' + o[0] + '"' + (o[0] === S.wear.scan.phase ? ' selected' : '') + '>' + o[1] + '</option>';
+  }).join('');
+  return '<div class="demo"><span class="lb">' + esc(t('w_scan_demo')) + '</span>' +
+    '<select id="wearScanSel">' + opts + '</select></div>';
+}
+
 /* ============================================================
    P-22 健康设备（§9.2）
    ============================================================ */
@@ -1764,6 +1859,8 @@ pages.p22 = function () {
       '<div style="margin-top:22px">' +
       '<button class="btn pri" data-go="p23">' + ic('plus') + esc(t('w_add')) + '</button>' +
       '</div></div>';
+    /* ⚠ 扫描入口**始终显示**（哪怕一台设备都没绑）—— 这类戒指根本没法被系统蓝牙配对 */
+    html += wearScanBlock() + wearScanDemo();
     return '<div class="page">' + html + '</div>';
   }
   /* 设备列表 */
@@ -1787,6 +1884,8 @@ pages.p22 = function () {
   }).join('') + '</div>';
   /* 底部操作区（只留「添加设备」） */
   html += acts([{ label:t('w_add'), go:'p23', cls:'pri', icon:'plus' }]);
+  /* ⚠ 扫描入口在**已配对设备列表的下方**（所有者拍板的位置） */
+  html += wearScanBlock() + wearScanDemo();
   return '<div class="page">' + html + '</div>';
 };
 
@@ -2318,6 +2417,20 @@ function handle(act, el, ev) {
     case 'wearcollecton':
       S.settings.wearcollect = true; render();
       toast(L() === 'en' ? 'Health data collection is on' : '已开启健康数据采集'); break;
+    /* 「扫描附近设备」（第二条发现来源；PRD F-WEAR-66）—— 只由用户点按钮才发起 */
+    case 'wearscan':
+      if (S.wear.scan.phase === 'denied') break;
+      S.wear.scan.phase = 'scanning'; render();
+      setTimeout(function () {
+        S.wear.scan.phase = 'found'; render();
+      }, 1200);
+      break;
+    /* 点了扫到的那一台 ⇒ 走既有的连接入口 */
+    case 'wearscanpick':
+      S.wear.cur = 'd3';
+      toast(L() === 'en' ? 'Connecting…' : '正在连接…');
+      setTimeout(function () { go('p24'); }, 700);
+      break;
     /* 配对流程（§9.3） */
     case 'pairallow': S.wear.pair.phase = 'scan'; render(); break;
     case 'pairstop': S.wear.pair.phase = 'empty'; render(); break;
@@ -2437,6 +2550,10 @@ document.addEventListener('change', function (ev) {
   }
   if (el.id === 'wearHealthSel') {
     S.healthDemo = el.value;
+    render();
+  }
+  if (el.id === 'wearScanSel') {
+    S.wear.scan.phase = el.value;
     render();
   }
 });
