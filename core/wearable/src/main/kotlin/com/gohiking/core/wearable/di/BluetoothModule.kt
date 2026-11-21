@@ -9,6 +9,7 @@ import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
 import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
+import com.gohiking.core.wearable.driver.luckring.LuckRingHealthDriver
 import com.gohiking.core.wearable.driver.standard.StandardHrsDriver
 import dagger.Binds
 import dagger.Module
@@ -22,8 +23,9 @@ import javax.inject.Singleton
 /**
  * 蓝牙 / 可穿戴设备的 Hilt 绑定（docs/WEARABLE-HEALTH-DEVICE.md §4.1 / §6）。
  *
- * v1 起有 **三个厂商实现**：**JRing 私有协议**、**标准 BLE 心率服务（HRS）** 与
- * **华为专有协议**（经典蓝牙 RFCOMM）；**已改为「驱动注册表」**：各厂商驱动通过
+ * v1 起有 **四个厂商实现**：**JRing 私有协议**、**标准 BLE 心率服务（HRS）**、
+ * **华为专有协议**（经典蓝牙 RFCOMM）与 **LuckRing 智能戒指**（BLE 私有协议）；
+ * **已改为「驱动注册表」**：各厂商驱动通过
  * `@Binds @IntoSet` 进入集合，由 [HealthDriverRegistry] 统一承载。
  *
  * ## ⚠ 发现与连接的分工（DEV §9.3 **D-92** ②）
@@ -72,6 +74,16 @@ abstract class BluetoothModule {
     @IntoSet
     @Singleton
     abstract fun bindHuaweiHealthDriver(driver: HuaweiHealthDriver): HealthDriver
+
+    /**
+     * 厂商驱动（**LuckRing 智能戒指**，BLE 私有协议）进入驱动集合。
+     *
+     * ⚠ 作用域**只标在 `@Binds` 方法上**（Dagger 不允许 `@Binds` 的参数类型再带作用域）。
+     */
+    @Binds
+    @IntoSet
+    @Singleton
+    abstract fun bindLuckRingHealthDriver(driver: LuckRingHealthDriver): HealthDriver
 
     companion object {
 
