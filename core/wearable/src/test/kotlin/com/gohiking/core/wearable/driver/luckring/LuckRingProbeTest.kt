@@ -11,12 +11,13 @@ import org.junit.Test
  *
  * | # | 钉死的点 | 反向验证（改了就会红） |
  * |---|---|---|
- * | 1 | ⚠ **矩阵恰好 10 步** | 加步 / 删步 ⇒ **失败** |
- * | 2 | ⚠ **顺序 = `P0` … `P9`**（不许换位） | 调换顺序 ⇒ **失败** |
+ * | 1 | ⚠ **矩阵恰好 11 步** | 加步 / 删步 ⇒ **失败** |
+ * | 2 | ⚠ **顺序 = `P0` … `P10`**（不许换位） | 调换顺序 ⇒ **失败** |
  * | 3 | ⚠ **每一步的命令与 dataType** | 改命令号 ⇒ **失败** |
  * | 4 | ⚠ **每一步的载荷字节逐条钉死** | 改载荷 ⇒ **失败** |
  * | 5 | ⚠ **P9 覆盖 5 个实时测量开关**（`24/20/18/45/46`） | 少一个 ⇒ **失败** |
- * | 6 | ⚠ **步超时 3 s / 总预算 ≤ 45 s** | 改预算 ⇒ **失败** |
+ * | 6 | ⚠ **P10 是只读请求**（`cmd=3` + `dt=25` + **空载荷**） | 改成写命令 / 加开关载荷 ⇒ **失败** |
+ * | 7 | ⚠ **步超时 3 s / 总预算 ≤ 45 s** | 改预算 ⇒ **失败** |
  *
  * ⚠ **载荷钉死用的是一组固定的时间参数**（epoch = `1795046400`、时区偏移 = `28800` 秒）
  * ⇒ ⇒ 载荷字节**完全确定** ⇒ 改编码器 / 改参数 ⇒ 这里必红。
@@ -35,19 +36,19 @@ class LuckRingProbeTest {
     // ------------------------------------------------------------------ ① 步数
 
     @Test
-    fun `矩阵恰好十步`() {
+    fun `矩阵恰好十一步`() {
         // ⚠⚠ **反向验证点**：加一步 / 删一步 ⇒ 这里必红
-        assertEquals(10, matrix().size)
+        assertEquals(11, matrix().size)
     }
 
     // ------------------------------------------------------------------ ② 顺序
 
     @Test
-    fun `矩阵顺序是P0到P9`() {
+    fun `矩阵顺序是P0到P10`() {
         val ids = matrix().map { step -> step.id }
 
         // ⚠⚠ **反向验证点**：调换顺序 ⇒ 这里必红
-        assertEquals(listOf("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9"), ids)
+        assertEquals(listOf("P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"), ids)
     }
 
     // ------------------------------------------------------------------ ③ 命令与 dataType
@@ -76,6 +77,8 @@ class LuckRingProbeTest {
         assertEquals(LuckRingDataType.MIX_INFO, steps[8].dataType)
         assertEquals(LuckRingCmd.SEND, steps[9].cmd)
         assertEquals(LuckRingDataType.REAL_HR_SWITCH, steps[9].dataType)
+        assertEquals(LuckRingCmd.REQUEST, steps[10].cmd)
+        assertEquals(LuckRingDataType.EDR_BLE_INFO, steps[10].dataType)
     }
 
     // ------------------------------------------------------------------ ④ 载荷字节
@@ -105,6 +108,9 @@ class LuckRingProbeTest {
 
         // P9（实时测量开关）⇒ `{1}`
         assertEquals("01", steps[9].payloadHex)
+
+        // P10（EDR / 音频蓝牙 MAC + 固件自报名）⇒ **空载荷**（⚠ **只请求、不开关**）
+        assertEquals("", steps[10].payloadHex)
     }
 
     @Test
@@ -149,15 +155,50 @@ class LuckRingProbeTest {
         assertEquals(listOf(24, 20, 18, 45, 46), switches.map { type -> type.code })
     }
 
-    // ------------------------------------------------------------------ ⑥ 预算
+    // ------------------------------------------------------------------ ⑥ P10 的只读请求
+
+    @Test
+    fun `P10是只读请求且不带任何开关载荷`() {
+        val step = matrix()[10]
+
+        // ⚠⚠ **反向验证点**：`cmd=3 REQUEST` + `dt=25` + **空载荷**
+        // （⚠ 官方 App 从不主动发 `dt=25` ⇒ **我们自己发**；⚠ **只请求、不开关**）
+        assertEquals("P10", step.id)
+        assertEquals(LuckRingCmd.REQUEST, step.cmd)
+        assertEquals(3, step.cmd.code)
+        assertEquals(LuckRingDataType.EDR_BLE_INFO, step.dataType)
+        assertEquals(25, step.dataType.code)
+        assertEquals(0, step.payload.size)
+        assertEquals("", step.payloadHex)
+    }
+
+    @Test
+    fun `P10的步id常量钉死`() {
+        assertEquals("P10", LuckRingProbe.STEP_ID_EDR_BLE_INFO)
+    }
+
+    @Test
+    fun `P10的两行辅助日志格式逐字钉死`() {
+        // ⚠⚠ **反向验证点**：改了行格式 ⇒ 这里必红（⚠ 离线分析方按这个格式解析）
+        assertEquals(
+            "%s %s dt=%d cmd=%d ⇒ EDR MAC 显示序=%s 固件字节序=%s",
+            LuckRingProbe.LOG_FORMAT_EDR_MAC,
+        )
+        assertEquals(
+            "%s %s dt=%d cmd=%d ⇒ 固件自报名=%s",
+            LuckRingProbe.LOG_FORMAT_EDR_NAME,
+        )
+    }
+
+    // ------------------------------------------------------------------ ⑦ 预算
 
     @Test
     fun `步超时与总预算钉死`() {
         // ⚠⚠ **反向验证点**：改预算 ⇒ 这里必红
         assertEquals(3_000L, LuckRingProbe.STEP_TIMEOUT_MS)
         assertEquals(45_000L, LuckRingProbe.TOTAL_BUDGET_MS)
-        // ⚠ 10 步 × 3 s = 30 s ⇒ 必须落在总预算之内
-        assertTrue(LuckRingProbe.STEP_TIMEOUT_MS * 10 <= LuckRingProbe.TOTAL_BUDGET_MS)
+        // ⚠ 11 步 × 3 s = 33 s ⇒ 必须落在总预算之内
+        assertTrue(LuckRingProbe.STEP_TIMEOUT_MS * 11 <= LuckRingProbe.TOTAL_BUDGET_MS)
     }
 
     @Test

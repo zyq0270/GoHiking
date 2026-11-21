@@ -229,6 +229,32 @@ enum class LuckRingDataType(val code: Int) {
     REAL_HR_SWITCH(24),
 
     /**
+     * `25` **EDR / 音频蓝牙地址 + 固件自报 BLE 名**（原厂 `ProcessDATA_TYPE_BTEDR_ADDR`）。
+     *
+     * 方向：App→设备 `cmd=3 REQUEST`（**无载荷**）；**设备→App** 回包。
+     *
+     * ## ⭐ 为什么官方 App 从来没发过它（**我们自己发**）
+     *
+     * 原厂 `K6SendDataManager.sendK6_SEND_DATA_TYPE_BTEDR_ADDR()` 走 `push(new CEDevData(3, 25))`
+     * （= `cmd=3` + `dt=25` + **空载荷**），但**全仓无调用点 ⇒ 死代码路径**；
+     * ⚠ 而**接收侧解析是活的**（`ProcessDATA_TYPE_BTEDR_ADDR.a(25)`）
+     * ⇒ ⇒ **我们可以自己主动发**（探针矩阵的 `P10` 步）。
+     *
+     * ## 载荷布局（依据原厂 `ProcessDATA_TYPE_BTEDR_ADDR.realProcess`；⚠ **待真机核对**）
+     *
+     * ```
+     * off 0..5 : 6 字节 EDR（音频蓝牙 / A2DP）MAC —— **固件小端**
+     *            （原厂 `formatBelMac` 显示时按 `:` **逆序**重排 ⇒ 显示序 = 固件字节序的逆序）
+     * off 6..  : 固件自报的 BLE 名（ASCII；原厂缓冲 24 字节 ⇒ **载荷 ≤ 30 字节**）
+     * ```
+     *
+     * ⚠ **载荷不足 6 字节 ⇒ 原厂会数组越界** ⇒ ⇒ 我们**不编数据**（解析结果一律 `null`）。
+     *
+     * 依据：`docs/DEV-DESIGN.md` D-143 ③（EDR MAC = **芯片烧死**的硬件地址 ⇒ 不受 BLE 私有地址随机化影响）。
+     */
+    EDR_BLE_INFO(25),
+
+    /**
      * `40` **历史血氧**。方向：**设备→App**（3 字节头 + 5 字节/条）。
      *
      * ⚠ 原厂 App **没有对应的请求命令** ⇒ **触发字节未知，待真机验证**（`payload-evidence.md` §5.1）。
