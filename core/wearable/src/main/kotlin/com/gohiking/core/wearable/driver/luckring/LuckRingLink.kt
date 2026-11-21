@@ -53,11 +53,27 @@ import java.util.concurrent.atomic.AtomicReference
  * | 场景 | 裁决 | 理由 |
  * |---|---|---|
  * | **数据超时 10 s** | 返回 `null` + 日志，**不断连** | 取不到就等下个周期（PRD `F-WEAR-48`） |
- * | **ACK 超时 20 s** | **强制断连** | 对齐官方 `CEDevQueue` 的 20 s ⇒ 断连 |
+ * | **ACK 超时 20 s** | **强制断连**（独占档）/ **只让本次请求失败**（共存档） | 对齐官方 `CEDevQueue` 的 20 s ⇒ 断连 |
  * | **写失败** | 记日志 + 返回 `false`，**不重试、不断连** | 官方 `maxSendFailTime=0` 同样不重试 |
  *
  * ⚠ **所有超时一律走 [ProtocolDeadline.within]**（自有守护定时线程）⇒ **禁止**协程 `withTimeout`
  * （真机实证：全局 `DefaultExecutor` 被第三方 SDK 卡住 342.9 s ⇒ 全 App 超时一起失效）。
+ *
+ * ## ⭐ 共存档（`runMode` ≠ [LuckRingRunMode.EXCLUSIVE]）的两条规则
+ *
+ * ⚠ **只在这两条规则上**与独占档不同 ⇒ ⇒ **独占档的行为逐字不变**。
+ *
+ * 1. **只 ACK 自己请求过的 dataType** ——
+ *    协议**没有会话隔离**（帧 byte3 恒 `0` ⇒ 没有 txid ⇒ 请求-应答只能靠 dataType 关联）
+ *    ⇒ ⇒ 官方 App 请求的 dataType 与我们撞上时，**它的应答会串到我们这边**；
+ *    ⚠ 更糟的是：**我们回的 `cmd=4` ACK 会终止官方 App 那一轮传输**
+ *    ⇒ ⇒ 官方 App 可能把半截数据当完整结果落库 ⇒ ⇒ **必须避免 ACK 别人请求的数据**。
+ *    ⇒ ⇒ 共存档维护「**在途请求的 dataType 集合**」⇒ 集合外的帧：**不回 ACK、不投递**。
+ * 2. **ACK 超时不再强制断连** ——
+ *    共存档下「ACK 等不到」很可能只是**官方 App 抢走了那一轮**（不是我们的链路僵了）
+ *    ⇒ ⇒ **只让本次请求失败**（返回 `false`）⇒ **不断连** ⇒ 等下个周期。
+ *
+ * ⚠ **数据超时 10 s 返 `null`、不断连** —— **两个模式都一样**（不改）。
  *
  * @property client 通用 GATT 客户端（**只搬字节**，本类负责时序）。
  * @property writeSpec 主写特征（**第一个候选**）。
@@ -65,6 +81,7 @@ import java.util.concurrent.atomic.AtomicReference
  * @property deadline 协议级截止时间。
  * @property scope 内部协程作用域（写者 + 通知收集者；**可注入** ⇒ 单测能换虚拟调度器）。
  * @property fallbackWriteSpecs **备选**写特征（按顺序试到成功为止；⚠ 真机上到底哪个可写**待验证**）。
+ * @property runMode **运行模式**（独占 / 共存-保守 / 共存-全量；⚠ 默认独占 = 今天的行为）。
  */
 class LuckRingLink(
     private val client: BleGattClient,
@@ -73,6 +90,7 @@ class LuckRingLink(
     private val deadline: ProtocolDeadline = ProtocolDeadline.Default,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val fallbackWriteSpecs: List<BleCharacteristicSpec> = emptyList(),
+    private val runMode: LuckRingRunMode = LuckRingRunMode.EXCLUSIVE,
 ) {
 
     // ------------------------------------------------------------------ 挂起表（①②③）
@@ -85,6 +103,16 @@ class LuckRingLink(
 
     /** 每个 dataType 一把锁 ⇒ **同一 dataType 同一时刻只允许一条命令在途**（约束 ②）。 */
     private val commandMutexes = ConcurrentHashMap<LuckRingDataType, Mutex>()
+
+    /**
+     * **在途请求的 dataType 集合**（= 我们**已经问出去、还在等回包**的那些 dataType）。
+     *
+     * ⚠ **只在共存档生效**（见类注释「共存档的两条规则」①）：
+     * 只有 dataType **在这个集合里**的帧才回 ACK ⇒ ⇒ **绝不 ACK 官方 App 请求的数据**。
+     *
+     * ⚠ 独占档**也维护**它（只是不据此过滤）⇒ ⇒ 两个档的记账口径完全一致。
+     */
+    private val inFlightDataTypes: MutableSet<LuckRingDataType> = ConcurrentHashMap.newKeySet()
 
     // ------------------------------------------------------------------ 写队列（约束 ①）
 
@@ -147,6 +175,8 @@ class LuckRingLink(
         val waiter = CompletableDeferred<ByteArray>()
         // ⚠⚠ **必须在写之前注册**（见本方法 KDoc 第 1 条）
         pendingData[dataType] = waiter
+        // ⚠ **在途登记也必须在写之前**（共存档据此判断「这个 dataType 是不是我们问的」）
+        inFlightDataTypes.add(dataType)
         try {
             val written = enqueueWrite(
                 LuckRingFrameCodec.encode(LuckRingCmd.REQUEST, dataType, ByteArray(0)),
@@ -167,6 +197,7 @@ class LuckRingLink(
             payload
         } finally {
             pendingData.remove(dataType)
+            inFlightDataTypes.remove(dataType)
         }
     }
 
@@ -175,10 +206,12 @@ class LuckRingLink(
      *
      * ⚠ **同一 dataType 同一时刻只允许一条命令在途**（约束 ②）⇒ 本方法按 dataType 串行。
      *
-     * ## ⚠ 超时 = **强制断连**（裁决见类注释「超时策略」）
+     * ## ⚠ 超时 = **强制断连**（独占档）／ **只让本次请求失败**（共存档）
      *
-     * ACK 等不到 ⇒ 说明链路已经**僵了**（官方 `CEDevQueue` 同样是 20 s 后断连）
-     * ⇒ ⇒ 主动断链，让上层走重连，而不是继续在一条死链上等。
+     * - **独占档**：ACK 等不到 ⇒ 说明链路已经**僵了**（官方 `CEDevQueue` 同样是 20 s 后断连）
+     *   ⇒ ⇒ 主动断链，让上层走重连，而不是继续在一条死链上等；
+     * - **共存档**：ACK 等不到很可能只是**官方 App 抢走了那一轮**（不是我们的链路僵了）
+     *   ⇒ ⇒ **只让本次请求失败**（返回 `false`）⇒ **不断连** ⇒ 等下个周期。
      *
      * @param cmd 命令类型。
      * @param dataType 业务命令号（**ACK 靠它关联** ⇒ 协议没有 txid）。
@@ -194,6 +227,8 @@ class LuckRingLink(
     ): Boolean = mutexOf(dataType).withLock {
         val waiter = CompletableDeferred<ByteArray>()
         pendingAck[dataType] = waiter
+        // ⚠ **在途登记也必须在写之前**（共存档据此判断「这个 dataType 是不是我们问的」）
+        inFlightDataTypes.add(dataType)
         try {
             val written = enqueueWrite(LuckRingFrameCodec.encode(cmd, dataType, payload))
             if (!written) {
@@ -203,7 +238,16 @@ class LuckRingLink(
             }
             val ack = deadline.within(timeoutMs, "luckring-ack=${dataType.name}") { waiter.await() }
             if (ack == null) {
-                // ⚠⚠ **ACK 超时 ⇒ 强制断连**（对齐官方 `CEDevQueue` 的 20 s ⇒ 断连）
+                if (runMode.isCoexistence) {
+                    // ⚠⚠ **共存档 ⇒ 不断连**（很可能是官方 App 抢走了那一轮 ⇒ 不是我们的链路僵了）
+                    Timber.w(
+                        "wearable.luckring.link ACK 超时（dt=%s，%d ms）⇒ 共存档：只让本次请求失败，不断连",
+                        dataType.name,
+                        timeoutMs,
+                    )
+                    return@withLock false
+                }
+                // ⚠⚠ **独占档 ⇒ 强制断连**（对齐官方 `CEDevQueue` 的 20 s ⇒ 断连）
                 Timber.w(
                     "wearable.luckring.link ACK 超时（dt=%s，%d ms）⇒ 强制断连",
                     dataType.name,
@@ -220,6 +264,7 @@ class LuckRingLink(
             true
         } finally {
             pendingAck.remove(dataType)
+            inFlightDataTypes.remove(dataType)
         }
     }
 
@@ -278,6 +323,11 @@ class LuckRingLink(
      * - `cmd = ACK` ⇒ 完成 `pendingAck[dataType]`；
      * - 其余 ⇒ 完成 `pendingData[dataType]`；
      * - **没有对应 pending** ⇒ 投递到 [pushed] 流（设备主动推送）。
+     *
+     * ## ⚠⚠ 共存档的额外一道闸（**只 ACK 自己请求过的 dataType**）
+     *
+     * ⚠ **判定必须在「唤醒等待者」之前** —— 唤醒之后请求协程可能立刻把 dataType
+     * 从在途集合里摘掉 ⇒ ⇒ 那样就会漏回 ACK（设备那一轮永远收不到结束信号）。
      */
     private suspend fun onMessage(message: LuckRingMessage) {
         val dataType = message.dataType
@@ -289,6 +339,20 @@ class LuckRingLink(
                 pushedMessages.tryEmit(message)
             }
             return
+        }
+        if (runMode.isCoexistence) {
+            // ⚠⚠ **共存档**：只处理「自己请求过、还在等」的 dataType
+            val mine = dataType != null && inFlightDataTypes.contains(dataType)
+            if (!mine) {
+                // ⚠⚠ **不回 ACK、不投递** ——
+                //   回 ACK 会**终止官方 App 那一轮传输**（官方 App 可能把半截数据当完整结果落库）；
+                //   投递则会把**官方 App 的数据当成我们的**（⇒ 编数据）。
+                Timber.d(
+                    "wearable.luckring.link 共存档：收到非在途 dataType=%s 的帧 ⇒ 疑似别人的传输，已忽略（不回 ACK、不投递）",
+                    dataType?.name ?: "未知",
+                )
+                return
+            }
         }
         val waiter = dataType?.let { pendingData.remove(it) }
         if (waiter != null) {

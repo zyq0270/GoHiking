@@ -35,8 +35,12 @@ import org.junit.Test
  * | 4 | ⚠ **收到完整数据帧 ⇒ 自动回 ACK**（`cmd=4` + 同 dataType + `payload[0]=1`） | 不回 ACK ⇒ **失败** |
  * | 5 | ⚠ **续帧跳号 ⇒ 丢掉整条消息，但链路不死** | 抛异常 / 链路挂死 ⇒ **失败** |
  * | 6 | ⚠ **数据超时 ⇒ 返回 `null`，不断连** | 抛异常 / 断连 ⇒ **失败** |
- * | 7 | ⚠ **ACK 超时 ⇒ 强制断连** | 不断连 ⇒ **失败** |
+ * | 7 | ⚠ **ACK 超时 ⇒ 强制断连**（独占档） | 不断连 ⇒ **失败** |
  * | 8 | ⚠ **写失败 ⇒ 返回 `false`，不重试** | 重试 / 抛异常 ⇒ **失败** |
+ * | 9 | ⚠ **共存档：不在途的帧 ⇒ 不回 ACK、不投递** | 回 ACK / 投递 ⇒ **失败** |
+ * | 10 | ⚠ **共存档：在途的帧 ⇒ 回 ACK + 唤醒等待者** | 不回 ACK ⇒ **失败** |
+ * | 11 | ⚠ **独占档：任何帧 ⇒ 照旧回 ACK**（回归保护） | 不回 ACK ⇒ **失败** |
+ * | 12 | ⚠ **共存档：ACK 超时 ⇒ 不断连** | 断连 ⇒ **失败** |
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LuckRingLinkTest {
@@ -56,15 +60,22 @@ class LuckRingLinkTest {
         payload: ByteArray,
     ): ByteArray = LuckRingFrameCodec.encode(cmd, dataType, payload).first()
 
+    /** 帧里的 **dataType**（帧 byte5；⚠ 帧长不够 ⇒ `-1`）。 */
+    private fun ByteArray.dataType(): Int =
+        if (size >= LuckRingProtocol.FRAME_SIZE) this[5].toInt() and 0xFF else -1
+
     /**
      * 造一条链路（**注入测试作用域** ⇒ 收集者立刻就位）。
      *
      * ⚠ **建好之后立刻 `advanceUntilIdle()`** ⇒ 让通知收集者**先订阅上**
      * （通知流是热流 ⇒ 晚订阅丢帧 ⇒ 单测必须先把它跑起来）。
+     *
+     * @param runMode **运行模式**（⚠ 默认独占 = 今天的行为）。
      */
     private fun TestScope.newLink(
         client: FakeGattClient,
         deadline: ProtocolDeadline = PassingDeadline(),
+        runMode: LuckRingRunMode = LuckRingRunMode.EXCLUSIVE,
     ): LuckRingLink {
         val link = LuckRingLink(
             client = client,
@@ -72,6 +83,7 @@ class LuckRingLinkTest {
             notifySpec = BleCharacteristicSpec(uuid = notifyUuid, notifiable = true, requiresCccd = true),
             deadline = deadline,
             scope = backgroundScope,
+            runMode = runMode,
         )
         advanceUntilIdle()
         return link
@@ -241,6 +253,97 @@ class LuckRingLinkTest {
         assertFalse(client.closed)
     }
 
+    // ------------------------------------------------------------------ ⑨ 共存档：不在途的帧
+
+    @Test
+    fun `共存模式不回应对不在途集合里的帧`() = runTest {
+        val client = FakeGattClient()
+        val link = newLink(client, runMode = LuckRingRunMode.COEXIST_CONSERVATIVE)
+
+        val pushed = mutableListOf<LuckRingMessage>()
+        val collector = launch { link.pushed.collect { message -> pushed.add(message) } }
+        advanceUntilIdle()
+
+        // ⚠ 先发一条**自己的**请求 ⇒ 链路进入「有在途请求」的状态
+        val requestJob = async { link.request(LuckRingDataType.DEVICE_INFO) }
+        advanceUntilIdle()
+
+        // ⚠ 这一帧**不是我们请求过的**（`dt=7`）⇒ 疑似官方 App 的传输
+        client.emit(deviceFrame(LuckRingCmd.SEND, LuckRingDataType.REAL_HEART, byteArrayOf(0x01, 0x02)))
+        // ⚠ 再回我们自己的请求 ⇒ 通知收集器**按顺序**处理 ⇒ 上面那帧**一定已被处理**
+        client.emit(deviceFrame(LuckRingCmd.SEND, LuckRingDataType.DEVICE_INFO, byteArrayOf(0x11)))
+        assertNotNull(requestJob.await())
+
+        // ⚠ 冲刷写队列（**单写者 FIFO** ⇒ 我们的命令写完 ⇒ 前面排队的自动 ACK（若有）必然已写出去）
+        assertTrue(link.send(LuckRingCmd.SEND, LuckRingDataType.TIME, byteArrayOf(0x01)))
+
+        // ⚠⚠ **反向验证点**：回了 ACK ⇒ 官方 App 那一轮传输被我们终止 ⇒ **失败**
+        assertNull(client.ackWrites().firstOrNull { frame -> frame.dataType() == LuckRingDataType.REAL_HEART.code })
+        // ⚠⚠ **反向验证点**：投递了 ⇒ 把官方 App 的数据当成我们的 ⇒ **失败**
+        assertTrue(pushed.isEmpty())
+        collector.cancel()
+    }
+
+    // ------------------------------------------------------------------ ⑩ 共存档：在途的帧
+
+    @Test
+    fun `共存模式回应对在途集合里的帧并唤醒等待者`() = runTest {
+        val client = FakeGattClient()
+        val link = newLink(client, runMode = LuckRingRunMode.COEXIST_CONSERVATIVE)
+
+        val job = async { link.request(LuckRingDataType.DEVICE_INFO) }
+        advanceUntilIdle()
+
+        val payload = byteArrayOf(0x11, 0x22)
+        client.emit(deviceFrame(LuckRingCmd.SEND, LuckRingDataType.DEVICE_INFO, payload))
+
+        val result = job.await()
+        assertNotNull(result)
+        assertTrue(requireNotNull(result).contentEquals(payload))
+        // ⚠ 冲刷写队列（单写者 FIFO ⇒ 自动 ACK 必然已经写出去）
+        assertTrue(link.send(LuckRingCmd.SEND, LuckRingDataType.TIME, byteArrayOf(0x01)))
+        // ⚠⚠ **反向验证点**：在途的帧若不回 ACK ⇒ 设备那一轮永远收不到结束信号 ⇒ **失败**
+        val ackWrite = client.ackWrites().firstOrNull { frame -> frame.dataType() == LuckRingDataType.DEVICE_INFO.code }
+        assertNotNull(ackWrite)
+        assertEquals(LuckRingAck.SUCCESS, requireNotNull(ackWrite)[10].toInt() and 0xFF)
+    }
+
+    // ------------------------------------------------------------------ ⑪ 独占档：回归保护
+
+    @Test
+    fun `独占模式照旧回应答任何帧`() = runTest {
+        val client = FakeGattClient()
+        val link = newLink(client, runMode = LuckRingRunMode.EXCLUSIVE)
+
+        val pushed = async { link.pushed.first() }
+        advanceUntilIdle()
+
+        client.emit(deviceFrame(LuckRingCmd.SEND, LuckRingDataType.REAL_HEART, byteArrayOf(0x01, 0x02)))
+        assertEquals(LuckRingDataType.REAL_HEART, pushed.await().dataType)
+
+        // ⚠ 冲刷写队列（单写者 FIFO ⇒ 自动 ACK 必然已经写出去）
+        assertTrue(link.send(LuckRingCmd.SEND, LuckRingDataType.TIME, byteArrayOf(0x01)))
+        // ⚠⚠ **反向验证点**：独占档若被改成「只回在途的」⇒ 这里必红（今天的行为 = 回所有帧）
+        val ackWrite = client.ackWrites().firstOrNull { frame -> frame.dataType() == LuckRingDataType.REAL_HEART.code }
+        assertNotNull(ackWrite)
+        assertEquals(LuckRingAck.SUCCESS, requireNotNull(ackWrite)[10].toInt() and 0xFF)
+    }
+
+    // ------------------------------------------------------------------ ⑫ 共存档：ACK 超时不断连
+
+    @Test
+    fun `共存模式应答超时时不断连`() = runTest {
+        val client = FakeGattClient()
+        val deadline = ScriptedDeadline { label -> label.startsWith("luckring-ack") }
+        val link = newLink(client, deadline, LuckRingRunMode.COEXIST_CONSERVATIVE)
+
+        val result = link.sendAndAwaitAck(LuckRingCmd.SEND, LuckRingDataType.TIME, byteArrayOf(1))
+
+        assertFalse(result)
+        // ⚠⚠ **反向验证点**：共存档 ACK 超时若断连 ⇒ 这里必红（很可能是官方 App 抢走了那一轮）
+        assertFalse(client.closed)
+    }
+
     // ------------------------------------------------------------------ 测试替身
 
     /**
@@ -300,6 +403,12 @@ class LuckRingLinkTest {
         /** 塞一帧给链路（**模拟设备 notify**）。 */
         fun emit(frame: ByteArray) {
             notificationFlow.tryEmit(frame)
+        }
+
+        /** 写出去的**全部 ACK 帧**（`cmd = 4`；⚠ 请求帧不算）。 */
+        fun ackWrites(): List<ByteArray> = writes.filter { frame ->
+            frame.size == LuckRingProtocol.FRAME_SIZE &&
+                (frame[4].toInt() and 0x0F) == LuckRingCmd.ACK.code
         }
     }
 
