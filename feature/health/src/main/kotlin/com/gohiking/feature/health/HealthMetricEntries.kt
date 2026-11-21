@@ -125,6 +125,21 @@ fun buildDayEntries(
                 source = null,
                 detail = display.caloriesDetail.takeIf { calories != null },
             )
+            // —— 血压：**本轮恒无数据** ⇒ 给一条**无数据**条目（不是靠 `else` 蒙混过去）——
+            // ⚠⚠ **当前没有任何在用驱动能产出真血压数据**：
+            //   华为表**不报**血压；JRing 协议层**已能解析**（`0x23` 开测量 / `0x24` 复合回包
+            //   带收缩压与舒张压）但会话层**把血压丢掉了**；LuckRing 有纯函数
+            //   （`parseBloodPressure`）但**布局未坐实** ⇒ **零生产调用方**
+            //   ⇒ ⇒ ⇒ 「收起」= **取不到数据就收起**（`value = null` ⇒ `hasData = false`
+            //   ⇒ **自动落进「N 项无数据」折叠行**；⚠ 绝不编数据、不推算、不用哨兵值）。
+            // ⚠⚠ **双值**（收缩压 + 舒张压）⇒ 本轮**不落库**、也**不做双值展示格式**
+            //   ⇒ ⇒ 将来产出时按「收缩压 / 舒张压」呈现（如 `120/80`），单位 **mmHg**。
+            MetricClass.BLOOD_PRESSURE -> WearMetricEntry(
+                metric = metric,
+                value = null,
+                unit = null,
+                source = null,
+            )
             // —— 睡眠：值 = **时长**（「8 小时 49 分钟」）⇒ 与其它指标**完全同构** ——
             // ⚠⚠ **时长文案自带量词**（「8 小时 49 分钟」）⇒ **单位不再另加**
             //   （⚠ 否则会变成「8 小时 49 分钟 小时」）。
@@ -236,6 +251,10 @@ fun dayTotalOf(samples: List<HealthSample>): Double? {
  * @property stepsDetail 步数的副信息（同上）。
  * @property distanceDetail 活动距离的副信息（同上）。
  * @property caloriesDetail 活动卡路里的副信息（同上）。
+ *
+ * ⚠⚠ **血压（收缩压 + 舒张压）是双值** ⇒ 本轮**不加**它的单位 / 副信息字段
+ *   （血压恒无数据 ⇒ 没有可格式化的值 ⇒ 加了字段也是空的）
+ *   ⇒ ⇒ 将来真有产出时，按「**收缩压 / 舒张压**」呈现（如 `120/80`），单位 **mmHg**。
  */
 data class MetricDisplay(
     val heartRateUnit: String? = null,

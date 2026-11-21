@@ -42,6 +42,7 @@ import timber.log.Timber
  *   ⚠ `false` ⇒ **不落库睡眠**（睡眠时间戳来自设备时钟 ⇒ 时钟不可信 ⇒ 落库就是编数据）。
  *
  * @property sleepSink 睡眠夜的出口（`core:wearable` → `core:data` 的**唯一**通道）。
+ * @property runMode **运行模式**（独占 / 共存-保守 / 共存-全量；⚠ 默认独占 = 今天的行为）。
  */
 internal class LuckRingHealthSession(
     override val device: HealthDevice,
@@ -50,6 +51,7 @@ internal class LuckRingHealthSession(
     private val sleepSink: SleepNightSink = SleepNightSink.NONE,
     private val deviceClockTrusted: Boolean = true,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val runMode: LuckRingRunMode = LuckRingRunMode.EXCLUSIVE,
 ) : DeviceSession {
 
     /** 认领本会话的驱动（**非空** = 已认领；见 [DeviceSession.vendorId]）。 */
@@ -123,6 +125,10 @@ internal class LuckRingHealthSession(
         HealthCapability.STEPS,
         HealthCapability.DISTANCE,
         HealthCapability.CALORIES,
+        // ⚠⚠ **血压本轮不开启**（维持本文件「布局没坐实 ⇒ 宁可不产样本，也不编」的口径）：
+        //   `parseBloodPressure` 这个**纯函数**虽然已存在，但**零生产调用方**
+        //   ⇒ ⇒ 载荷布局没坐实 ⇒ **不接**（⚠ 待真机核对布局后再接产出）。
+        HealthCapability.BLOOD_PRESSURE,
         HealthCapability.UNKNOWN,
         -> false
     }
@@ -130,13 +136,19 @@ internal class LuckRingHealthSession(
     /**
      * **按需刷新一次快照**（设备信息 / 电量 / 睡眠）。
      *
-     * ## 流程
+     * ## 流程（**命令集按运行模式收敛**）
      *
-     * 1. 请求 `dt=2`（设备信息）、`dt=3`（电量）、`dt=6`（睡眠）；
+     * | 模式 | 请求的 dataType |
+     * |---|---|
+     * | 独占 | `2`（设备信息）、`3`（电量）、`6`（睡眠）—— 今天的行为，不变 |
+     * | 共存-保守 | **只 `2` 与 `3`**（轻量、只读、单帧）⇒ **不请求 `6`** |
+     * | 共存-全量 | `2`、`3`、`6` |
+     *
+     * 1. 请求 `dt=2`（设备信息）、`dt=3`（电量）、（独占 / 共存-全量才）`dt=6`（睡眠）；
      * 2. 电量 ⇒ 产出一条**快照样本**（进 [snapshotSamples]）；
      * 3. 睡眠 ⇒ 解析 ⇒ 累加成一夜一夜 ⇒ **交出去**（[sleepSink]）。
      *
-     * ## ⚠ 三条硬规矩
+     * ## ⚠ 三条硬规矩（**两个模式都一样**）
      *
      * - ⚠⚠ **绝不抛异常**（接口契约）⇒ 任何失败都**记日志 + 返回 `false`**；
      *   （⚠ **取消例外**：取消必须原样透传 ⇒ 绝不当成「失败」吞掉）；
@@ -170,10 +182,15 @@ internal class LuckRingHealthSession(
             }
 
             // ③ 睡眠（⇒ 落库）
-            val sleep = link.request(LuckRingDataType.SLEEP)
-            if (sleep != null) {
-                any = true
-                persistSleep(sleep)
+            //   ⚠⚠ **共存-保守档不请求 `dt=6`**（睡眠全量 = 重传输 ⇒ 两个 App 同时拉风险最高）
+            if (runMode.allowsRetransmission) {
+                val sleep = link.request(LuckRingDataType.SLEEP)
+                if (sleep != null) {
+                    any = true
+                    persistSleep(sleep)
+                }
+            } else {
+                Timber.i("wearable.luckring 共存-保守档 ⇒ 不请求 dt=6（睡眠全量）")
             }
 
             any

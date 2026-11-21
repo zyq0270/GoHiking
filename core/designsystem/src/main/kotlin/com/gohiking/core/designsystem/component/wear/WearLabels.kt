@@ -89,6 +89,9 @@ fun HealthCapability.labelRes(): Int = when (this) {
     HealthCapability.STEPS -> CoreR.string.rec_stat_steps
     HealthCapability.DISTANCE -> CoreR.string.wear_metric_distance
     HealthCapability.CALORIES -> CoreR.string.wear_metric_calories
+    // ⚠ **复用同一个键**（`wear_metric_blood_pressure`）⇒ 设备详情页与指标列表里
+    //   血压**永远是同一个名字**（⚠ 不另开一个键表达同一个名字 ⇒ 两处会漂移）。
+    HealthCapability.BLOOD_PRESSURE -> CoreR.string.wear_metric_blood_pressure
     HealthCapability.UNKNOWN -> CoreR.string.wear_metric_placeholder
 }
 

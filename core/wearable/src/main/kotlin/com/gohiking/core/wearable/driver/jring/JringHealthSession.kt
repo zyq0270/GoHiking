@@ -92,6 +92,14 @@ internal class JringHealthSession(
         // ⚠ 戒指**不报**活动距离 / 活动卡路里（PRD F-WEAR-46/47 是华为表的能力）⇒ 无对应命令
         HealthCapability.DISTANCE,
         HealthCapability.CALORIES,
+        // ⚠⚠ **血压本轮不开启**。
+        //   JRing 协议层**其实能解析血压**（`RingCommand.SET_BLOOD_PRESSURE_MODE(0x23)` +
+        //   `RingResponse.CompositeMeasurement` 带 `systolic` / `diastolic`，
+        //   见 `driver/jring/RingResponseParser.kt`），
+        //   但本会话的 `toSamples` **把血压丢掉了**（只产心率 + 血氧）⇒ ⇒ 协议层有、
+        //   **产出侧没有** ⇒ 这里**保守返回 `false`**（不改 JRing 既有行为、不改它的产出）。
+        //   ⚠ 待**血压口径与真机验证**坐实后再开启（⚠ 血压是**双值** ⇒ 落库形态也要一并定）。
+        HealthCapability.BLOOD_PRESSURE,
         -> false
     }
 

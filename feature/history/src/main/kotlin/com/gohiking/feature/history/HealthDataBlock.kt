@@ -61,7 +61,7 @@ import java.time.format.DateTimeFormatter
  *
  * ## 列什么：**指标全集**，不是「设备当时报了什么」
  *
- * - 逐项覆盖 `MetricClass` 的 **15 项**（**唯一口径**，见 `core/designsystem` 的映射表）；
+ * - 逐项覆盖 `MetricClass` 的 **16 项**（**唯一口径**，见 `core/designsystem` 的映射表）；
  * - **每一项标注来源**（设备名 /「本机气压计」…）⇒ 这个数哪来的，一眼看见。
  *
  * ## 统计**按来源分组**（`F-WEAR-25`；审查修复：SPC-7-04）
@@ -261,6 +261,9 @@ private fun healthMetricEntries(
         // 体温 / 压力 / 睡眠：设备上报了才有值；数据层未提供 ⇒ 无数据
         WearMetricEntry(metric = MetricClass.TEMPERATURE, value = null, source = deviceSource),
         WearMetricEntry(metric = MetricClass.STRESS, value = null, source = deviceSource),
+        // ⚠ 血压：与其它项**同构** —— 本轮没有驱动产出 ⇒ **无数据** ⇒ 收进「N 项无数据」折叠行
+        //   （⚠ 取不到就收起；⚠ 绝不编数据、不推算、不用哨兵值）。
+        WearMetricEntry(metric = MetricClass.BLOOD_PRESSURE, value = null, source = deviceSource),
         // —— 睡眠 ——
         WearMetricEntry(metric = MetricClass.SLEEP, value = null, source = deviceSource),
         // —— 设备属性 ——

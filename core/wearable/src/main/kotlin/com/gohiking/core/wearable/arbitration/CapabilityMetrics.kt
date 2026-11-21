@@ -9,11 +9,12 @@ import com.gohiking.core.wearable.domain.HealthCapability
  *
  * 两者是**两件事**（[MetricClass] 的 KDoc 已写明）：
  * - `HealthCapability` = 驱动层：协议里有哪些能力位（戒指：心率 / 血氧；手表：再加睡眠 / 压力 / 体温 / 步数）；
- * - `MetricClass` = 仲裁层：**15 项**指标全集（界面按它渲染，PRD §6.11.6）。
+ * - `MetricClass` = 仲裁层：**16 项**指标全集（界面按它渲染，PRD §6.11.6）。
  *
- * ⚠⚠ **口径订正**（审查修复：SPC-3-06）：原注释写「13 项」，但实现已是 **15 项**
+ * ⚠⚠ **口径订正**（审查修复：SPC-3-06）：原注释写「13 项」，但实现已是 **16 项**
  *   （PRD v1.34 之后的清单 = 13 项 + **活动距离** [MetricClass.DISTANCE] + **活动卡路里**
- *   [MetricClass.CALORIES] ⇒ 合计 15 项）⇒ ⇒ 注释与实现漂移 ⇒ 现在按实现订正为 15 项。
+ *   [MetricClass.CALORIES] ⇒ 15 项，再加 **血压** [MetricClass.BLOOD_PRESSURE] ⇒ 合计 16 项）
+ *   ⇒ ⇒ 注释与实现漂移 ⇒ 现在按实现订正为 16 项。
  *   ⚠ 真正的「界面渲染全集」口径在 **PRD §6.11.6**（那一节的清单尚未扩充 ⇒ 已列入
  *   「需所有者裁定」清单，见交付说明）。
  *
@@ -35,6 +36,21 @@ import com.gohiking.core.wearable.domain.HealthCapability
  * ⚠ `HealthCapability.SLEEP` ⇄ `MetricClass.SLEEP` 的映射**保留** —— 睡眠有自己的通道
  *   （`sleep_night` / `sleep_segment` 两表 + `SleepRepository`；区间仲裁 `domain.mergeSleepNights`）
  *   ⇒ 但**数值仲裁完全不碰它** ⇒ 数值仲裁的落库出口**不会**产出睡眠样本。
+ *
+ * ## 血压（映射**保留**，但**本轮没有产出**）
+ *
+ * ⚠ `HealthCapability.BLOOD_PRESSURE` ⇄ `MetricClass.BLOOD_PRESSURE` 的映射**保留**
+ *   —— 血压**进指标体系**（所有者裁定），界面按全集列出这一项。
+ *
+ * ⚠⚠ **本轮恒空 ⇒ 恒收起**：
+ * - **没有任何在用驱动能产出真血压数据**（华为不报；JRing 解析了但会话层丢弃；
+ *   LuckRing 有纯函数但布局未坐实、零生产调用方）⇒ ⇒ 取不到数据 ⇒ **收起**；
+ * - ⇒ ⇒ 界面形态 =「**有这一项、取不到就收起**」（`value == null` ⇒ 落进「N 项无数据」折叠行）；
+ * - ⚠⚠ **双值 ⇒ 本轮不落库**：收缩压 + 舒张压**装不下** `health_sample` 的标量形状
+ *   ⇒ ⇒ **不进** `PERSISTABLE_CAPABILITIES`（不改 DB / 不加 Room 迁移）。
+ *
+ * ⚠ 但**通道必须独立**（[deviceChannel]）：否则同一台设备的血压与心率会被并成**同一个来源**
+ *   ⇒ 分组统计错乱（来源 wire 串是四段，**channel 是第四段，不能漏**）。
  */
 fun HealthCapability.toMetricClass(): MetricClass? = when (this) {
     HealthCapability.HEART_RATE -> MetricClass.HEART_RATE
@@ -45,6 +61,8 @@ fun HealthCapability.toMetricClass(): MetricClass? = when (this) {
     HealthCapability.STEPS -> MetricClass.STEPS
     HealthCapability.DISTANCE -> MetricClass.DISTANCE
     HealthCapability.CALORIES -> MetricClass.CALORIES
+    // ⚠ 血压**进指标体系**（本轮无产出 ⇒ 恒收起；⚠ 双值 ⇒ 不落库）
+    HealthCapability.BLOOD_PRESSURE -> MetricClass.BLOOD_PRESSURE
     HealthCapability.BATTERY -> MetricClass.BATTERY
     HealthCapability.DEVICE_INFO -> MetricClass.DEVICE_INFO
     // 未知能力没有可解释口径 ⇒ 不参与仲裁（不猜、不硬塞给某个数据类）
@@ -79,6 +97,8 @@ fun MetricClass.toHealthCapability(): HealthCapability? = when (this) {
     MetricClass.STEPS -> HealthCapability.STEPS
     MetricClass.DISTANCE -> HealthCapability.DISTANCE
     MetricClass.CALORIES -> HealthCapability.CALORIES
+    // ⚠ 血压**进指标体系**（本轮无产出 ⇒ 恒收起；⚠ 双值 ⇒ 不落库）
+    MetricClass.BLOOD_PRESSURE -> HealthCapability.BLOOD_PRESSURE
     MetricClass.BATTERY -> HealthCapability.BATTERY
     MetricClass.DEVICE_INFO -> HealthCapability.DEVICE_INFO
     MetricClass.PRESSURE,
@@ -106,6 +126,9 @@ val MetricClass.deviceChannel: String? get() = when (this) {
     MetricClass.STEPS -> "steps"
     MetricClass.DISTANCE -> "distance"
     MetricClass.CALORIES -> "calories"
+    // ⚠⚠ **血压必须独立成一路**（不是复用别路的通道）⇒
+    //   否则同一台设备的「血压」与「心率」会被并成**同一个来源** ⇒ 分组统计错乱。
+    MetricClass.BLOOD_PRESSURE -> "blood-pressure"
     MetricClass.BATTERY -> "battery"
     MetricClass.DEVICE_INFO -> "device-info"
     // 手机侧派生量没有设备通道

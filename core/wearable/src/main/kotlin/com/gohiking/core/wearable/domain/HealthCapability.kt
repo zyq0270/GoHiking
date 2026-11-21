@@ -15,7 +15,7 @@ package com.gohiking.core.wearable.domain
  * （PRD `F-WEAR-33`）。
  *
  * ⚠ **与「指标全集」是两件事**：`HealthCapability` =「**这台设备**声称能报什么」；
- * 界面显示哪些量 = 仲裁层的 `MetricClass`（**15 项**，见 PRD §6.11.6）
+ * 界面显示哪些量 = 仲裁层的 `MetricClass`（**16 项**，见 PRD §6.11.6）
  * ⇒ **界面按全集列，缺项显示「—」**。
  *
  * ⚠ v1 **不含** `DISTANCE` / `CALORIES`：这两项已有权威来源
@@ -93,6 +93,25 @@ enum class HealthCapability {
      * ⚠ 2026-11-19 所有者裁定：**纳入**设备能力（PRD `F-WEAR-47`）。
      */
     CALORIES,
+
+    /**
+     * **血压**（收缩压 + 舒张压；**双值**）。
+     *
+     * ⚠⚠ **双值 ⇒ 本轮不落库**：血压是「收缩压 + 舒张压」**两个数**，
+     *   而 `HealthSample.value` 是**标量**、`health_sample` 表是「能力 + 窗口 + 标量值」形状
+     *   ⇒ ⇒ **双值的存储形态本轮不设计**（无产出 ⇒ 落库不可达 ⇒ 不编 schema）
+     *   ⇒ ⇒ **不进** `PERSISTABLE_CAPABILITIES`（不改 DB / 不加 Room 迁移）。
+     *
+     * ⚠⚠ **当前没有任何在用驱动能产出真血压数据** ⇒ ⇒ 本项**恒收起**：
+     *   - 华为表**不报**血压；
+     *   - JRing 协议层**已能解析**（`0x23` 开测量 / `0x24` 复合回包带收缩压与舒张压），
+     *     但会话层**把血压丢掉了**（本轮**不开启**）；
+     *   - LuckRing 有纯函数（`parseBloodPressure`）但**布局未坐实** ⇒ **零生产调用方**。
+     *
+     * ⇒ ⇒ 界面形态 =「**有这一项、取不到数据就收起**」（`value == null` ⇒ 落进「N 项无数据」
+     *   折叠行；⚠ 绝不编数据、不推算、不用哨兵值）。
+     */
+    BLOOD_PRESSURE,
 
     /** 未知 / 未来能力：按 UNKNOWN 降级，不崩。 */
     UNKNOWN,

@@ -104,6 +104,9 @@ val MetricClass.aggregationMode: AggregationMode
         MetricClass.SPO2,
         MetricClass.TEMPERATURE,
         MetricClass.STRESS,
+        // ⚠ 血压也是**生理量**（低频按需测量）⇒ 与其余生理量**同口径**：窗口内取均值
+        //   （⚠ 本轮血压**不落库** ⇒ 这条分支目前只是**语义兜底**，等真机产出后直接生效）
+        MetricClass.BLOOD_PRESSURE,
         MetricClass.PRESSURE,
         MetricClass.ALTITUDE,
         MetricClass.PACE,

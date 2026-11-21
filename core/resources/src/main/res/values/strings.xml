@@ -816,6 +816,8 @@
     <!-- 指标全集与「数据来源」（PRD §6.11.6 / F-WEAR-34） -->
     <string name="wear_metric_temperature">Temperature</string>
     <string name="wear_metric_stress">Stress</string>
+    <!-- 血压（双值：收缩压 + 舒张压）。⚠ 本轮没有驱动能产出 ⇒ 该项恒「无数据」⇒ 收起。 -->
+    <string name="wear_metric_blood_pressure">Blood pressure</string>
     <string name="wear_metric_sleep">Sleep</string>
     <string name="wear_metric_pressure">Air pressure</string>
     <string name="wear_metric_group_physiology">Physiological</string>
@@ -825,6 +827,8 @@
     <string name="wear_metric_group_derived">Derived</string>
     <string name="wear_unit_celsius">°C</string>
     <string name="wear_unit_hpa">hPa</string>
+    <!-- 血压单位：⚠ **不是** %（那是血氧的百分比）⇒ 必须是 mmHg（毫米汞柱）。 -->
+    <string name="wear_unit_mmhg">mmHg</string>
     <string name="wear_unit_steps">steps</string>
 
     <!-- Activity distance / activity calories (PRD F-WEAR-46/47, owner decision 2026-11-19).
@@ -850,6 +854,19 @@
     <string name="wear_metric_fold_no_data">%1$d metrics with no data</string>
     <string name="wear_metric_fold_expand_cd">Show the %1$d metrics with no data</string>
     <string name="wear_metric_fold_collapse_cd">Hide the %1$d metrics with no data</string>
+
+    <!-- 扫描附近设备（PRD F-WEAR-66 / D-142）：⚠ 广播名与 MAC 尾号每次都变 ⇒ 一律不显示 ⇒ 只显示型号名 + 信号强度档位。 -->
+    <string name="wear_scan_button">Scan for nearby devices</string>
+    <string name="wear_scan_running">Scanning…</string>
+    <string name="wear_scan_section_title">Nearby devices</string>
+    <string name="wear_scan_count">%1$d nearby</string>
+    <string name="wear_scan_signal_strong">Strong signal</string>
+    <string name="wear_scan_signal_medium">Medium signal</string>
+    <string name="wear_scan_signal_weak">Weak signal</string>
+    <string name="wear_scan_permission_missing">Nearby-devices permission required to scan</string>
+    <string name="wear_scan_permission_rationale">Android needs the nearby-devices permission to discover Bluetooth devices. Paired devices still work without it.</string>
+    <string name="wear_scan_failed">Scan failed: %1$s</string>
+    <string name="wear_scan_empty">No devices found. Wake the ring and keep it close to the phone.</string>
     <!-- 隐私（§9.6）：两个开关是两个维度 -->
     <string name="wear_privacy_group">Privacy</string>
     <string name="wear_privacy_collect">Collect health data</string>

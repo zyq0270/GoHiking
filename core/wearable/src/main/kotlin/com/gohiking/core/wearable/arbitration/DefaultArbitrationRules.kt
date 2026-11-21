@@ -58,6 +58,7 @@ object DefaultArbitrationRules {
      * | 血氧 | FALLBACK | 设备 | 30 s | 120 s | 否 | 关 |
      * | 体温 | FALLBACK | 设备 | 60 s | 120 s | 否 | 关 |
      * | 压力 | FALLBACK | 设备 | 120 s | 300 s | 否 | 关 |
+     * | 血压 | FALLBACK | 设备 | 120 s | 300 s | 否 | 关 |（同压力：低频按需测量）
      * | 睡眠 | **不参与数值仲裁**（走区间仲裁 `mergeSleepNights`） | 设备 | —— | —— | —— | 禁止 |
      * | 设备电量 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
      * | 设备信息 | PER_DEVICE | —— | —— | —— | —— | 禁止 |
@@ -114,6 +115,25 @@ object DefaultArbitrationRules {
         // R3 · 压力：低频采样 ⇒ 滞回最长
         MetricClass.STRESS to ArbitrationRule(
             metric = MetricClass.STRESS,
+            strategy = ArbitrationStrategy.FALLBACK,
+            sourcePreference = SourcePreference.WEARABLE_ONLY,
+            switchDebounceMs = 120 * SECOND,
+            minHoldMs = 300 * SECOND,
+            freezeOnFirstValid = false,
+            fusionAllowed = true,
+        ),
+
+        // R3' · 血压：**照抄压力（STRESS）那一行的形状**（低频按需测量 ⇒ 滞回 / 锁定时长同压力）。
+        //
+        // ⚠⚠ **为什么照抄而不自创**：血压是「低频 + 按需测量」的生理量
+        //   ⇒ 与压力同一类 ⇒ 切源滞回、切换锁定、来源偏好**逐项相同**
+        //   ⇒ ⇒ **一份口径**（D-37：自创一套数值 = 两处会漂移）。
+        //
+        // ⚠ **本轮没有血压产出** ⇒ 这一行**不产生实际仲裁**（无候选源 ⇒ 仲裁输出空，
+        //   **绝不 0 冒充**）；它先在体系里**占住位置**，等真机验证驱动口径后直接生效。
+        // ⚠⚠ **双值 ⇒ 本轮不落库**（收缩压 + 舒张压装不下 `health_sample` 的标量形状）。
+        MetricClass.BLOOD_PRESSURE to ArbitrationRule(
+            metric = MetricClass.BLOOD_PRESSURE,
             strategy = ArbitrationStrategy.FALLBACK,
             sourcePreference = SourcePreference.WEARABLE_ONLY,
             switchDebounceMs = 120 * SECOND,

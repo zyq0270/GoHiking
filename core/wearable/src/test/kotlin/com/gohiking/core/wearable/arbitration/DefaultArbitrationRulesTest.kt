@@ -64,7 +64,7 @@ class DefaultArbitrationRulesTest {
         assertNull(rule.strategy.fusionMethod)
     }
 
-    // ------------------------------------------------------- R3 · 体温 / 压力 / 睡眠
+    // ------------------------------------------------------- R3 · 体温 / 压力 / 血压 / 睡眠
 
     @Test
     fun `R3 体温 FALLBACK 设备 60s 掉线 120s 锁定 融合总闸开`() {
@@ -90,6 +90,34 @@ class DefaultArbitrationRulesTest {
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
         assertNull(rule.strategy.fusionMethod)
+    }
+
+    @Test
+    fun `R3 血压 FALLBACK 设备 120s 掉线 300s 锁定 融合总闸开`() {
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.BLOOD_PRESSURE)
+
+        // ⚠ 血压是「低频 + 按需测量」的生理量 ⇒ **逐项照抄压力（STRESS）那一行**（不自创）
+        assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
+        assertEquals(SourcePreference.WEARABLE_ONLY, rule.sourcePreference)
+        assertEquals(120_000L, rule.switchDebounceMs)
+        assertEquals(300_000L, rule.minHoldMs)
+        assertFalse(rule.freezeOnFirstValid)
+        assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
+    }
+
+    @Test
+    fun `血压的缺省规则与压力同形`() {
+        // ⚠⚠ 血压**照抄**压力那一行 ⇒ 逐项比对（防将来两边漂移）
+        val stress = DefaultArbitrationRules.ruleFor(MetricClass.STRESS)
+        val bloodPressure = DefaultArbitrationRules.ruleFor(MetricClass.BLOOD_PRESSURE)
+
+        assertEquals(stress.strategy, bloodPressure.strategy)
+        assertEquals(stress.sourcePreference, bloodPressure.sourcePreference)
+        assertEquals(stress.switchDebounceMs, bloodPressure.switchDebounceMs)
+        assertEquals(stress.minHoldMs, bloodPressure.minHoldMs)
+        assertEquals(stress.freezeOnFirstValid, bloodPressure.freezeOnFirstValid)
+        assertEquals(stress.fusionAllowed, bloodPressure.fusionAllowed)
     }
 
     @Test

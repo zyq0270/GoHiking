@@ -7,6 +7,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -33,7 +34,7 @@ import com.gohiking.core.wearable.arbitration.SourceKind
  *
  * ## 为什么清单本身不在这里
  *
- * ⚠ **「有哪些指标」只有一份口径** = 仲裁层的 [MetricClass]（**15 项**，已实现）。
+ * ⚠ **「有哪些指标」只有一份口径** = 仲裁层的 [MetricClass]（**16 项**，已实现）。
  * 本文件**不另写一份清单**，只给每个指标补上「界面怎么显示」的元数据：
  * 显示名 / 单位 / 图标 / 分类。
  * ⇒ 想知道界面会列出哪些指标，遍历 `MetricClass.entries` 即可（顺序 = 声明顺序 = PRD 表格顺序）。
@@ -54,10 +55,10 @@ import com.gohiking.core.wearable.arbitration.SourceKind
 /**
  * 指标分类（PRD §6.11.6 指标全集表的类别）。
  *
- * 只用于**分节标题**（让 15 项指标在长列表里可扫读），不改变指标的顺序。
+ * 只用于**分节标题**（让 16 项指标在长列表里可扫读），不改变指标的顺序。
  */
 enum class WearMetricGroup {
-    /** 生理量：心率 / 血氧 / 体温 / 压力。 */
+    /** 生理量：心率 / 血氧 / 体温 / 压力 / 血压。 */
     PHYSIOLOGY,
 
     /** 睡眠。 */
@@ -80,6 +81,8 @@ val MetricClass.group: WearMetricGroup
         MetricClass.SPO2,
         MetricClass.TEMPERATURE,
         MetricClass.STRESS,
+        // ⚠ 血压也是**生理量** ⇒ 不新开分组（分组只用于分节标题，不改变指标顺序）
+        MetricClass.BLOOD_PRESSURE,
         -> WearMetricGroup.PHYSIOLOGY
 
         MetricClass.SLEEP -> WearMetricGroup.SLEEP
@@ -118,6 +121,7 @@ fun MetricClass.labelRes(): Int = when (this) {
     MetricClass.SPO2 -> CoreR.string.wear_metric_spo2
     MetricClass.TEMPERATURE -> CoreR.string.wear_metric_temperature
     MetricClass.STRESS -> CoreR.string.wear_metric_stress
+    MetricClass.BLOOD_PRESSURE -> CoreR.string.wear_metric_blood_pressure
     MetricClass.SLEEP -> CoreR.string.wear_metric_sleep
     MetricClass.BATTERY -> CoreR.string.wear_metric_battery
     MetricClass.DEVICE_INFO -> CoreR.string.wear_device_info_section
@@ -151,6 +155,8 @@ fun MetricClass.unitRes(): Int? = when (this) {
     MetricClass.STEPS -> CoreR.string.wear_unit_steps
     MetricClass.DISTANCE -> CoreR.string.wear_unit_meters
     MetricClass.CALORIES -> CoreR.string.wear_unit_kcal
+    // ⚠ 血压单位是 **mmHg**（⚠ **不是** `%` —— 那是血氧的百分比）
+    MetricClass.BLOOD_PRESSURE -> CoreR.string.wear_unit_mmhg
     MetricClass.STRESS,
     MetricClass.SLEEP,
     MetricClass.DEVICE_INFO,
@@ -167,6 +173,8 @@ fun MetricClass.metricIcon(): ImageVector = when (this) {
     MetricClass.SPO2 -> Icons.Filled.Air
     MetricClass.TEMPERATURE -> Icons.Filled.Thermostat
     MetricClass.STRESS -> Icons.Filled.SelfImprovement
+    // ⚠ 血压用**实心心形**（与心率的「心 + 脉搏线」[MonitorHeart] 区分开 ⇒ 读屏能分辨）
+    MetricClass.BLOOD_PRESSURE -> Icons.Filled.Favorite
     MetricClass.SLEEP -> Icons.Filled.Bedtime
     MetricClass.BATTERY -> Icons.Filled.BatteryFull
     MetricClass.DEVICE_INFO -> Icons.Filled.Info

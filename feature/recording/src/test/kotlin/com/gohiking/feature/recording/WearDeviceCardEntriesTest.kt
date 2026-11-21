@@ -5,6 +5,7 @@ import com.gohiking.core.designsystem.component.wear.WearPhoneChannel
 import com.gohiking.core.designsystem.component.wear.wearPhoneSourceId
 import com.gohiking.core.wearable.arbitration.MetricClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -16,6 +17,9 @@ import org.junit.Test
  * - 指标卡**逐项列出全集指标**（审查修复：SPC-7-09 —— **不再有「隐藏项」**；
  *   同一屏两份同样的数是**布局问题**，不靠隐藏数据解决）；
  * - 手机侧的候选**照旧参与仲裁** —— 尤其步数：表没报步数时不能退化成「无数据」。
+ *
+ * ⚠ **血压与其它项同构**：本轮没有驱动产出 ⇒ 空条目 ⇒ **收进「N 项无数据」折叠行**
+ *   （可手动展开；⚠ 取不到就收起，绝不编数据）。
  */
 class WearDeviceCardEntriesTest {
 
@@ -42,7 +46,7 @@ class WearDeviceCardEntriesTest {
 
         val resolved = resolveCardEntries(device, phone)
 
-        // ⚠ **全集 15 项一项不少**（PRD F-WEAR-34：逐项列出全集指标）
+        // ⚠ **全集 16 项一项不少**（PRD F-WEAR-34：逐项列出全集指标）
         assertEquals(MetricClass.entries.size, resolved.size)
         assertEquals(MetricClass.entries.toSet(), resolved.map { it.metric }.toSet())
         // ⚠ recstats 已经展示过的那几项**照样列在卡里**（不再被隐藏）
@@ -65,6 +69,19 @@ class WearDeviceCardEntriesTest {
         val resolved = resolveCardEntries(emptyList(), emptyList())
         assertEquals(MetricClass.entries.size, resolved.size)
         assertEquals(MetricClass.entries.toSet(), resolved.map { it.metric }.toSet())
+    }
+
+    @Test
+    fun `血压本轮取不到数据因此落进折叠行`() {
+        // ⚠⚠ 所有者口径：血压**要进折叠行** ⇒ 条目**照常生成**，`value == null`
+        //   ⇒ `hasData == false` ⇒ 卡片的 `partition { it.hasData }`
+        //   ⇒ **自动落进「N 项无数据」折叠行**（⚠ 取不到就收起，绝不编数据）。
+        val resolved = resolveCardEntries(emptyList(), emptyList())
+
+        val bloodPressure = entryOf(resolved, MetricClass.BLOOD_PRESSURE)
+        assertNotNull("血压应当照常生成条目（进折叠行）", bloodPressure)
+        assertNull(bloodPressure?.value)
+        assertFalse(bloodPressure?.hasData == true)
     }
 
     @Test

@@ -814,6 +814,8 @@
     <!-- 指标全集与「数据来源」（PRD §6.11.6 / F-WEAR-34） -->
     <string name="wear_metric_temperature">体温</string>
     <string name="wear_metric_stress">压力</string>
+    <!-- 血压（双值：收缩压 + 舒张压）。⚠ 本轮没有驱动能产出 ⇒ 该项恒「无数据」⇒ 收起。 -->
+    <string name="wear_metric_blood_pressure">血压</string>
     <string name="wear_metric_sleep">睡眠</string>
     <string name="wear_metric_pressure">气压</string>
     <string name="wear_metric_group_physiology">生理量</string>
@@ -823,6 +825,8 @@
     <string name="wear_metric_group_derived">派生量</string>
     <string name="wear_unit_celsius">°C</string>
     <string name="wear_unit_hpa">hPa</string>
+    <!-- 血压单位：⚠ **不是** %（那是血氧的百分比）⇒ 必须是 mmHg（毫米汞柱）。 -->
+    <string name="wear_unit_mmhg">mmHg</string>
     <string name="wear_unit_steps">步</string>
 
     <!-- 活动距离 / 活动卡路里（PRD F-WEAR-46/47，2026-11-19 所有者裁定纳入设备能力）。
@@ -848,6 +852,19 @@
     <string name="wear_metric_fold_no_data">%1$d 项无数据</string>
     <string name="wear_metric_fold_expand_cd">展开这 %1$d 项无数据的指标</string>
     <string name="wear_metric_fold_collapse_cd">收起这 %1$d 项无数据的指标</string>
+
+    <!-- 扫描附近设备（PRD F-WEAR-66 / D-142）：⚠ 广播名与 MAC 尾号每次都变 ⇒ 一律不显示 ⇒ 只显示型号名 + 信号强度档位。 -->
+    <string name="wear_scan_button">扫描附近设备</string>
+    <string name="wear_scan_running">正在扫描…</string>
+    <string name="wear_scan_section_title">附近设备</string>
+    <string name="wear_scan_count">附近 %1$d 台</string>
+    <string name="wear_scan_signal_strong">信号强</string>
+    <string name="wear_scan_signal_medium">信号中</string>
+    <string name="wear_scan_signal_weak">信号弱</string>
+    <string name="wear_scan_permission_missing">需要「附近设备」权限才能扫描</string>
+    <string name="wear_scan_permission_rationale">Android 要求「附近设备」权限才能发现蓝牙设备；拒绝后仍可使用已配对的设备。</string>
+    <string name="wear_scan_failed">扫描失败：%1$s</string>
+    <string name="wear_scan_empty">附近没扫到设备。确认戒指已唤醒并靠近手机。</string>
     <!-- 隐私（§9.6）：两个开关是两个维度 -->
     <string name="wear_privacy_group">隐私</string>
     <string name="wear_privacy_collect">采集健康数据</string>

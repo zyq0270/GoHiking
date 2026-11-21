@@ -49,6 +49,13 @@ class CapabilityMetricsTest {
     }
 
     @Test
+    fun `血压映射到血压数据类且往返自洽`() {
+        // ⚠ 血压**进指标体系**（所有者裁定）⇒ 映射**保留**（⚠ 本轮无产出 ⇒ 恒收起）
+        assertEquals(MetricClass.BLOOD_PRESSURE, HealthCapability.BLOOD_PRESSURE.toMetricClass())
+        assertEquals(HealthCapability.BLOOD_PRESSURE, MetricClass.BLOOD_PRESSURE.toHealthCapability())
+    }
+
+    @Test
     fun `电量与设备信息映射到设备属性数据类`() {
         assertEquals(MetricClass.BATTERY, HealthCapability.BATTERY.toMetricClass())
         assertEquals(MetricClass.DEVICE_INFO, HealthCapability.DEVICE_INFO.toMetricClass())
@@ -110,9 +117,22 @@ class CapabilityMetricsTest {
             MetricClass.STEPS,
             MetricClass.BATTERY,
             MetricClass.DEVICE_INFO,
+            MetricClass.BLOOD_PRESSURE,
         ).map { it.deviceChannel }
         assertTrue(channels.none { it == null })
         assertEquals(channels.size, channels.toSet().size)
+    }
+
+    @Test
+    fun `血压有独立通道不与别的量共用`() {
+        val channel = MetricClass.BLOOD_PRESSURE.deviceChannel
+        assertNotNull(channel)
+        assertEquals("blood-pressure", channel)
+        // ⚠⚠ channel 是 wire 串的第四段 ⇒ 与别的量共用 ⇒ 同一台设备的两种量会被并成同一个来源
+        val others = MetricClass.entries
+            .filter { it != MetricClass.BLOOD_PRESSURE }
+            .mapNotNull { it.deviceChannel }
+        assertFalse(others.contains(channel))
     }
 
     @Test

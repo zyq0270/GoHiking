@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
@@ -73,6 +74,8 @@ fun HealthCapability.capabilityIcon(): ImageVector = when (this) {
     HealthCapability.STEPS -> Icons.AutoMirrored.Filled.DirectionsWalk
     HealthCapability.DISTANCE -> Icons.Filled.Straighten
     HealthCapability.CALORIES -> Icons.Filled.LocalFireDepartment
+    // ⚠ 血压用**实心心形**（与心率的「心 + 脉搏线」[MonitorHeart] 区分开 ⇒ 一眼能分辨）
+    HealthCapability.BLOOD_PRESSURE -> Icons.Filled.Favorite
     HealthCapability.UNKNOWN -> Icons.Filled.Info
 }
 
