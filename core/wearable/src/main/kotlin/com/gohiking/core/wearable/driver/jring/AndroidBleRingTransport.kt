@@ -10,6 +10,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import com.gohiking.core.wearable.driver.ble.BleWriteType
+import com.gohiking.core.wearable.driver.ble.resolveWriteType
 import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.channels.BufferOverflow
@@ -30,6 +32,20 @@ import kotlin.coroutines.resume
  *    [connect] 里 `connectGatt`，断开时 `close()` 掉）。
  * 2. **权限被撤销时抛 `SecurityException`，且发生在 connect / write 运行时** ⇒ 每个 BLE 入口都兜。
  * 3. **回调落在 binder 线程** ⇒ 解析与状态迁移必须切到协程（解析在 session 侧用 `flowOn`）。
+ *
+ * ## 为什么本层不迁到通用 BLE 层（`driver/ble`）
+ *
+ * 官方口径是**两层并存**：通用层 `driver/ble`（厂商无关的 GATT 客户端）与本层
+ * （JRing 私有协议的实现）**各自独立演进**；把 JRing 迁到通用层是**后续的独立步骤**
+ * （牵涉协议字节的归属、连接生命周期语义、驱动层契约等），**不在本次改动范围内**。
+ * ⇒ 本次**只补洞**（写类型硬编码），**不动结构**：不重构、不改类名、不改调用方契约。
+ *
+ * ## 写类型（本次修的洞）
+ *
+ * 本层**不走**通用层 ⇒ 写类型必须**自己**按**特征自身属性**解析，**不能**写死
+ * `WRITE_TYPE_DEFAULT`（详见 [writeFrame] 与 [resolveWriteType]）。
+ * **行为边界**：默认路径（特征支持 `PROPERTY_WRITE`(0x08) ⇒ 有响应写）**零行为变化**；
+ * 只有「特征**仅**支持无响应写」与「特征**完全**不可写」两种情况与改前不同。
  *
  * @property context 应用上下文（只用来拿 [BluetoothManager] 与建 GATT 连接）。
  * @property device 目标设备。
@@ -120,32 +136,76 @@ class AndroidBleRingTransport(
      * ⚠ Android 13（API 33）把 `writeCharacteristic(char, byte[], int)` 的返回类型
      * 从 `boolean` 改成了 `int`（状态码）⇒ 同一个方法描述符在旧系统上不存在 ⇒
      * **API 33 以下必须走旧的 1 参重载**，否则 `NoSuchMethodError`。
+     *
+     * ⚠ **写类型不能写死**（本次修的洞）：Android 的写特征值**不会**替调用方挑写类型
+     * ⇒ 必须按**特征自身属性**解析（[resolveWriteType]，与通用 BLE 层**同一口径**）：
+     * - 特征支持 `PROPERTY_WRITE`(0x08) ⇒ **有响应写**（**与改前逐位相同** ⇒ 默认路径零行为变化）；
+     * - 特征**只**支持 `PROPERTY_WRITE_NO_RESPONSE`(0x04) ⇒ **降级**成无响应写
+     *   （**这就是要修的洞**：只支持无响应写的特征，写必失败）；
+     * - 两种写**都不**支持 ⇒ 特征**不可写** ⇒ **返回 false**（**不抛异常**）。
+     *
+     * @param gatt 当前 GATT 连接。
+     * @param characteristic 写特征值。
+     * @param frame 要写入的字节。
+     * @return 写是否被系统接受（特征不可写时为 `false`）。
      */
     private fun writeFrame(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         frame: ByteArray,
-    ): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        gatt.writeCharacteristic(
-            characteristic,
-            frame,
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
-        ) == BluetoothStatusCodes.SUCCESS
-    } else {
-        writeFrameLegacy(gatt, characteristic, frame)
+    ): Boolean {
+        val writeType = resolveWriteType(BleWriteType.WITH_RESPONSE, characteristic.properties)
+        if (writeType == null) {
+            // ⚠ 特征不可写 ⇒ 直接失败（**不抛异常**，让上层按「写失败」处理）
+            Timber.w(
+                "写特征不可写（既不支持有响应写也不支持无响应写）：uuid=%s properties=0x%02X",
+                characteristic.uuid,
+                characteristic.properties,
+            )
+            return false
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeCharacteristic(
+                characteristic,
+                frame,
+                writeType.toAndroidWriteType(),
+            ) == BluetoothStatusCodes.SUCCESS
+        } else {
+            writeFrameLegacy(gatt, characteristic, frame, writeType)
+        }
     }
 
-    /** Android 12 及以下：先把值塞进特征值，再调 1 参重载（都是已废弃 API，仅旧系统可用）。 */
+    /**
+     * Android 12 及以下：先把值塞进特征值，再调 1 参重载（都是已废弃 API，仅旧系统可用）。
+     *
+     * ⚠ 1 参重载**没有写类型参数** ⇒ 写类型**只能**由 `characteristic.writeType` 给出
+     * ⇒ 这里**必须**按解析结果设置，否则**只支持无响应写**的特征写必失败。
+     *
+     * @param writeType **已按特征属性解析好**的写类型（[resolveWriteType] 的结果）。
+     */
     @Suppress("DEPRECATION")
     @SuppressLint("Deprecated")
     private fun writeFrameLegacy(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         frame: ByteArray,
+        writeType: BleWriteType,
     ): Boolean {
-        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        characteristic.writeType = writeType.toAndroidWriteType()
         characteristic.setValue(frame)
         return gatt.writeCharacteristic(characteristic)
+    }
+
+    /**
+     * 把 [BleWriteType] 映射成 **Android 的写类型常量**（两条 API 分支共用同一口径）。
+     *
+     * ⚠ `WRITE_TYPE_DEFAULT`(2) 在 Android 侧就是「**有响应写**」，
+     * `WRITE_TYPE_NO_RESPONSE`(4) 才是「**无响应写**」—— 两者**不等价**，
+     * 对**只支持无响应写**的特征必须用后者。
+     */
+    private fun BleWriteType.toAndroidWriteType(): Int = when (this) {
+        BleWriteType.WITH_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        BleWriteType.WITHOUT_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
     }
 
     override fun incoming(): Flow<ByteArray> = frames.asSharedFlow()

@@ -127,10 +127,22 @@ class AndroidBleGattClient(
     override suspend fun write(spec: BleCharacteristicSpec, value: ByteArray): Boolean {
         val gatt = gattRef.get() ?: return false
         val characteristic = findCharacteristic(gatt, spec) ?: return false
+        // ⚠ 写类型必须**按特征自身的属性**来定（见 [resolveWriteType]）：
+        // 写死「有响应写」遇到**只支持无响应写**的特征 ⇒ **写必失败**（本次修的洞）。
+        val writeType = resolveWriteType(spec.writeType, characteristic.properties)
+        if (writeType == null) {
+            // 特征不可写 ⇒ 写失败（**不抛异常**，与「找不到特征」的降级语义一致）
+            Timber.w(
+                "特征不可写，写入被拒：uuid=%s properties=0x%s",
+                characteristic.uuid,
+                characteristic.properties.toString(16),
+            )
+            return false
+        }
         return try {
             suspendCancellableCoroutine { continuation ->
                 pendingWrite.set(continuation)
-                val accepted = writeValue(gatt, characteristic, value)
+                val accepted = writeValue(gatt, characteristic, value, writeType)
                 if (!accepted) {
                     pendingWrite.compareAndSet(continuation, null)
                     continuation.resume(false)
@@ -333,11 +345,15 @@ class AndroidBleGattClient(
      * 内层的 `Build.VERSION.SDK_INT` **直接比较是 lint 可识别的版本守卫** ——
      * lint 的 `NewApi` / `InlinedApi` 检查**看不穿普通函数调用**（本模块
      * `warningsAsErrors = true`，判红即失败）⇒ 没有这层直接比较就会红。
+     *
+     * @param writeType **实际生效**的写类型（已由 [resolveWriteType] 按特征属性解析好）——
+     *   ⚠ 两条 API 分支**都必须**用它，漏一条 ⇒ 该系统上写入必失败。
      */
     private fun writeValue(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
+        writeType: BleWriteType,
     ): Boolean {
         val strategy = BleApiLevel.writeStrategy(Build.VERSION.SDK_INT)
         if (strategy == BleWriteStrategy.MODERN_STATUS_CODE) {
@@ -348,24 +364,42 @@ class AndroidBleGattClient(
                 return gatt.writeCharacteristic(
                     characteristic,
                     value,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                    writeType.toAndroidWriteType(),
                 ) == BluetoothStatusCodes.SUCCESS
             }
         }
-        return writeValueLegacy(gatt, characteristic, value)
+        return writeValueLegacy(gatt, characteristic, value, writeType)
     }
 
-    /** Android 12 及以下：先把值塞进特征值，再调 1 参重载（都是已废弃 API，仅旧系统可用）。 */
+    /**
+     * Android 12 及以下：先把值塞进特征值，再调 1 参重载（都是已废弃 API，仅旧系统可用）。
+     *
+     * ⚠ 1 参重载**没有写类型参数** ⇒ 写类型只能由 `characteristic.writeType` 给出
+     * ⇒ 这里**必须**按解析结果设置，否则**只支持无响应写**的特征写必失败。
+     */
     @Suppress("DEPRECATION")
     @SuppressLint("Deprecated")
     private fun writeValueLegacy(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
+        writeType: BleWriteType,
     ): Boolean {
-        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        characteristic.writeType = writeType.toAndroidWriteType()
         characteristic.setValue(value)
         return gatt.writeCharacteristic(characteristic)
+    }
+
+    /**
+     * 把 [BleWriteType] 映射成 **Android 的写类型常量**（两条 API 分支共用同一口径）。
+     *
+     * ⚠ `WRITE_TYPE_DEFAULT`(2) 在 Android 侧就是「**有响应写**」，
+     * `WRITE_TYPE_NO_RESPONSE`(4) 才是「**无响应写**」—— 两者**不等价**，
+     * 对**只支持无响应写**的特征必须用后者。
+     */
+    private fun BleWriteType.toAndroidWriteType(): Int = when (this) {
+        BleWriteType.WITH_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        BleWriteType.WITHOUT_RESPONSE -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
     }
 
     /**
@@ -549,4 +583,45 @@ class AndroidBleGattClient(
         /** 旧系统上 CCC 描述符的十六进制值（开通知）。 */
         const val CCC_ENABLE_NOTIFICATION_HEX: String = "0100"
     }
+}
+
+/**
+ * 解析**实际生效**的写类型（**纯函数** ⇒ 可 JVM 单测，不碰 Android）。
+ *
+ * ## 为什么必须有这个函数
+ *
+ * Android 的写特征值**不会**替调用方挑写类型：写类型要么由
+ * `writeCharacteristic(char, byte[], int)` 的第三个参数显式给出（API 33+），
+ * 要么由 `characteristic.writeType` 给出（API 32 及以下）⇒ **通用层必须自己选**。
+ * 而厂商 SDK（旧 API `gatt.writeCharacteristic(char)`）是**按特征自身属性自动选**的
+ * ⇒ 通用层若把写类型写死成「有响应写」，遇到**只支持无响应写**的特征就**必失败**。
+ *
+ * ## 规则（**行为契约**）
+ *
+ * 1. 特征**既不支持** `PROPERTY_WRITE`(0x08) **也不支持** `PROPERTY_WRITE_NO_RESPONSE`(0x04)
+ *    ⇒ 返回 **null**（该特征不可写；调用方应「写失败返回 false」，**不抛异常**）。
+ * 2. 调用方**显式**要 [BleWriteType.WITHOUT_RESPONSE] 且特征支持它 ⇒ 用 `WITHOUT_RESPONSE`。
+ * 3. 特征支持 `PROPERTY_WRITE`(0x08) ⇒ 用 [BleWriteType.WITH_RESPONSE]
+ *    （**默认路径**：与「写死有响应写」的旧行为一致 ⇒ 现有驱动**零行为变化**）。
+ * 4. 特征**只**支持 `PROPERTY_WRITE_NO_RESPONSE`(0x04) ⇒ **降级**用 `WITHOUT_RESPONSE`
+ *    （**这就是本次修的洞**：只支持无响应写的特征，写必失败）。
+ *
+ * @param specWriteType 调用方**希望**用的写类型（[BleCharacteristicSpec.writeType]）。
+ * @param characteristicProperties 特征自身的属性标志位（见 [BleGattProperties]）。
+ * @return 实际生效的写类型；**null 表示该特征不可写**。
+ */
+fun resolveWriteType(specWriteType: BleWriteType, characteristicProperties: Int): BleWriteType? {
+    val supportsWrite = characteristicProperties and BleGattProperties.WRITE != 0
+    val supportsWriteNoResponse =
+        characteristicProperties and BleGattProperties.WRITE_NO_RESPONSE != 0
+    // 规则 ①：两种写都不支持 ⇒ 不可写
+    if (!supportsWrite && !supportsWriteNoResponse) return null
+    // 规则 ②：调用方显式要无响应写且特征支持 ⇒ 照办（优先于规则 ③）
+    if (specWriteType == BleWriteType.WITHOUT_RESPONSE && supportsWriteNoResponse) {
+        return BleWriteType.WITHOUT_RESPONSE
+    }
+    // 规则 ③：特征支持有响应写 ⇒ 用有响应写（默认路径）
+    if (supportsWrite) return BleWriteType.WITH_RESPONSE
+    // 规则 ④：只剩无响应写 ⇒ 降级用无响应写
+    return BleWriteType.WITHOUT_RESPONSE
 }
