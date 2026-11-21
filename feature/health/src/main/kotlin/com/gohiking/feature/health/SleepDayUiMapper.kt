@@ -2,6 +2,8 @@ package com.gohiking.feature.health
 
 import com.gohiking.core.data.repository.SleepNightRecord
 import com.gohiking.core.wearable.domain.SleepNights
+import com.gohiking.core.wearable.domain.SleepSegment
+import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.domain.mergeSleepNights
 import java.time.LocalDate
 
@@ -94,6 +96,9 @@ fun sleepLocalMidnightMsOf(date: LocalDate, tzOffsetMinutes: Int): Long =
  *   ⇒ ⇒ **必须与图的域逐字一致**（⚠ 不许「右端标 07:05 而图延伸到 14:00」）；
  * - ⚠ **时区偏移** ⇒ **拥有窗口首段的那个夜**自己的偏移（⚠ 历史不被改时区篡改）
  *   ⇒ ⚠ 找不到就取窗口内第一条记录的偏移。
+ * - ⚠⚠ **可产阶段并集** ⇒ **融合前**按**贡献来源**求并集（⚠ 见 [sleepProducibleStagesOf]）
+ *   ⇒ ⇒ 图例据此决定「**哪一档不可得**」（⚠ 产不出**且这一晚也没出现** ⇒
+ *   ⇒ ⇒ **置灰 +「（不可得）」**；⚠ **数据优先** ⇒ 这一晚真出现了 ⇒ 也不灰）。
  *
  * ## ⚠⚠ 没有任何分量归 D ⇒ 返回 **`null`**（⇒ 界面走现有的**空态**）。
  *
@@ -143,6 +148,9 @@ fun sleepDayUiModelOfWindow(
     //   ⇒ ⚠ 历史不被改时区篡改（⚠ 归属判定用当前偏移、渲染用那一夜的偏移 —— 两件事）
     val tzOffsetMinutes = sleepTzOffsetMinutesOf(records)
 
+    // ⚠⚠ ⑦ **来源可产阶段并集**（⚠ **必须在融合前**算 ⇒ 见 [sleepProducibleStagesOf]）
+    val producibleStages = sleepProducibleStagesOf(records, segments)
+
     return SleepDayUiModel(
         segments = segments.map { segment ->
             SleepSegmentUi(
@@ -157,7 +165,50 @@ fun sleepDayUiModelOfWindow(
         wakeUpAtMs = wakeUpAtMs,
         totalSleepDurationMs = totalSleepMs,
         tzOffsetMinutes = tzOffsetMinutes,
+        producibleStages = producibleStages,
     )
+}
+
+/**
+ * **这一页的「来源可产阶段并集」**（⚠ **能力**；⚠ 供图例决定「列哪几档」）。
+ *
+ * ## ⚠⚠⚠ 为什么**必须在融合前**算（⚠⚠ **这一条是本轮的关键**）
+ *
+ * - ⚠⚠ **融合会把夜级 `sourceId` 换成 `FUSED`**（见 `domain.SleepNightMerger` 的 I7）
+ *   ⇒ ⇒ **融合后再查表 ⇒ 厂商段 = `fused` ⇒ 查不到 ⇒ 「未知」**
+ *   ⇒ ⇒ **fail-safe 会把「清醒」漏回来**（⚠ 未知 ⇒ 视为四档全可产 ⇒ 清醒被列出来）
+ *   ⇒ ⇒ ⚠⚠ **这正是必须提前算的理由**；
+ * - ⇒ ⇒ 本函数吃的是**融合前**的 [records]（⚠ 每条记录还带着**自己那个来源**的 `sourceId`）
+ *   ⇒ ⇒ **纯数据搬运**（⚠ 不改任何仲裁 / 融合规则）。
+ *
+ * ## ⚠ 并集 = **这一页任何来源能不能给这一档**
+ *
+ * - ⚠ 取**贡献了这一夜的段**的那些记录（⚠ 时间上与这一夜重叠 ⇒ ⇒ 融合时它们进了同一个分量）
+ *   ⇒ ⇒ **并集** = 它们各自的可产集合之并；
+ * - ⚠ **未知来源 ⇒ 整页按「四档全可产」处理**（fail-safe ⇒ **一档都不灰**）
+ *   ⇒ ⇒ 理由：**判「不可得」是有损的**（灰掉一档 ⇒ 用户以为那档不存在）。
+ *
+ * @param records 窗口内读到的**所有**记录（⚠ **融合前**）。
+ * @param ownedSegments 归到这一页的那些段（⚠ 用来圈出「贡献者」）。
+ * @return 可产阶段并集（⚠ **四档全可产** = 未知来源时的 fail-safe 兜底）。
+ */
+private fun sleepProducibleStagesOf(
+    records: List<SleepNightRecord>,
+    ownedSegments: List<SleepSegment>,
+): Set<SleepStage> {
+    val startMs = ownedSegments.minOfOrNull { it.startMs }
+    val endMs = ownedSegments.maxOfOrNull { it.endMs }
+    val contributing = if (startMs != null && endMs != null) {
+        records.filter { record ->
+            record.night.segments.any { it.endMs > startMs && it.startMs < endMs }
+        }
+    } else {
+        records
+    }
+    val supports = contributing.map { it.stageSupport }
+    // ⚠⚠ **未知来源（`null`）⇒ fail-safe ⇒ 四档全可产**（⚠ **不许**据此删档）
+    if (supports.isEmpty() || supports.any { it == null }) return SleepStage.entries.toSet()
+    return supports.filterNotNull().flatMap { it.producibleStages }.toSet()
 }
 
 /**

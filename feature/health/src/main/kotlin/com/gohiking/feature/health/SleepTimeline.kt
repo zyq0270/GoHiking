@@ -115,7 +115,7 @@ val SLEEP_STAGE_TOP_DOWN_ORDER: List<SleepStage> = listOf(
  * ## ⚠⚠ 为什么阶段可空（PRD `F-WEAR-44` ㉔ / v1.63）
  *
  * 统一睡眠结构必须**同时容纳**：
- * - **智能戒指**：有阶段（深睡 / 浅睡 / REM / 清醒）；
+ * - **智能戒指**：有阶段（LuckRing = 深睡 / 浅睡 / 快速眼动；旧款 JRing = 深睡 / 浅睡 / 清醒）；
  * - **华为表**：**只有区间、没有阶段** —— 阶段判定在官方闭源 `libCPC.so` 里
  *   （【实证】见 `core/wearable/.../huawei/sleep/HuaweiSleepState.kt` 的 KDoc）⇒ **我们拿不到**。
  *
@@ -163,6 +163,24 @@ data class SleepSegmentUi(
  *   ⇒ ⇒ **左端标注用入睡那一段自己的偏移**、**右端标注用醒来那一段自己的偏移**
  *   ⇒ ⚠ null ⇒ 退回 [tzOffsetMinutes]。
  * @property wakeUpTzOffsetMinutes **醒来那一段所属「那一夜」的偏移**（分钟）；⚠ 同上。
+ * @property producibleStages **这一页的来源「产得出」哪些阶段**（⚠ **能力**；⚠ 默认 = **四档全可产**）。
+ *
+ *   ## ⚠⚠ 它决定「**哪一档置灰**」（⚠ **不是**决定「列哪几档」）
+ *
+ *   - ⚠⚠ **图例恒列四档**（睡眠阶段是**标准数据类别** ⇒ 一个都不删）
+ *     ⇒ ⇒ **产不出的**那一档 ⇒ **置灰 + 「（不可得）」**（⚠ **不是**不列）；
+ *   - ⚠ **产得出 ⇒ 不灰**（⚠ LuckRing 产得出 REM ⇒ 某一晚没有 REM 段 ⇒ **也不灰**
+ *     ⇒ ⇒ 「这一晚没有某档」是**信息**，不是「产不出」）；
+ *   - ⚠⚠ **这一晚真出现了 ⇒ 也不灰**（⚠ **数据优先** ⇒ 能力声明属推断
+ *     ⇒ ⇒ **不许拿推断的声明去藏真实数据**）；
+ *   - ⚠⚠ 默认值 = **四档全可产**（= fail-safe）⇒ ⇒ **未知来源 ⇒ 一档都不灰**
+ *     ⇒ ⇒ 理由：查不到声明 ⇒ **不作任何断言**（⚠ 灰掉一档是**有损**的）。
+ *
+ *   ## ⚠⚠ 能力 ≠ 这一晚有什么
+ *
+ *   - ⚠ **能力** = 这个**来源**产得出哪些档（例：表侧产不出 REM）；
+ *   - ⚠ **这一晚** = 昨晚**实际**出现了哪些档（例：昨晚没醒 ⇒ 没有 AWAKE 段）；
+ *   - ⇒ ⇒ 「不可得」**只看能力**（⚠ **不按当晚数据裁**）。
  *
  * ## ⚠⚠ 为什么时区偏移要**跟着一夜走**（而不是用系统当前时区）
  *
@@ -180,6 +198,7 @@ data class SleepDayUiModel(
     val tzOffsetMinutes: Int? = null,
     val fallAsleepTzOffsetMinutes: Int? = null,
     val wakeUpTzOffsetMinutes: Int? = null,
+    val producibleStages: Set<SleepStage> = SleepStage.entries.toSet(),
 )
 
 /**
@@ -488,7 +507,7 @@ data class SleepDurationParts(
 )
 
 /**
- * **每个阶段的泳道权重**（⚠ 「清醒」是固定的一根细条；其余按权重分剩下的高度）。
+ * **每个阶段的泳道权重**（⚠ 「清醒」是**固定的一根细条**；其余按权重分剩下的高度）。
  *
  * | 阶段 | 权重 | 说明 |
  * |---|---|---|
@@ -496,6 +515,9 @@ data class SleepDurationParts(
  * | 浅睡 | 15 | 中间层 |
  * | 快速眼动 | 15 | ⚠ **只在数据里真有 REM 时才占一层**（见 [sleepDrawnLanesOf]） |
  * | 深睡 | 20 | 最底下、最厚（视觉重心压住底边） |
+ *
+ * ⚠⚠ **固定层 = 清醒 / 浅睡 / 深睡**（⚠ 这三层**永远占位** ⇒ 形状稳定）
+ * ⇒ ⇒ **快速眼动**是唯一**按数据**决定要不要占一层的（见 [sleepDrawnLanesOf]）。
  */
 val SLEEP_LANE_WEIGHTS: Map<SleepStage, Float> = mapOf(
     SleepStage.AWAKE to 6f,
@@ -505,15 +527,21 @@ val SLEEP_LANE_WEIGHTS: Map<SleepStage, Float> = mapOf(
 )
 
 /**
- * **纯函数：这一晚要画哪几条泳道**（⚠ **由数据决定** ⇒ 将来有 REM 源就自动多一层）。
+ * **纯函数：这一晚要画哪几条泳道**（⚠ **REM 由数据决定** ⇒ 将来有 REM 源就自动多一层）。
  *
- * ## ⚠⚠⚠ 为什么 **REM 泳道默认不画**（所有者裁定 2026-11-20）
+ * ## ⭐ 口径（所有者裁定 2026-11-21）
  *
- * 「**保留四档，REM 置灰标不可得**」+「阶梯图**不画 REM 泳道**」
- * ⇒ ⇒ 理由：**我们与戒指现在都产不出 REM**（阶段由我们自己的文件标定 ⇒ 没有 REM 这档）
- * ⇒ ⇒ 所以图上**不预留**那条空层（⚠ 预留一条永远空的层 = 白占地方）。
+ * | 阶段 | 画不画 | 理由 |
+ * |---|---|---|
+ * | **清醒 / 浅睡 / 深睡** | **固定画** | 形状稳定 ⇒ 换一天看，图的形状不会忽高忽低 |
+ * | **快速眼动** | **这一晚真有 REM 段才画** | 不预留空层（⚠ 预留一条永远空的层 = 白占地方） |
  *
- * ## ⚠⚠⚠ 但这条规则**不是写死的**（⇒ 将来有 REM 源时**自动点亮**）
+ * ## ⚠⚠ 为什么 **REM 泳道默认不画**
+ *
+ * 「阶梯图**不画 REM 泳道**」⇒ ⇒ 理由：**预留一条永远空的层 = 白占地方**
+ * ⇒ ⇒ **不预留**那条空层。
+ *
+ * ## ⚠⚠ 但这条规则**不是写死的**（⇒ 将来有 REM 源时**自动点亮**）
  *
  * ⇒ 只要**数据里出现了 REM 段** ⇒ REM 就**自动占一层**（图上出现、图例也点亮）
  * ⇒ ⇒ 判定完全来自**数据**（[segments] 里的阶段），不是常量开关。
@@ -529,6 +557,7 @@ val SLEEP_LANE_WEIGHTS: Map<SleepStage, Float> = mapOf(
 fun sleepDrawnLanesOf(segments: List<SleepSegmentUi>): List<SleepStage> {
     val present = segments.mapNotNull { it.stage }.toSet()
     val drawn = LinkedHashSet<SleepStage>()
+    // ⚠ **固定层**：清醒 / 浅睡 / 深睡（⚠ 形状稳定）
     drawn += SleepStage.AWAKE
     drawn += SleepStage.LIGHT
     drawn += SleepStage.DEEP
@@ -540,40 +569,57 @@ fun sleepDrawnLanesOf(segments: List<SleepSegmentUi>): List<SleepStage> {
 /**
  * **纯函数：哪些阶段「不可得」**（⇒ 图例里**置灰** + 文案标「不可得」）。
  *
- * ## ⚠⚠⚠ **只有 REM 参与判定**（所有者裁定 2026-11-20）
+ * ## ⭐ 判据公式（⚠ **能力 + 数据** ⇒ **数据优先**）
  *
- * - 「**没有 REM 段**」才是真正的**不可得** —— 表侧自算不出（闭源 `libCPC.so`）、
- *   戒指也不给 REM ⇒ ⇒ 没有 ⇒ **置灰 + 标「不可得」**；
- *   ⇒⇒ 数据里**有了** REM ⇒ **自动点亮**（⇒ 将来有 REM 源 ⇒ 这条规则自动生效，**不用改常量**）；
- * - ⚠⚠ **深睡 / 浅睡 / 清醒 三档永远上色**（**不参与**本判定）。
+ * ```
+ * 灰 = 四档 − ( 可产并集 ∪ 这一晚实际有的阶段 )
+ * ```
  *
- * ## ⚠⚠⚠ 为什么三档**不许**按数据判定（**别再改回去**）
+ * - ⚠ **可产 ⇒ 不灰**（⚠ **REM 同理**：LuckRing **产得出** REM
+ *   ⇒ ⇒ 某一晚没有 REM 段 ⇒ **也不灰**）
+ *   ⇒ ⇒ 理由：「**某一晚没有某档**」是**信息**（那晚没进那一档）⇒ **不是**「产不出」
+ *   ⇒ ⇒ 而「**产不出**」是**能力**上的事（见 `core/wearable/.../sleep/SleepStageSupport`）；
+ * - ⚠⚠ **这一晚真出现了 ⇒ 也不灰**（⚠ **数据优先** ⇒ 本条**不可省**）
+ *   ⇒ ⇒ 理由：⚠⚠ **能力声明本身是「推断」**（LuckRing 固件码表**尚未真机验证**、
+ *     华为标定**尚未落地**）⇒ ⇒ **不许拿推断的声明去藏真实数据**
+ *     ⇒ ⇒ 例：华为标定已落地但声明表还没更新 ⇒ 这一晚**真有** AWAKE 段
+ *     ⇒ ⇒ 那 AWAKE **不许被灰掉**（⚠ 灰掉 = **藏掉真实数据** = 编数据）；
+ * - ⚠⚠ **未知来源 ⇒ 一档都不灰**（fail-safe：查不到声明 ⇒ **不作任何断言**）。
  *
- * 曾经有一版是「数据里没有该阶段的段 ⇒ 那一档就不可得 ⇒ 置灰」
- * ⇒ ⇒ **副作用**：某一晚**没有中途清醒** ⇒ 「清醒」那一档也被置灰
- * ⇒ ⇒ **语义是错的**：
- * - 「**某一晚没有清醒段**」是**信息**（那晚全程没醒）⇒ ⇒ **不是「数据缺失」**
- *   ⇒ ⇒ 用户读作「那一晚没有清醒时段」，**不是**「缺数据」；
- * - 只有「**没有 REM 段**」才是**能力上的不可得**（我们产不出这一档）。
+ * ## ⚠⚠ 与旧口径的差别（⚠ 旧口径是「只有 REM 不可得」）
  *
- * ⇒ ⇒ **判据不是「有没有数据」，而是「这一档我们产不产得出」**
- * ⇒ ⇒ 而「产不出」目前**只对 REM 成立** ⇒ ⇒ 判定**只对 REM 生效**。
+ * - ⚠ 旧口径写死「**只有 REM** 参与判定」（因为那时**只有 REM** 产不出）；
+ * - ⇒ 现在判据是**能力 + 数据** ⇒ ⇒ 哪个来源产不出哪一档、**且这一晚也没出现**，
+ *   **那一档才不可得**（例：戒指夜 ⇒ 清醒不可得 ⇒ 清醒那一档**置灰 + 标「（不可得）」」）。
  *
- * @param segments 分段。
- * @return 不可得的阶段集合（⚠ **至多只有 REM** ⇒ 其余三档永远上色）。
+ * @param segments 分段（⚠ 整晚没有阶段 ⇒ 图例不列 ⇒ 这里也返回空；
+ *   ⚠ **这一晚实际有的阶段**也由它算 ⇒ ⇒ **数据优先**的那一环）。
+ * @param producibleStages **来源可产阶段并集**（⚠ **四档全可产** = 未知来源的 fail-safe 兜底）。
+ * @return 不可得的阶段集合（⚠ **空集** = 全部可得）。
  */
-fun sleepUnavailableStagesOf(segments: List<SleepSegmentUi>): Set<SleepStage> =
-    if (segments.none { it.stage == SleepStage.REM }) setOf(SleepStage.REM) else emptySet()
+fun sleepUnavailableStagesOf(
+    segments: List<SleepSegmentUi>,
+    producibleStages: Set<SleepStage> = SleepStage.entries.toSet(),
+): Set<SleepStage> {
+    // ⚠⚠ **整晚没有阶段 ⇒ 图例不列**（⚠ 既有降级形态不变）⇒ ⇒ 这里也不灰
+    if (sleepStageCoverageOf(segments) == SleepStageCoverage.NONE) return emptySet()
+    // ⚠⚠ **这一晚实际有的阶段**（⚠ `stage = null` 的段**不算**「有这一档」
+    //   ⇒ ⇒ 它是「没有阶段信息」，不是「这一档出现了」）
+    val present = segments.mapNotNull { it.stage }.toSet()
+    // ⚠ **能力 + 数据（数据优先）**：四档里「产不出」**且**「这一晚也没出现」的那些 ⇒ 不可得
+    return SLEEP_STAGE_LEGEND_ORDER.filterNot { it in producibleStages || it in present }.toSet()
+}
 
 /**
  * **纯函数：这一晚要列哪几档图例**（⚠ **没有阶段 ⇒ 一档都不列**）。
  *
- * ## ⚠⚠ 为什么要有这一层（纯逻辑 ⇒ 可单测）
+ * ## ⭐ 口径（所有者裁定 2026-11-21）
  *
- * - 「**无阶段降级形态**」下（整晚没有阶段 ⇒ 图是一条中性色的实心带）
- *   ⇒ ⇒ **不列四色图例**（⚠ 没阶段就别列阶段）⇒ ⇒ 「不可得」文案**也不出现**
- *   （⚠ 否则用户会看到「快速眼动（不可得）」，而其实**整晚都没有阶段**）；
- * - ⇒ ⇒ 「**有阶段 ⇒ 列四档**（含 REM 那档，缺数据时置灰 + 标「不可得」）」。
+ * - ⚠⚠ **四档恒列**（睡眠阶段是**标准数据类别** ⇒ 深睡 / 浅睡 / 快速眼动 / 清醒
+ *   **一个都不删**）⇒ ⇒ 「产不出」的那一档 ⇒ **置灰 + 「（不可得）」**（⚠ **不是**不列）；
+ * - ⚠ **这一晚完全没有阶段 ⇒ 一档都不列**（⚠ 既有降级形态不变
+ *   ⇒ ⇒ 改由一句「未提供阶段」顶上 ⇒ 「不可得」文案**也不出现**
+ *   （⚠ 否则用户会看到「快速眼动（不可得）」，而其实**整晚都没有阶段**））。
  *
  * @param segments 分段。
  * @return 图例要列的档（⚠ **空列表 = 不列图例**）。
@@ -586,14 +632,63 @@ fun sleepLegendStagesOf(segments: List<SleepSegmentUi>): List<SleepStage> =
     }
 
 /**
+ * **一个睡眠块该画成哪种色调**（⚠ **纯逻辑** ⇒ 可 JVM 单测；⚠ 颜色规则不埋在 Composable 里）。
+ *
+ * | 色调 | 什么时候 | 画成什么颜色 |
+ * |---|---|---|
+ * | [SleepStageBlockTone.NORMAL] | 有阶段、且这一档**不灰** | **该阶段自己的颜色** |
+ * | [SleepStageBlockTone.DEGRADED] | **没有阶段**（`stage = null`） | **中性色**（低透明度）⇒ 一看就是「这里没有阶段信息」 |
+ * | [SleepStageBlockTone.UNAVAILABLE] | 有阶段，但这一档**不可得** | **中性灰**（⚠ **同图例的置灰色** ⇒ 图与图例对得上） |
+ */
+enum class SleepStageBlockTone {
+    /** ⚠ **正常**：有阶段、且这一档**不灰** ⇒ 用**该阶段自己的颜色**。 */
+    NORMAL,
+
+    /** ⚠ **降级**：**没有阶段信息** ⇒ 用**中性色**（低透明度）。 */
+    DEGRADED,
+
+    /** ⚠⚠ **不可得**：有阶段，但这一档**判为不可得** ⇒ 用**中性灰**（⚠ 同图例置灰色）。 */
+    UNAVAILABLE,
+}
+
+/**
+ * **纯函数：一个睡眠块该画成哪种色调**（⚠ 可 JVM 单测）。
+ *
+ * ## ⭐ 两条规则（⚠ **顺序不能换**）
+ *
+ * 1. ⚠ **没有阶段** ⇒ [SleepStageBlockTone.DEGRADED]
+ *    （⚠ 降级形态优先于「不可得」⇒ ⚠ 没有阶段的段**不归**任何一档）；
+ * 2. ⚠⚠ **这一档不可得**（在 [unavailableStages] 里）⇒ [SleepStageBlockTone.UNAVAILABLE]
+ *    ⇒ ⇒ 画**中性灰**（⚠ **不用该阶段自己的颜色** ⇒ ⚠ 否则会与「浅睡的灰」撞）；
+ * 3. ⇒ 否则 [SleepStageBlockTone.NORMAL]（该阶段的颜色）。
+ *
+ * ## ⚠⚠⚠ **图与图例必须同源**（⚠ 这是本函数**只吃灰集合**、不自己算的原因）
+ *
+ * - ⚠⚠ 图例那一档灰不灰，由 [sleepUnavailableStagesOf] 算（⚠ **含数据优先**那一环）；
+ * - ⇒ ⇒ 本函数**直接吃那个结果**（⚠ **不重算**、⚠ **不另判**）
+ *   ⇒ ⇒ **图与图例永远是同一套判据**（⚠ 不会出现「图例不灰、图上却是灰块」）。
+ *
+ * @param stage 该块的阶段（⚠ **可空** ⇒ 降级形态）。
+ * @param unavailableStages **不可得的档**（⚠ 由 [sleepUnavailableStagesOf] 算好 ⇒ ⚠ **两处共用**）。
+ * @return 该块该画成哪种色调。
+ */
+fun sleepStageBlockToneOf(stage: SleepStage?, unavailableStages: Set<SleepStage>): SleepStageBlockTone = when {
+    stage == null -> SleepStageBlockTone.DEGRADED
+    stage in unavailableStages -> SleepStageBlockTone.UNAVAILABLE
+    else -> SleepStageBlockTone.NORMAL
+}
+
+/**
  * **纯函数：把总高按泳道分掉**（⇒ 图表高度可调，比例不变）。
  *
- * ## ⚠⚠ 为什么「清醒」是**固定 6dp**、其余按权重分剩下的
+ * ## ⚠⚠ **「清醒」永远是那根固定 6dp 的细条**
  *
  * - ⚠ 清醒是**顶部那根细条** ⇒ 它的粗细**不该**随「有没有 REM 泳道」变
  *   ⇒ ⇒ 固定 6dp ⇒ 两种数据形态下**粗细一致**（视觉稳定）；
  * - ⚠ 其余各层按 [SLEEP_LANE_WEIGHTS] 的**比例**分掉剩下的高度
  *   ⇒ ⇒ 深睡永远最厚（视觉重心压底）。
+ * - ⚠⚠ **清醒是固定层**（见 [sleepDrawnLanesOf]）⇒ ⇒ 那 6dp **一定被预留**
+ *   ⇒ ⇒ 各层加起来 = 总高（⚠ 不变）。
  *
  * @param totalHeightDp 图表总高（dp）。
  * @param lanes 要画的泳道（**从上到下**；见 [sleepDrawnLanesOf]）。
@@ -627,6 +722,8 @@ fun sleepLaneHeightsDpOf(totalHeightDp: Float, lanes: List<SleepStage>): List<Fl
  * - **横轴 = 一夜的时间**（入睡 → 醒来）；**纵轴 = 睡眠阶段的层级**（清醒在上、深睡在下）；
  * - ⚠⚠ **REM 泳道默认不画**（我们与戒指都产不出 REM ⇒ 不预留一条永远空的层；
  *   ⚠ **一旦数据里出现 REM 就自动多一层** ⇒ 见 [sleepDrawnLanesOf]）；
+ * - ⚠⚠ **不可得档的泳道用中性灰**（⚠ **同图例的置灰色** ⇒ 图与图例对得上；
+ *   ⚠ **不用该阶段自己的颜色** ⇒ 否则会与「浅睡的灰」撞）；
  * - **每一段 = 一个圆角矩形（阶梯块）**，画在**自己阶段的那一层**里
  *   ⇒ ⇒ 视觉上是一排**高低错落的台阶**；
  * - **段与段之间不留缝**（连续），**换阶段处颜色立刻变**；
@@ -662,6 +759,9 @@ fun sleepLaneHeightsDpOf(totalHeightDp: Float, lanes: List<SleepStage>): List<Fl
  * @param fallAsleepTzOffsetMinutes **入睡那一段所属「那一夜」的偏移**（分钟）；
  *   ⚠ null ⇒ 退回 [tzOffsetMinutes]（⚠ 审查修复：SPC-5-09 每一段用自己所属那一夜的偏移）。
  * @param wakeUpTzOffsetMinutes **醒来那一段所属「那一夜」的偏移**（分钟）；⚠ 同上。
+ * @param unavailableStages **不可得的档**（⚠ 由 [sleepUnavailableStagesOf] 算好 ⇒ ⚠ **与图例共用**）
+ *   ⇒ ⇒ 落在这些档里的块画成**中性灰**（⚠ 同图例置灰色 ⇒ **图与图例对得上**；
+ *   ⚠ 不用该阶段自己的颜色 ⇒ 否则与「浅睡的灰」撞）。
  */
 @Composable
 fun SleepStageTimeline(
@@ -674,6 +774,7 @@ fun SleepStageTimeline(
     tzOffsetMinutes: Int? = null,
     fallAsleepTzOffsetMinutes: Int? = null,
     wakeUpTzOffsetMinutes: Int? = null,
+    unavailableStages: Set<SleepStage> = emptySet(),
 ): Unit {
     val normalized = remember(segments) { sleepSegmentsNormalized(segments) }
     val domain = remember(normalized, fallAsleepAtMs, wakeUpAtMs) {
@@ -690,6 +791,12 @@ fun SleepStageTimeline(
     }
     // ⚠⚠⚠ **要画哪几条泳道 = 由数据决定**（⚠ REM 默认不画；将来有 REM 源 ⇒ 自动多一层）
     val lanes = remember(normalized) { sleepDrawnLanesOf(normalized) }
+    // ⚠⚠⚠ **不可得档的泳道 = 中性灰**（⚠ **同图例的置灰色** ⇒ 图与图例对得上）
+    //   ⇒ ⚠⚠ **不用该阶段自己的颜色**（⚠ 否则会与「浅睡的灰」撞）
+    //   ⇒ ⚠ 颜色**提到 Canvas 外面**取（⚠ `MaterialTheme` 只能在 Composable 里读）
+    //   ⇒ ⚠⚠ **灰集合由调用方算好**（⚠ [sleepUnavailableStagesOf] ⇒ 与图例**同一份** ⇒ 不会打架）
+    val unavailableColor = MaterialTheme.colorScheme.onSurfaceVariant
+        .copy(alpha = SleepTimelineDefaults.SLEEP_UNAVAILABLE_ALPHA)
     // ⚠⚠ 审查修复：SPC-5-09 **两端标注各用「自己那一段」所属那一夜的偏移**
     //   ⇒ ⚠ 同一页可能有「夜间觉 + 白天补觉」两段（跨时区旅行 ⇒ 两段的偏移不同）
     //   ⇒ ⇒ 左端用入睡那一段的偏移、右端用醒来那一段的偏移（⚠ 不用整页一个偏移）
@@ -745,11 +852,14 @@ fun SleepStageTimeline(
                 if (startPx < 0f) startPx = 0f
                 if (endPx > size.width) endPx = size.width
                 if (endPx <= startPx) return@forEach
-                val color = if (block.stage == null) {
+                val color = when (sleepStageBlockToneOf(block.stage, unavailableStages)) {
                     // ⚠⚠ **降级形态**：中性色 + 低透明度 ⇒ 一看就是「这里没有阶段信息」
-                    colors.neutral.copy(alpha = SleepTimelineDefaults.SLEEP_NEUTRAL_ALPHA)
-                } else {
-                    colors.colorOf(block.stage)
+                    SleepStageBlockTone.DEGRADED ->
+                        colors.neutral.copy(alpha = SleepTimelineDefaults.SLEEP_NEUTRAL_ALPHA)
+                    // ⚠⚠⚠ **不可得档的泳道 = 中性灰**（⚠ 同图例的置灰色 ⇒ 图与图例对得上）
+                    //   ⇒ ⚠⚠ **不用该阶段自己的颜色**（⚠ 否则会与「浅睡的灰」撞）
+                    SleepStageBlockTone.UNAVAILABLE -> unavailableColor
+                    SleepStageBlockTone.NORMAL -> block.stage?.let { colors.colorOf(it) } ?: colors.neutral
                 }
                 val blockHeightPx = bottomPx - topPx
                 // ⚠ 圆角不能超过块的一半（否则会被裁成奇怪的形状）
@@ -899,15 +1009,16 @@ private fun SleepEdgeLabel(
 /**
  * **阶段图例**（四色色标 + 名称；**一行**，放不下**换行**）。
  *
- * ## ⚠⚠⚠ **「不可得」的档：色标置灰 + 文案标出**（所有者裁定 2026-11-20）
+ * ## ⚠⚠⚠ **「不可得」的档：色标置灰 + 文案标出**（所有者裁定 2026-11-21）
  *
- * - 「**保留四档**」⇒ 图例**永远列四档**（深睡 / 浅睡 / 快速眼动 / 清醒）；
- * - ⚠ 但**我们与戒指现在都产不出 REM** ⇒ REM 那一档的色标用**置灰态**
+ * - 「**保留四档**」⇒ 图例**恒列四档**（深睡 / 浅睡 / 快速眼动 / 清醒）
+ *   ⇒ ⇒ 睡眠阶段是**标准数据类别** ⇒ **一个都不删**；
+ * - ⚠ **当前来源产不出、且这一晚也没出现**的那一档 ⇒ 色标用**置灰态**
  *   ⇒ ⇒ **而且文案要标出「不可得」**（⚠ 只置灰不说 ⇒ 用户会以为是配色问题）；
- * - ⚠⚠ **只有 REM 会被置灰**（⚠ 深睡 / 浅睡 / 清醒 **永远上色**
- *   ⇒ 那一晚没有该阶段 ⇒ **图上就没有那一层** ⇒ 读作「那晚没有这一段」，**不是**「缺数据」）；
- * - ⚠⚠ **置灰与否由数据决定**（见 [sleepUnavailableStagesOf]）
- *   ⇒ ⇒ 将来出现 REM 源 ⇒ **自动点亮**（不用改任何常量）。
+ * - ⚠⚠ **判据 = 能力 + 数据（⚠ 数据优先）**（见 [sleepUnavailableStagesOf]）
+ *   ⇒ ⇒ **产得出 ⇒ 不灰**（⚠ **REM 同理**：LuckRing 产得出 REM ⇒ 某一晚没有 REM 段 ⇒ **也不灰**）
+ *   ⇒ ⇒ **这一晚真出现了 ⇒ 也不灰**（⚠ 能力声明属推断 ⇒ **不许拿它藏真实数据**）；
+ * - ⚠⚠ **未知来源 ⇒ 一档都不灰**（fail-safe：查不到声明 ⇒ **不作任何断言**）。
  *
  * ## ⚠⚠ 与健康页既有图例 [HealthChartLegend] **同一套规格**
  *

@@ -5,10 +5,10 @@ import com.gohiking.core.wearable.domain.SleepNights
 import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepAdapter
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepData
+import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepStageSupport
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepState
 import com.gohiking.core.wearable.sleep.SleepDataParseResult
 import com.gohiking.core.wearable.sleep.SleepDiagnosticsReport
-import com.gohiking.core.wearable.sleep.SleepStageCalibration
 import com.gohiking.core.wearable.sleep.SleepStageDiagnostics
 import com.gohiking.core.wearable.sleep.SleepStageResolver
 // 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
@@ -114,7 +114,8 @@ class HuaweiSleepOutcome(
  *   ⇒ ⇒ **我们拿不到** ⇒ ⇒ **不许**自己塞阈值、**不许**把「无阶段」伪装成「浅睡」；
  * - ⇒ ⇒ 落库的夜**一律 `stage = null`**（⇒ 界面走 `stageCoverage = NONE` 的**降级形态**）；
  * - ⇒ ⇒ 本协调器**调用**通用层入口 [SleepStageResolver.resolveStagedNights]
- *   （见下方「落库口径」一节）⇒ ⇒ 传 `SleepStageCalibration.uncalibrated()`
+ *   （见下方「落库口径」一节）⇒ ⇒ 传 `HuaweiSleepStageSupport.stageCalibration`
+ *   （⚠ **唯一出处** ⇒ 今天的取值 = 未标定 ⇒ **阶段恒为 `null`**）
  *   ⇒ ⇒ **「阶段恒为 null」这条红线仍然成立**（变的只是分段粒度）。
  *
  * ## ⭐⭐ 落库口径 = 「**分钟网格级**」（所有者裁定 2026-11-21，审查整改 §2-4）
@@ -136,7 +137,7 @@ class HuaweiSleepOutcome(
  *
  * ## ⚠ 诊断表用**未标定**的标定配置
  *
- * - `SleepStageCalibration.uncalibrated()` ⇒ `score` 列全是 `-`
+ * - `HuaweiSleepStageSupport.stageCalibration`（⚠ 今天 = 未标定）⇒ `score` 列全是 `-`
  *   ⇒ ⇒ **表里那四列（体动 / 心率 / RMSSD / SDNN）才是标定用的**（标量要标定后才出来）。
  *
  * ## ⚠⚠ **诊断表的 PPG 峰来自 `sleep_data.bin` 本身**（审查修复：SPC-1-03）
@@ -206,13 +207,15 @@ object HuaweiSleepCoordinator {
         //   ⇒ ⇒ **分夜仍按「时间连通分量」**（重叠或相接 ⇒ 同一夜；中间有空档 ⇒ 不同夜）
         //   ⇒ ⇒ 一夜中间醒一次不再被切成两夜 ⇒ ⇒ **库里一行 = 一个物理夜**
         //   ⇒ ⇒ **归属日口径不变** = 分量首段起点的本地日期；**偏移注入** ⇒ 归属日随之变化
-        // ⚠⚠ **阶段仍恒为 `null`**（标定未完成 ⇒ `SleepStageCalibration.uncalibrated()`）
+        // ⚠⚠ **阶段仍恒为 `null`**（标定未完成 ⇒ `HuaweiSleepStageSupport.stageCalibration`
+        //   ⇒ 今天的取值就是 `SleepStageCalibration.uncalibrated()`）
         //   ⇒ ⇒ **绝不编数据**；等真机文件标定完，阶段一旦分出来 ⇒ 分段自然按阶段边界切开。
+        //   ⇒ ⇒ ⚠ **标定落地时只改一处**（`HuaweiSleepStageSupport.stageCalibration`）⇒ 本文件自动跟随。
         val nights = if (state != null) {
             SleepStageResolver.resolveStagedNights(
                 segments = state.segments,
                 data = data ?: EMPTY_SLEEP_DATA,
-                calibration = SleepStageCalibration.uncalibrated(),
+                calibration = HuaweiSleepStageSupport.stageCalibration,
                 tzOffsetMinutes = request.tzOffsetMinutes,
                 sourceId = sourceId,
                 sourceName = request.sourceName,
@@ -236,7 +239,7 @@ object HuaweiSleepCoordinator {
             SleepStageDiagnostics.buildReport(
                 state = state,
                 data = data,
-                calibration = SleepStageCalibration.uncalibrated(),
+                calibration = HuaweiSleepStageSupport.stageCalibration,
                 ppgPeaks = ppgPeaks,
                 tzOffsetMinutes = request.tzOffsetMinutes,
                 ppgWaveforms = emptyList(),

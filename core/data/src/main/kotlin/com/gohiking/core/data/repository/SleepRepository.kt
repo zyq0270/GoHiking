@@ -1,6 +1,8 @@
 package com.gohiking.core.data.repository
 
 import com.gohiking.core.wearable.domain.SleepNight
+import com.gohiking.core.wearable.sleep.SleepStageSupport
+import com.gohiking.core.wearable.sleep.sleepStageSupportOf
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 
@@ -160,4 +162,25 @@ data class SleepNightRecord(
     val night: SleepNight,
     val tzOffsetMinutes: Int,
     val updatedAtMs: Long = 0L,
-)
+) {
+    /**
+     * **这一夜的来源「产得出」哪些阶段**（⚠ **能力声明**；⚠ **不落库** ⇒ 现算）。
+     *
+     * ## ⭐ 为什么是**计算属性**（而不是构造参数）
+     *
+     * - ⚠⚠ **不落库**（红线：不改 Room、不加迁移）⇒ ⇒ 由 `night.sourceId` **现场推导**
+     *   ⇒ ⇒ **构造签名不变** ⇒ ⇒ 既有构造点**零改动**（⚠ 零 ripple）；
+     * - ⇒ ⇒ **能力**跟着**来源**走 ⇒ ⇒ 来源换了 ⇒ 能力自动跟着换（⚠ 不会过期）。
+     *
+     * ## ⚠ 返回 `null` = **未知来源**（⚠ **不是**「一个都产不出」）
+     *
+     * - `null` ⇒ **查不到这个厂商的阶段能力声明** ⇒ ⇒ 调用方**必须**当成
+     *   「**四档全可产**」（fail-safe ⇒ **一档都不灰**）
+     *   ⇒ ⇒ 理由：判「不可得」是**有损**的（灰掉一档 ⇒ 用户以为那档不存在）；
+     * - ⇒ ⇒ 而「产不出」是**另一个值**（空集）⇒ ⇒ 两者**不许混**。
+     *
+     * @see com.gohiking.core.wearable.sleep.SleepStageSupport 厂商 → 可产阶段的声明表
+     */
+    val stageSupport: SleepStageSupport?
+        get() = sleepStageSupportOf(night.sourceId)
+}

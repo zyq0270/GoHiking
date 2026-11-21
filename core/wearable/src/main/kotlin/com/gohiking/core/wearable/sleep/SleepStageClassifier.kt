@@ -16,8 +16,11 @@ import com.gohiking.core.wearable.domain.SleepStage
  * ## ⚠⚠⚠ 红线二：**永不产出 `REM`**
  *
  * - REM 靠**自主神经 / 呼吸率**，单靠 HRV 与「浅睡」高度混淆（SLEEP-STAGE.md §0 / §3.8）；
- * - 【实证】戒指（另一个自有设备）**也没有 REM 档** ⇒ ⇒ 两个自有设备都没有 REM
+ * - 【实证】**旧款 JRing 也没有 REM 档**（⇒ ⇒ 手机侧阈值分期**产不出** REM）
  *   ⇒ ⇒ REM 只有华为的闭源 `libCPC.so` 有 ⇒ ⇒ **取不到** ⇒ ⇒ **不编**。
+ * - ⚠⚠ **别拿「LuckRing 有 REM」来抬这条线**（⚠ LuckRing 的 REM 是**固件自己分**的、
+ *   【推断】待真机核对；⚠ 而**本类**是「用 ACC + PPG 现算」的自研分期
+ *   ⇒ ⇒ 它的输入里**没有**能判 REM 的东西 ⇒ ⇒ **红线二不动**）。
  * - ⇒ ⇒ 本类**只会**返回 [SleepStage.AWAKE] / [SleepStage.LIGHT] / [SleepStage.DEEP]。
  *
  * ## ⚠⚠ 红线一：**阈值未标定 ⇒ 不产出阶段**

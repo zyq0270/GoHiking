@@ -36,6 +36,14 @@ import java.time.LocalDate
  *    / 降级=neutral（⚠ 与健康页**同一份**调色板 ⇒ 四个阶段色**互不相同**）；
  * 10. ⚠⚠ **枚举只有一份**（⚠ 界面直接用领域 `SleepStage` / `SleepStageCoverage`
  *    ⇒ 图例 / 纵轴顺序必须覆盖领域枚举的**全部**值 ⇒ 领域侧加第五档 ⇒ 这里必须失败）。
+ * 11. ⭐⚠⚠ **「不可得」= 能力 + 数据（⚠ 数据优先）**（2026-11-21「按来源能力显示」）：
+ *    **灰 = 四档 − ( 可产并集 ∪ 这一晚实际有的阶段 )**
+ *    ⇒ ⇒ **可产 ⇒ 不灰**；**这一晚真出现了 ⇒ 也不灰**（⚠ 能力声明属推断
+ *    ⇒ ⇒ **不许拿推断的声明去藏真实数据**）；
+ *    ⇒ ⇒ 两者都不成立 ⇒ **置灰 +「（不可得）」**（⚠ 图例**恒列四档**，一个都不删）；
+ * 12. ⭐⚠ **泳道 = 清醒 / 浅睡 / 深睡固定** + **REM 按这一晚实际有的画**
+ *    ⇒ ⇒ 固定层**永远占位**（⇒ 形状稳定）；REM 不预留空层；
+ *    ⇒ ⇒ ⚠ **不可得档的泳道块 = 中性灰**（⚠ 与图例**共用同一份灰集合**）。
  *
  * ## ⚠⚠ 反向验证（改实现 ⇒ 这些测试必须失败）
  *
@@ -45,7 +53,13 @@ import java.time.LocalDate
  * - 总时长里**重新加上裁剪** ⇒ 测试 5 **必须失败**（⚠ 与落库口径不一致）；
  * - 绘制块**不再归并** ⇒ 测试 8 **必须失败**（同色两块之间会出现缺口）；
  * - 把 `sleepStageColorsOf` 的深睡改成 `tertiary` ⇒ 测试 9 **必须失败**
- *   （深睡与快速眼动会撞色 ⇒ 分不出来）。
+ *   （深睡与快速眼动会撞色 ⇒ 分不出来）；
+ * - ⚠⚠⚠ **「不可得」改回「只看能力」** ⇒ 测试 11 **必须失败**
+ *   （⚠ 那会拿**推断的声明**去藏**真实数据** ⇒ ⇒ **编数据**）；
+ * - ⚠⚠⚠ **图例改成「按能力裁档」** ⇒ 测试 11 **必须失败**
+ *   （⚠ 标准数据类别**一个都不许删** ⇒ ⇒ 图例**恒列四档**）；
+ * - ⚠⚠⚠ **泳道块与图例各算各的灰** ⇒ 测试 11 / 12 **必须失败**
+ *   （⚠ 会出现「图例不灰、图上却是灰块」⇒ ⇒ 图与图例打架）。
  *
  * ## ⚠⚠ 领域枚举的位置（oracle 复审 2026-11-20 修正）
  *
@@ -532,9 +546,14 @@ class SleepTimelineLogicTest {
 
     @Test
     fun `泳道 三条加起来正好是总高`() {
-        // ⚠⚠ **REM 泳道默认不画**（我们与戒指都产不出 REM）⇒ 常态是**三条**
+        // ⚠⚠ **固定层 = 清醒 / 浅睡 / 深睡**（⚠ **只有 REM 是数据驱动的**）
         val lanes = sleepDrawnLanesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT)))
         assertEquals("常态三条泳道", 3, lanes.size)
+        assertEquals(
+            "常态 = 清醒 / 浅睡 / 深睡（从上到下）",
+            listOf(SleepStage.AWAKE, SleepStage.LIGHT, SleepStage.DEEP),
+            lanes,
+        )
         val heights = sleepLaneHeightsDpOf(SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, lanes)
         assertEquals(
             "三条泳道加起来 = 总高",
@@ -546,7 +565,7 @@ class SleepTimelineLogicTest {
 
     @Test
     fun `泳道 没有REM数据时不画REM泳道`() {
-        // ⚠⚠⚠ 所有者裁定：阶梯图**不画 REM 泳道**（我们与戒指都产不出 REM）
+        // ⚠⚠⚠ 所有者裁定：阶梯图**不画 REM 泳道**（⚠ REM 由**数据**驱动）
         val lanes = sleepDrawnLanesOf(
             listOf(
                 segment(0L, hourMs, SleepStage.LIGHT),
@@ -584,7 +603,10 @@ class SleepTimelineLogicTest {
     @Test
     fun `泳道 清醒永远是那根固定粗细的细条`() {
         // ⚠⚠ 清醒固定 6dp（⚠ 不随「有没有 REM 泳道」变粗）
-        val three = sleepLaneHeightsDpOf(SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, sleepDrawnLanesOf(emptyList()))
+        val three = sleepLaneHeightsDpOf(
+            SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP,
+            sleepDrawnLanesOf(emptyList()),
+        )
         val four = sleepLaneHeightsDpOf(
             SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP,
             sleepDrawnLanesOf(listOf(segment(0L, hourMs, SleepStage.REM))),
@@ -604,65 +626,155 @@ class SleepTimelineLogicTest {
         assertTrue("深睡比清醒厚得多", heights[2] > heights[0] * 2f)
     }
 
-    // ——————————————————————————— ⑩「不可得」的判定 ———————————————————————————
+    // ————————————— ⑩「不可得」的判定（判据 = **能力 + 数据**） —————————————
 
     @Test
-    fun `不可得 没有REM段时REM不可得`() {
-        // ⚠⚠⚠ 所有者裁定：**只有 REM** 参与不可得判定
+    fun `块色调 不灰的档用该阶段自己的颜色`() {
+        assertEquals(
+            "不灰 ⇒ 用该阶段自己的颜色",
+            SleepStageBlockTone.NORMAL,
+            sleepStageBlockToneOf(SleepStage.REM, unavailableStages = emptySet()),
+        )
+    }
+
+    @Test
+    fun `块色调 没有阶段时是降级中性色`() {
+        // ⚠⚠ 降级形态**优先于**「不可得」（⚠ 没有阶段的段不归任何一档）
+        assertEquals(
+            "没有阶段 ⇒ 降级形态",
+            SleepStageBlockTone.DEGRADED,
+            sleepStageBlockToneOf(null, unavailableStages = setOf(SleepStage.AWAKE)),
+        )
+    }
+
+    @Test
+    fun `块色调 不可得的那一档用中性灰`() {
+        // ⚠⚠⚠ **不可得档的泳道 = 中性灰**（⚠ 同图例置灰色 ⇒ 图与图例对得上）
+        assertEquals(
+            "清醒不可得 ⇒ 中性灰",
+            SleepStageBlockTone.UNAVAILABLE,
+            sleepStageBlockToneOf(SleepStage.AWAKE, unavailableStages = setOf(SleepStage.AWAKE)),
+        )
+    }
+
+    @Test
+    fun `块色调 能力不含但这一晚有该档时是正常色不是灰块`() {
+        // ⚠⚠⚠ **数据优先**（⚠ 图与图例**同一份灰集合** ⇒ 不会「图例不灰、图上却是灰块」）
+        val segments = listOf(
+            segment(0L, hourMs, SleepStage.LIGHT),
+            segment(hourMs, 2L * hourMs, SleepStage.AWAKE),
+        )
         val unavailable = sleepUnavailableStagesOf(
-            listOf(
+            segments = segments,
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT),
+        )
+        assertFalse("数据优先 ⇒ 清醒不灰", unavailable.contains(SleepStage.AWAKE))
+        assertEquals(
+            "⇒ 图上那一档也是正常色（⚠ 不是灰块）",
+            SleepStageBlockTone.NORMAL,
+            sleepStageBlockToneOf(SleepStage.AWAKE, unavailable),
+        )
+        assertEquals(
+            "⇒ 同一份集合里，产不出也没出现的 REM 仍是灰块（图与图例一致）",
+            SleepStageBlockTone.UNAVAILABLE,
+            sleepStageBlockToneOf(SleepStage.REM, unavailable),
+        )
+    }
+
+    @Test
+    fun `不可得 能力含REM且这一晚没有REM段时REM不灰`() {
+        // ⚠⚠⚠ **判据 = 能力 + 数据**（⚠ 能力那一半）
+        //   ⇒ ⇒ LuckRing **产得出** REM ⇒ 某一晚没有 REM 段 ⇒ **也不灰**
+        val unavailable = sleepUnavailableStagesOf(
+            segments = listOf(
                 segment(0L, hourMs, SleepStage.LIGHT),
                 segment(hourMs, 2L * hourMs, SleepStage.DEEP),
             ),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM),
         )
-        assertTrue("REM 不可得（表侧自算不出、戒指也不给）", unavailable.contains(SleepStage.REM))
+        assertFalse("REM 不灰（产得出）", unavailable.contains(SleepStage.REM))
+        assertEquals("只有清醒不可得（产不出、这一晚也没出现）", setOf(SleepStage.AWAKE), unavailable)
     }
 
     @Test
-    fun `不可得 REM有段时自动可得`() {
-        // ⚠⚠⚠ **数据驱动**：将来有 REM 源 ⇒ 数据里有 REM ⇒ **自动点亮**（不用改常量）
+    fun `不可得 能力不含清醒但这一晚有清醒段时清醒不灰`() {
+        // ⚠⚠⚠ **数据优先**（★ 声明属推断 ⇒ **不许拿推断的声明去藏真实数据**）
+        //   ⇒ ⇒ 例：华为标定已落地但声明表没更新 ⇒ 这一晚**真有** AWAKE 段
+        //   ⇒ ⇒ 那 AWAKE **不许被灰掉**（⚠ 灰掉 = 藏掉真实数据）
         val unavailable = sleepUnavailableStagesOf(
-            listOf(
+            segments = listOf(
                 segment(0L, hourMs, SleepStage.LIGHT),
-                segment(hourMs, 2L * hourMs, SleepStage.REM),
+                segment(hourMs, 2L * hourMs, SleepStage.AWAKE),
             ),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT),
         )
-        assertTrue("REM 有数据了 ⇒ 不可得集合里没有它", !unavailable.contains(SleepStage.REM))
-        assertTrue("其它三档永远上色 ⇒ 集合是空的", unavailable.isEmpty())
+        assertFalse("数据优先 ⇒ 清醒不灰（这一晚真有）", unavailable.contains(SleepStage.AWAKE))
+        assertEquals(
+            "⇒ 只有 REM 不可得（产不出、**且**这一晚也没出现）",
+            setOf(SleepStage.REM),
+            unavailable,
+        )
     }
 
     @Test
-    fun `不可得 深睡浅睡清醒永远不在不可得集合里`() {
-        // ⚠⚠⚠ **三档永远上色**（⚠ 哪怕这一晚一个都没有）
-        //   ⇒ 「某一晚没有清醒段」是**信息**（那晚全程没醒）⇒ **不是数据缺失** ⇒ 不许置灰
-        val noData = sleepUnavailableStagesOf(emptyList())
-        assertFalse("清醒永远上色（空数据）", noData.contains(SleepStage.AWAKE))
-        assertFalse("浅睡永远上色（空数据）", noData.contains(SleepStage.LIGHT))
-        assertFalse("深睡永远上色（空数据）", noData.contains(SleepStage.DEEP))
-
-        val onlyLight = sleepUnavailableStagesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT)))
-        assertFalse("清醒永远上色（这一晚没有清醒段）", onlyLight.contains(SleepStage.AWAKE))
-        assertFalse("浅睡永远上色", onlyLight.contains(SleepStage.LIGHT))
-        assertFalse("深睡永远上色（这一晚没有深睡段）", onlyLight.contains(SleepStage.DEEP))
+    fun `不可得 能力不含REM时REM不可得`() {
+        // ⚠ 表侧自研分期**永不产 REM** ⇒ ⇒ 表侧夜 REM 不可得
+        //   ⇒ ⇒ ⚠ **两个条件都成立**：产不出 **且** 这一晚也没出现 REM 段
+        val unavailable = sleepUnavailableStagesOf(
+            segments = listOf(
+                segment(0L, hourMs, SleepStage.LIGHT),
+                segment(hourMs, 2L * hourMs, SleepStage.DEEP),
+            ),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.AWAKE),
+        )
+        assertTrue("REM 不可得（表侧产不出、这一晚也没有）", unavailable.contains(SleepStage.REM))
+        assertEquals("只有 REM 不可得", setOf(SleepStage.REM), unavailable)
     }
 
     @Test
-    fun `不可得 集合里至多只有REM`() {
-        // ⚠ 判据不是「有没有数据」，而是「这一档我们产不产得出」⇒⇒ 只有 REM 产不出
-        val cases = listOf(
-            emptyList(),
-            listOf(segment(0L, hourMs, SleepStage.AWAKE)),
-            listOf(segment(0L, hourMs, SleepStage.DEEP)),
-            listOf(segment(0L, hourMs, SleepStage.LIGHT)),
-            listOf(segment(0L, hourMs, SleepStage.REM)),
+    fun `不可得 哪个来源产不出哪一档那一档就不可得`() {
+        // ⚠⚠ **旧口径已退役**：曾经写死「**只有 REM** 参与判定」
+        //   ⇒ ⇒ 现在判据是**能力 + 数据** ⇒ ⇒ 产不出、**且这一晚也没出现**的那一档才不可得
+        //   ⇒ ⇒ ⚠ 下面的两段数据里**没有**清醒 / REM 段 ⇒ ⇒ 两个条件都成立
+        val ringNight = sleepUnavailableStagesOf(
+            segments = listOf(segment(0L, hourMs, SleepStage.LIGHT)),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM),
         )
-        cases.forEach { segments ->
-            val unavailable = sleepUnavailableStagesOf(segments)
-            assertTrue(
-                "不可得集合里只能是 REM（segments=${segments.size}）",
-                unavailable.all { it == SleepStage.REM },
-            )
-        }
+        assertEquals(
+            "戒指夜 ⇒ 清醒不可得（LuckRing 没有「清醒」这一档、这一晚也没出现）",
+            setOf(SleepStage.AWAKE),
+            ringNight,
+        )
+
+        val watchNight = sleepUnavailableStagesOf(
+            segments = listOf(segment(0L, hourMs, SleepStage.LIGHT)),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.AWAKE),
+        )
+        assertEquals(
+            "表侧夜 ⇒ REM 不可得（表侧自研分期永不产 REM、这一晚也没出现）",
+            setOf(SleepStage.REM),
+            watchNight,
+        )
+    }
+
+    @Test
+    fun `不可得 未知来源时一档都不灰`() {
+        // ⚠⚠ **fail-safe**：查不到声明 ⇒ **不作任何断言** ⇒ ⇒ 一档都不灰
+        val unavailable = sleepUnavailableStagesOf(
+            segments = listOf(segment(0L, hourMs, SleepStage.LIGHT)),
+            producibleStages = SleepStage.entries.toSet(),
+        )
+        assertTrue("未知来源 ⇒ 一档都不灰", unavailable.isEmpty())
+    }
+
+    @Test
+    fun `不可得 整晚没有阶段时一档都不灰`() {
+        // ⚠⚠ 整晚没有阶段 ⇒ **图例不列** ⇒ ⇒ 「（不可得）」文案**也不出现**
+        val unavailable = sleepUnavailableStagesOf(
+            segments = listOf(segment(0L, hourMs, null)),
+            producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT),
+        )
+        assertTrue("无阶段 ⇒ 不灰", unavailable.isEmpty())
     }
 
     @Test
@@ -680,8 +792,9 @@ class SleepTimelineLogicTest {
     }
 
     @Test
-    fun `图例 有阶段时列满四档`() {
-        // ⚠ 四档**齐全**（⚠ REM 那档缺数据时是**置灰**，不是不列）
+    fun `图例 有阶段时恒列四档`() {
+        // ⚠⚠ **恒列四档**（⚠ 睡眠阶段是**标准数据类别** ⇒ 一个都不删
+        //   ⇒ ⇒ 产不出的那一档 ⇒ **置灰 +「（不可得）」**，⚠ **不是**不列）
         assertEquals(
             "有阶段 ⇒ 四档齐全",
             4,
@@ -697,9 +810,14 @@ class SleepTimelineLogicTest {
                 ),
             ).size,
         )
+        assertEquals(
+            "⚠ 图例顺序 = 深睡打头（深睡 / 浅睡 / 快速眼动 / 清醒）",
+            listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
+            sleepLegendStagesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT))),
+        )
     }
 
-    // ——————————————————————————— ⑩ 配色映射 ———————————————————————————
+    // ——————————————————————————— ⑪ 配色映射 ———————————————————————————
 
     @Test
     fun `配色 阶段取自健康页那份调色板的四个槽位`() {
