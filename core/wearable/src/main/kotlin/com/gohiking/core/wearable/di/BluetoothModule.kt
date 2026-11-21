@@ -6,6 +6,7 @@ import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import com.gohiking.core.wearable.driver.bt.BondedDeviceLister
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import com.gohiking.core.wearable.driver.bt.ScanEndpointCache
 import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
@@ -37,6 +38,15 @@ import javax.inject.Singleton
  *
  * 新增品牌时**只加一个实现类 + 一条 `@Binds @IntoSet`**，
  * 编排层（`:core:data`）一行都不用改。
+ *
+ * ## ⚠ 两条发现来源（**并列**）
+ *
+ * - **bond 列表**（vendor 无关的系统元数据读取）；
+ * - **BLE 扫描**（**驱动的可选能力** ⇒ 扫到**没被系统配对**的设备）。
+ *
+ * ⇒ ⇒ 两者靠 [ScanEndpointCache] **合流**：扫描结果**写**进缓存，
+ * [BondedDeviceLister] 查元数据时**兜底查缓存** ⇒ ⇒ 扫到的设备才连得上。
+ * ⚠ **必须是同一个实例** ⇒ ⇒ 这里用 `@Singleton` 提供（**别建成两个**）。
  *
  * ⚠ **作用域只标在 `@Binds` 方法上**：[JringHealthDriver] 类本身**不标** `@Singleton`
  * （Dagger 不允许 `@Binds` 的参数类型再带作用域）。
@@ -102,16 +112,30 @@ abstract class BluetoothModule {
         fun provideProtocolDeadline(): ProtocolDeadline = ProtocolDeadline.Default
 
         /**
+         * **扫描结果缓存**（**进程内单例**）。
+         *
+         * ⚠ **必须是同一个实例**：注册表把扫描结果**写**进去，[BondedDeviceLister] 再**读**出来
+         * （**元数据来源 = bond 列表 ∪ 扫描缓存**）⇒ ⇒ 建出两个实例的话，
+         * 扫到的设备**仍然查不到元数据** ⇒ ⇒ **扫到了也一台都连不上**。
+         */
+        @Provides
+        @Singleton
+        fun provideScanEndpointCache(): ScanEndpointCache = ScanEndpointCache()
+
+        /**
          * **已配对设备来源**（真机实现：读系统 bond 列表，**只读元数据、不连接**）。
          *
          * ⚠ 注册表依赖的是**接口** [BondedDeviceSource]（JVM 单测要能替换），
          * 这里提供真机实现。
+         *
+         * @param scanEndpointCache 扫描结果缓存（**元数据的第二来源**）。
          */
         @Provides
         @Singleton
         fun provideBondedDeviceSource(
             @ApplicationContext context: Context,
-        ): BondedDeviceSource = BondedDeviceLister(context)
+            scanEndpointCache: ScanEndpointCache,
+        ): BondedDeviceSource = BondedDeviceLister(context, scanEndpointCache)
 
         /**
          * **系统蓝牙链路状态跟踪器**（真机实现：ACL 广播 + GATT 轮询）。
@@ -139,6 +163,11 @@ abstract class BluetoothModule {
         fun provideHealthDriverRegistry(
             drivers: Set<@JvmSuppressWildcards HealthDriver>,
             bondedDeviceSource: BondedDeviceSource,
-        ): HealthDriverRegistry = HealthDriverRegistry(drivers.toList(), bondedDeviceSource)
+            scanEndpointCache: ScanEndpointCache,
+        ): HealthDriverRegistry = HealthDriverRegistry(
+            drivers = drivers.toList(),
+            lister = bondedDeviceSource,
+            scanCache = scanEndpointCache,
+        )
     }
 }

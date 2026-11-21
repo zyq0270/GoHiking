@@ -4,6 +4,7 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.domain.ScannedEndpoint
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import kotlinx.coroutines.flow.Flow
 
@@ -15,9 +16,18 @@ import kotlinx.coroutines.flow.Flow
  *
  * ## SPI 从「发现 + 连接」变成「**认领提示 + 连接**」
  *
- * ⚠ **BLE 扫描这条发现来源已删除**（所有者的决定：只管理「已在系统蓝牙配对、已被 GoHiking 绑定」
- * 的设备）⇒ **发现是 vendor 无关的系统元数据读取**（见 `driver/bt/BondedDeviceLister`），
+ * **发现**是 **vendor 无关**的系统元数据读取（见 `driver/bt/BondedDeviceLister`），
  * **不属于任何驱动** ⇒ 驱动不再有 `discover()`。
+ *
+ * ## ⚠ BLE 扫描 = **驱动的可选能力**（不是一条独立的发现 SPI）
+ *
+ * 真机实测：这类设备**无法被系统蓝牙配对** ⇒ 只读 bond 列表**永远看不到它**
+ * ⇒ ⇒ 需要「**BLE 扫描 → 连接**」这条路。
+ *
+ * ⚠ **但扫描是「驱动的可选能力」**，理由与「传输层上提、协议字节留厂商包」**同款纪律**：
+ * - **广播判据是厂商私有的**（哪些广播算「本厂设备」只有厂商知道）
+ *   ⇒ ⇒ **协议字节一律留在厂商包**（`driver/<厂商>/`），编排层**只拿统一类型**；
+ * - 不扫描的驱动**一行都不用改**（[supportsScanning] 默认 false）。
  */
 interface HealthDriver {
 
@@ -40,6 +50,31 @@ interface HealthDriver {
      * 默认实现返回 0 ⇒ **以后新增驱动不必实现**。
      */
     fun claimHint(meta: BondedDeviceMeta): Int = 0
+
+    /**
+     * **本驱动能否扫描发现设备**（默认 `false` ⇒ **新增驱动不必实现**）。
+     *
+     * ⚠ **为什么是「驱动的可选能力」而不是一条独立的发现 SPI**：
+     * 「哪些广播算本厂设备」是**厂商私有判据** ⇒ ⇒ 协议字节留在厂商包，
+     * 编排层只拿统一类型（见 [ScannedEndpoint]）—— 与「传输层上提、协议字节留厂商包」同款纪律。
+     *
+     * ⚠ 只有实现 [scanNearby] 的驱动才把它置为 `true`。
+     */
+    val supportsScanning: Boolean get() = false
+
+    /**
+     * **扫一轮**（**只有 [supportsScanning] 为 `true` 的驱动才实现它**）。
+     *
+     * ⚠ **实现方的纪律**：
+     * - **广播判据留在厂商包**（协议字节不进编排层）；
+     * - **扫不到 ⇒ 返回空列表**（⚠ **不要抛异常**；缺权限 / 蓝牙关着同样是空列表 + 日志）；
+     * - **必须可靠停扫描**（漏停 ⇒ 持续耗电）；
+     * - ⚠ **[ScannedEndpoint.vendorId] 由注册表盖上** ⇒ 驱动**不必**自己填。
+     *
+     * @param timeoutMs 扫描时长（毫秒）。
+     * @return 扫到的端点（**空列表** = 没扫到）。
+     */
+    suspend fun scanNearby(timeoutMs: Long): List<ScannedEndpoint> = emptyList()
 
     /**
      * 建立会话。

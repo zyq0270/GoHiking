@@ -7,8 +7,11 @@ import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.domain.ScannedEndpoint
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import com.gohiking.core.wearable.driver.bt.ScanEndpointCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import timber.log.Timber
 import java.util.UUID
@@ -49,11 +52,22 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * `地址 → (失败原因, 时间戳)`；**60 s 内重复请求直接返回上次结论**；
  * **只缓存失败**（成功必须真连 —— 缓存成功会挡住「设备刚上电」这种真实恢复）。
+ *
+ * ## ⚠ 两条发现来源（**并列，不互相替代**）
+ *
+ * - **bond 列表**（[discover]）：vendor 无关的系统元数据读取（毫秒级）；
+ * - **BLE 扫描**（[discoverScanned]）：**驱动的可选能力**（[HealthDriver.supportsScanning]）
+ *   ⇒ ⇒ 扫到的设备**不在 bond 列表里** ⇒ ⇒ 其元数据由 [scanCache] 兜底
+ *   （否则 [probeAndClaim] 必然判成「没配对」⇒ **扫到了也一台都连不上**）。
+ *
+ * @property scanCache **扫描结果缓存**（⚠ **必须与 lister 用的是同一个实例** ——
+ *   注册表**写**、lister **读** ⇒ 建出两个实例的话，扫到的设备**仍然连不上**）。
  */
 class HealthDriverRegistry(
     private val drivers: List<HealthDriver>,
     private val lister: BondedDeviceSource,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val scanCache: ScanEndpointCache = ScanEndpointCache(),
 ) {
 
     /** 已注册的厂商标识（按注册顺序去重；新增品牌后这里自动多一项）。 */
@@ -81,6 +95,106 @@ class HealthDriverRegistry(
         val devices = listing.devices.map { meta -> toDevice(meta) }
         return DeviceDiscoveryResult(devices = devices, failure = listing.failure)
     }
+
+    /**
+     * **扫描发现**（**BLE 扫描 = 第二条发现来源**；与 [discover] 的 bond 列表**并列**）。
+     *
+     * ## 流程
+     *
+     * 1. **只跑** [HealthDriver.supportsScanning] 为 `true` 的驱动；
+     * 2. **逐个驱动分别兜底**：某个驱动的扫描抛异常 ⇒ **记日志并继续下一个**
+     *    （⚠ **不让一个驱动失败拖垮整轮扫描**）；
+     * 3. **合并去重**（按地址，**大小写不敏感**）⇒ 保留 **RSSI 最强**的那条；
+     * 4. 排序：**(驱动优先级, RSSI 降序)** —— 驱动优先级 = 该驱动对这个端点的
+     *    [HealthDriver.claimHint]（⚠ 与「探测认领」时**同一口径**：同分按厂商标识升序）；
+     * 5. ⚠ **结果写进 [scanCache]** ⇒ ⇒ 之后 [probeAndClaim] 查元数据时能命中
+     *    （**扫到的设备不在 bond 列表里** ⇒ 不写缓存就**必然**被判成「没配对」）。
+     *
+     * ## ⚠ 纪律（**调用方必须守**）
+     *
+     * - **只由用户手势触发**（不自动扫）⇒ 扫描持续耗电；
+     * - **扫描与连接互斥**（同一时刻只做一件）⇒ BLE 扫描与 GATT 连接会互相拖累；
+     * - **每次扫描结果整体替换上一次**（不累积重复行）⇒ 本方法**每轮先清空缓存**。
+     *
+     * @param timeoutMs 扫描时长（毫秒；默认 [DEFAULT_SCAN_TIMEOUT_MS] = 12 s）。
+     * @return 合并去重并排序后的端点（**空列表** = 没扫到）。
+     */
+    suspend fun discoverScanned(timeoutMs: Long = DEFAULT_SCAN_TIMEOUT_MS): List<ScannedEndpoint> {
+        // ⚠ 每轮扫描**整体替换**上一次的结果（不累积重复行）
+        scanCache.clear()
+        val merged = mergeByAddress(collectScanned(timeoutMs))
+        val nowMs = clock()
+        merged.forEach { candidate -> scanCache.put(candidate.endpoint, nowMs) }
+        return merged.map { candidate -> candidate.endpoint }
+    }
+
+    /**
+     * 逐个驱动扫一轮（**每个驱动单独兜底** ⇒ 一个失败不拖垮整轮）。
+     *
+     * @param timeoutMs 扫描时长（毫秒）。
+     * @return 全部驱动扫到的候选（**带各自的驱动优先级**）。
+     */
+    private suspend fun collectScanned(timeoutMs: Long): List<ScannedCandidate> {
+        val candidates = mutableListOf<ScannedCandidate>()
+        // ⚠ 扫描驱动的**调用顺序**按厂商标识升序（确定性 ⇒ 不依赖注入顺序）
+        val scanners = drivers.filter { driver -> driver.supportsScanning }
+            .sortedBy { driver -> driver.vendorId }
+        for (driver in scanners) {
+            val endpoints = try {
+                driver.scanNearby(timeoutMs)
+            } catch (e: CancellationException) {
+                // ⚠ 取消必须原样抛出（**不许**被当成「这个驱动扫不到」吞掉）
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "驱动扫描失败（vendorId=%s）⇒ 继续下一个", driver.vendorId)
+                emptyList()
+            }
+            endpoints.forEach { endpoint ->
+                candidates += ScannedCandidate(
+                    // ⚠ **厂商标识由注册表盖上**（驱动返回的端点不必自己填 ⇒ 填错了也不会串味）
+                    endpoint = endpoint.copy(vendorId = driver.vendorId),
+                    priority = driver.claimHint(metaOfScanned(endpoint)),
+                )
+            }
+        }
+        return candidates
+    }
+
+    /**
+     * **合并去重**（按地址，**大小写不敏感**）⇒ 保留 **RSSI 最强**的那条
+     * ⇒ 再按 **(驱动优先级, RSSI 降序)** 排序。
+     */
+    private fun mergeByAddress(candidates: List<ScannedCandidate>): List<ScannedCandidate> {
+        val merged = LinkedHashMap<String, ScannedCandidate>()
+        for (candidate in candidates) {
+            val key = candidate.endpoint.address.uppercase()
+            val previous = merged[key]
+            if (previous == null || isStronger(candidate, previous)) {
+                merged[key] = candidate
+            }
+        }
+        return merged.values.sortedWith(
+            compareByDescending<ScannedCandidate> { candidate -> candidate.priority }
+                .thenByDescending { candidate -> candidate.endpoint.rssi }
+                .thenBy { candidate -> candidate.endpoint.vendorId }
+                .thenBy { candidate -> candidate.endpoint.address },
+        )
+    }
+
+    /** 谁更强：**先比 RSSI**，相同再比驱动优先级（同级则先扫到的保留）。 */
+    private fun isStronger(candidate: ScannedCandidate, previous: ScannedCandidate): Boolean =
+        if (candidate.endpoint.rssi != previous.endpoint.rssi) {
+            candidate.endpoint.rssi > previous.endpoint.rssi
+        } else {
+            candidate.priority > previous.priority
+        }
+
+    /** 扫描端点 → 元数据（**扫到的是 BLE 设备 ⇒ 一律 [BondedDeviceKind.LE_ONLY]**）。 */
+    private fun metaOfScanned(endpoint: ScannedEndpoint): BondedDeviceMeta = BondedDeviceMeta(
+        address = endpoint.address,
+        name = endpoint.name?.takeIf { it.isNotBlank() },
+        kind = BondedDeviceKind.LE_ONLY,
+    )
 
     /**
      * **连接**：已认领 ⇒ 按 `vendorId` 直连快路径；未认领 ⇒ **探测认领**。
@@ -148,13 +262,41 @@ class HealthDriverRegistry(
             }
         }
 
-        val reason = if (reachedButUnclaimed) {
-            DeviceReason.NO_SUPPORTED_DRIVER
-        } else {
-            lastFailure ?: DeviceReason.UNKNOWN
-        }
+        val reason = finalReason(reachedButUnclaimed = reachedButUnclaimed, lastFailure = lastFailure)
         cacheFailure(address, reason)
         throw DeviceConnectionException(reason, "没有驱动认领这台设备")
+    }
+
+    /**
+     * **最终失败原因**（**按 [FAILURE_PRIORITY] 取最具体的那个**）。
+     *
+     * ## ⚠ 旧口径的缺陷（本轮修掉的那条）
+     *
+     * 只要**有**驱动报过 [DeviceReason.UNSUPPORTED]（「不是我的设备」），最终原因就被定成
+     * [DeviceReason.NO_SUPPORTED_DRIVER] ⇒ ⇒ **盖掉了更具体的原因**
+     * （[DeviceReason.HOST_OCCUPIED] / [DeviceReason.DEVICE_NOT_POWERED] …）
+     * ⇒ ⇒ 用户看到「暂不支持」而真实原因是「被别的 App 占着」⇒ **行动指引完全错**。
+     *
+     * ## 新口径
+     *
+     * 把「没人认领」（[DeviceReason.NO_SUPPORTED_DRIVER]）当作**候选之一**，
+     * 与各驱动报上来的原因**一起按优先级表取最具体的那个**
+     * ⇒ ⇒ 只有在**没有任何驱动报过更具体的原因**时，才落到
+     * [DeviceReason.NO_SUPPORTED_DRIVER]。
+     *
+     * ⚠ **只改最终原因的计算** —— 「[DeviceReason.UNSUPPORTED] ⇒ 换下一个驱动 /
+     *   全局阻塞 ⇒ 中止整个探测」那些**行为**一律不动。
+     *
+     * @param reachedButUnclaimed 有没有驱动报过 [DeviceReason.UNSUPPORTED]（「不是我的设备」）。
+     * @param lastFailure 各驱动报上来的**传输层失败**里最具体的那个（没有 ⇒ `null`）。
+     * @return 最终失败原因。
+     */
+    private fun finalReason(reachedButUnclaimed: Boolean, lastFailure: DeviceReason?): DeviceReason {
+        val candidates = buildList {
+            if (reachedButUnclaimed) add(DeviceReason.NO_SUPPORTED_DRIVER)
+            lastFailure?.let { add(it) }
+        }
+        return candidates.minByOrNull { reason -> priorityOf(reason) } ?: DeviceReason.UNKNOWN
     }
 
     /**
@@ -257,16 +399,32 @@ class HealthDriverRegistry(
     /** 一条失败负缓存。 */
     private data class CachedFailure(val reason: DeviceReason, val atMs: Long)
 
+    /**
+     * 一条扫描候选（**端点 + 产出它的驱动的优先级**）。
+     *
+     * @property endpoint 扫到的端点。
+     * @property priority 该驱动对这个端点的认领提示（= 排序用的「驱动优先级」）。
+     */
+    private data class ScannedCandidate(val endpoint: ScannedEndpoint, val priority: Int)
+
     /** 失败负缓存表（**只缓存失败**）。 */
     private val failureCache = ConcurrentHashMap<String, CachedFailure>()
 
-    private companion object {
+    companion object {
+
+        /**
+         * **默认扫描时长**（毫秒）= **12 s**。
+         *
+         * ⚠ 12 s = 厂商 App 的扫描节奏（够扫到一轮广播，又不至于让用户干等）。
+         * ⚠ **只由用户手势触发**（不自动扫）⇒ 扫描持续耗电 ⇒ 时长不宜过长。
+         */
+        const val DEFAULT_SCAN_TIMEOUT_MS: Long = 12_000L
 
         /** 失败负缓存的有效期（毫秒）：60 s 内重复请求直接返回上次结论。 */
-        const val FAILURE_CACHE_MS: Long = 60_000L
+        private const val FAILURE_CACHE_MS: Long = 60_000L
 
         /** 失败原因优先级表（高 → 低）。 */
-        val FAILURE_PRIORITY: Map<DeviceReason, Int> = listOf(
+        private val FAILURE_PRIORITY: Map<DeviceReason, Int> = listOf(
             DeviceReason.PERMISSION_MISSING,
             DeviceReason.ADAPTER_OFF,
             DeviceReason.HOST_OCCUPIED,
@@ -284,7 +442,7 @@ class HealthDriverRegistry(
          * ⚠ 认领前后必须是**同一个 id** ⇒ 不能把厂商标识掺进来
          * （否则认领后 id 变了 ⇒ 已登记的设备与列表里的对不上）。
          */
-        fun stableDeviceId(address: String): String =
+        private fun stableDeviceId(address: String): String =
             UUID.nameUUIDFromBytes("bt:$address".toByteArray(Charsets.UTF_8)).toString()
     }
 }
