@@ -68,12 +68,12 @@ class ArbitrationOutputTest {
             sourceName = "指环",
         )
         assertNotNull("进行中的窗口应当有值", current)
-        assertEquals(62.0, current!!.value!!, 1e-9) // (60+61+62+63+64)/5
+        assertEquals(62.0, requireNotNull(requireNotNull(current).value), 1e-9) // (60+61+62+63+64)/5
         // ⚠⚠ **必须标注「进行中」**（D-115 ⑥）
         assertTrue("进行中的值必须带 inProgress 标记", current.inProgress)
-        assertEquals(5, current.sampleCount!!)
-        assertEquals(t0, current.windowStartMs!!)
-        assertEquals(t0 + Granularity.ONE_MINUTE.windowMs, current.windowEndMs!!)
+        assertEquals(5, requireNotNull(current.sampleCount))
+        assertEquals(t0, requireNotNull(current.windowStartMs))
+        assertEquals(t0 + Granularity.ONE_MINUTE.windowMs, requireNotNull(current.windowEndMs))
     }
 
     @Test
@@ -93,23 +93,60 @@ class ArbitrationOutputTest {
 
         assertEquals(1, finalized.size)
         val value = finalized.single()
-        assertEquals(75.0, value.value!!, 1e-9)
+        assertEquals(75.0, requireNotNull(value.value), 1e-9)
         // ⚠ 窗口五列齐全（界面要靠它切段）
-        assertEquals(t0, value.windowStartMs!!)
-        assertEquals(t0 + Granularity.ONE_MINUTE.windowMs, value.windowEndMs!!)
-        assertEquals(2, value.sampleCount!!)
-        assertEquals(70.0, value.minValue!!, 1e-9)
-        assertEquals(80.0, value.maxValue!!, 1e-9)
+        assertEquals(t0, requireNotNull(value.windowStartMs))
+        assertEquals(t0 + Granularity.ONE_MINUTE.windowMs, requireNotNull(value.windowEndMs))
+        assertEquals(2, requireNotNull(value.sampleCount))
+        assertEquals(70.0, requireNotNull(value.minValue), 1e-9)
+        assertEquals(80.0, requireNotNull(value.maxValue), 1e-9)
         // ⚠ 定稿值**不是**进行中
         assertFalse(value.inProgress)
         // ⚠ 时刻 = 窗口起点（与落库同一口径）
-        assertEquals(t0, value.measuredAtMs!!)
+        assertEquals(t0, requireNotNull(value.measuredAtMs))
         assertEquals(HealthCapability.HEART_RATE, value.capability)
         assertEquals(sourceId, value.sourceId)
     }
 
-    // ------------------------------------------------------------------ 不编造 / 不跨源
+    // 审查修复：STD-4-05 D-115 ⑨「部分聚合与定稿一致」
+    @Test
+    fun `部分聚合与定稿一致 同一窗口同一批样本`() {
+        val output = ArbitrationOutput(
+            settings = GranularitySettings().withOverride(
+                MetricClass.HEART_RATE,
+                GranularityScenario.AMBIENT,
+                Granularity.ONE_MINUTE,
+            ),
+            scenario = GranularityScenario.AMBIENT,
+        )
+        output.hr(70.0, at(0))
+        output.hr(80.0, at(20_000))
+        // ⚠ 窗口内的**最后一条**样本
+        output.hr(90.0, at(40_000))
 
+        val partial = requireNotNull(
+            output.currentValue(
+                metric = MetricClass.HEART_RATE,
+                capability = HealthCapability.HEART_RATE,
+                sourceId = sourceId,
+                sourceName = "指环",
+            ),
+        )
+        // ⚠ 下一个窗口的样本 ⇒ 前一个窗口定稿
+        val finalized = output.hr(100.0, at(60_000)).single()
+
+        assertEquals(
+            "同一窗口：部分聚合值必须与定稿值相等",
+            requireNotNull(finalized.value),
+            requireNotNull(partial.value),
+            1e-9,
+        )
+        assertEquals("同一窗口：样本数相等", partial.sampleCount, finalized.sampleCount)
+        assertEquals("同一窗口：起点相等", partial.windowStartMs, finalized.windowStartMs)
+        assertEquals("同一窗口：终点相等", partial.windowEndMs, finalized.windowEndMs)
+    }
+
+    // ------------------------------------------------------------------ 不编造 / 不跨源
     @Test
     fun `没有值的样本不产出 绝不写0冒充`() {
         val output = ArbitrationOutput(
@@ -145,14 +182,14 @@ class ArbitrationOutputTest {
         output.hr(70.0, at(0), source = "A")
         output.hr(90.0, at(0), source = "B")
 
-        val a = output.currentValue(MetricClass.HEART_RATE, HealthCapability.HEART_RATE, "A", null)!!
-        val b = output.currentValue(MetricClass.HEART_RATE, HealthCapability.HEART_RATE, "B", null)!!
+        val a = requireNotNull(output.currentValue(MetricClass.HEART_RATE, HealthCapability.HEART_RATE, "A", null))
+        val b = requireNotNull(output.currentValue(MetricClass.HEART_RATE, HealthCapability.HEART_RATE, "B", null))
 
         // ⚠ 两个源各算各的（跨源平均 = 伪数据，F-WEAR-27）
-        assertEquals(70.0, a.value!!, 1e-9)
-        assertEquals(90.0, b.value!!, 1e-9)
-        assertEquals(1, a.sampleCount!!)
-        assertEquals(1, b.sampleCount!!)
+        assertEquals(70.0, requireNotNull(a.value), 1e-9)
+        assertEquals(90.0, requireNotNull(b.value), 1e-9)
+        assertEquals(1, requireNotNull(a.sampleCount))
+        assertEquals(1, requireNotNull(b.sampleCount))
     }
 
     // ------------------------------------------------------------------ 两类源

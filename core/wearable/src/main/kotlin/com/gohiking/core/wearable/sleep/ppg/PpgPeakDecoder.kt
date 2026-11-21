@@ -130,18 +130,19 @@ object PpgPeakDecoder {
         var lastReason = "两段都解不出严格递增的峰时刻 ⇒ 段语义无法确定（不硬解）"
         for (assignment in ASSIGNMENTS) {
             val first = readSegment(payload, HEADER_BYTES, count, assignment.firstCodec)
-            if (first.info == null) {
+            // 审查修复：STD-3-01 禁用非空断言操作符 ⇒ 改安全解包（语义不变：解不出就换下一个候选方案）
+            val firstInfo = first.info
+            if (firstInfo == null) {
                 lastReason = "段一解码失败：${first.failureReason}"
                 continue
             }
-            val firstInfo = first.info!!
             val secondOffset = HEADER_BYTES + 1 + firstInfo.consumedBytes
             val second = readSegment(payload, secondOffset, count, assignment.secondCodec)
-            if (second.info == null) {
+            val secondInfo = second.info
+            if (secondInfo == null) {
                 lastReason = "段二解码失败：${second.failureReason}"
                 continue
             }
-            val secondInfo = second.info!!
             val consumed = secondOffset + 1 + secondInfo.consumedBytes
             // ---- 字节数必须**恰好**对上（`count` 与实际字节数自洽）
             if (consumed != payload.size) {

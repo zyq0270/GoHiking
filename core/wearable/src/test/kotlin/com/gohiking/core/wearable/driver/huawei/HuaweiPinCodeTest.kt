@@ -42,7 +42,7 @@ class HuaweiPinCodeTest {
         val frame = HuaweiPinCode.requestFrame()
 
         assertEquals(0x012C, frame.command)
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertEquals(1, tlvs.size)
         assertEquals(0x01, tlvs[0].tag)
         assertEquals(0, tlvs[0].value.size)

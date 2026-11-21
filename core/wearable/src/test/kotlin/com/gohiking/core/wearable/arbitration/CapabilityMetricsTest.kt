@@ -125,7 +125,7 @@ class CapabilityMetricsTest {
     fun `由wire串还原候选源身份`() {
         val ref = dataSourceRefOf("WEARABLE|jring|ring-1|heart-rate", "指环 3 Pro")
         assertNotNull(ref)
-        assertEquals(SourceKind.WEARABLE, ref!!.kind)
+        assertEquals(SourceKind.WEARABLE, requireNotNull(ref).kind)
         assertEquals("jring", ref.vendorId)
         assertEquals("ring-1", ref.deviceId)
         assertEquals("heart-rate", ref.channel)

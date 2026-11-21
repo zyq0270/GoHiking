@@ -6,6 +6,7 @@ import com.gohiking.core.wearable.driver.HealthDriverRegistry
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
 import com.gohiking.core.wearable.driver.bt.BondedDeviceLister
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
 import com.gohiking.core.wearable.driver.standard.StandardHrsDriver
@@ -21,10 +22,18 @@ import javax.inject.Singleton
 /**
  * 蓝牙 / 可穿戴设备的 Hilt 绑定（docs/WEARABLE-HEALTH-DEVICE.md §4.1 / §6）。
  *
- * v1 起有 **两个厂商实现**：**JRing 私有协议** 与 **标准 BLE 心率服务（HRS）**；
- * **已改为「驱动注册表」**：各厂商驱动通过 `@Binds @IntoSet` 进入集合，
- * 由 [HealthDriverRegistry] 统一承载 —— **发现走聚合、连接按 `vendorId` 路由**。
- * 新增品牌（华为手表等）时**只加一个实现类 + 一条 `@Binds @IntoSet`**，
+ * v1 起有 **三个厂商实现**：**JRing 私有协议**、**标准 BLE 心率服务（HRS）** 与
+ * **华为专有协议**（经典蓝牙 RFCOMM）；**已改为「驱动注册表」**：各厂商驱动通过
+ * `@Binds @IntoSet` 进入集合，由 [HealthDriverRegistry] 统一承载。
+ *
+ * ## ⚠ 发现与连接的分工（DEV §9.3 **D-92** ②）
+ *
+ * - **发现**走**聚合**：只读系统已配对设备列表（**vendor 无关**的元数据读取）⇒
+ *   设备**先出现在列表里**（还没有厂商身份）；
+ * - **认领**之后才有 `vendorId` ⇒ ⇒ **`vendorId` 是认领的「结果」，不是连接的「输入」**；
+ * - **连接**按**认领结果**路由：注册表按 `claimHint` 排序试驱动 ⇒ ⇒ **不是**「拿 `vendorId` 去连」。
+ *
+ * 新增品牌时**只加一个实现类 + 一条 `@Binds @IntoSet`**，
  * 编排层（`:core:data`）一行都不用改。
  *
  * ⚠ **作用域只标在 `@Binds` 方法上**：[JringHealthDriver] 类本身**不标** `@Singleton`
@@ -65,6 +74,20 @@ abstract class BluetoothModule {
     abstract fun bindHuaweiHealthDriver(driver: HuaweiHealthDriver): HealthDriver
 
     companion object {
+
+        /**
+         * **协议级截止时间**（PRD `F-WEAR-50` ②③④⑤）—— **进程内唯一**的守护定时线程。
+         *
+         * ⚠ **为什么放这里**：所有传输层（通用 BLE / RFCOMM / 戒指 / 标准 HRS）共用**一根**线程
+         * ⇒ ⇒ 不会随连接次数增长 ⇒ ⇒ 也保证「协议截止时间**不依赖**全局
+         * `kotlinx.coroutines.DefaultExecutor`」（真机实证：那根线程被第三方 SDK 卡住 ⇒
+         * 全 App 超时一起失效）。
+         *
+         * @see com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
+         */
+        @Provides
+        @Singleton
+        fun provideProtocolDeadline(): ProtocolDeadline = ProtocolDeadline.Default
 
         /**
          * **已配对设备来源**（真机实现：读系统 bond 列表，**只读元数据、不连接**）。

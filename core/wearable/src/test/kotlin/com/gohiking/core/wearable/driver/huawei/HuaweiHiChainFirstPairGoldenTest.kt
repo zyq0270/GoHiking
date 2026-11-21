@@ -54,7 +54,7 @@ class HuaweiHiChainFirstPairGoldenTest {
 
     @Test
     fun `op1 step1 的 TLV 总长是 687 字节`() {
-        val tlvs = HuaweiTlvCodec.parse(goldenFrame().tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(goldenFrame().tlvBytes))
 
         // tag(1) + VarInt(长度) + value(长度)，逐个 TLV 求和
         val total = tlvs.sumOf { 1 + HuaweiTlvCodec.writeVarInt(it.value.size).size + it.value.size }
@@ -76,13 +76,13 @@ class HuaweiHiChainFirstPairGoldenTest {
 
     @Test
     fun `op1 step1 的 peerAuthId 是 authId 的 hex`() {
-        val payload = jsonObject(goldenFrame()).obj("payload")!!
+        val payload = requireNotNull(jsonObject(goldenFrame()).obj("payload"))
 
         assertEquals(
             "3030303130323033303430353036303730383039304130423043304430453046",
             payload.str("peerAuthId"),
         )
-        assertEquals(64, payload.str("peerAuthId")!!.length)
+        assertEquals(64, requireNotNull(payload.str("peerAuthId")).length)
     }
 
     // ------------------------------------------------------------------ ⑥ peer/connDeviceId
@@ -94,7 +94,7 @@ class HuaweiHiChainFirstPairGoldenTest {
         assertEquals(AUTH_ID_SELF, json.str("peerDeviceId"))
         assertEquals(AUTH_ID_SELF, json.str("connDeviceId"))
         // ⚠ **原文**（32 个 ASCII 字符）⇒ 不是 hex（hex 的话就是 64 个字符）
-        assertEquals(32, json.str("peerDeviceId")!!.length)
+        assertEquals(32, requireNotNull(json.str("peerDeviceId")).length)
     }
 
     // ------------------------------------------------------------------ ⑦ requestId
@@ -107,7 +107,7 @@ class HuaweiHiChainFirstPairGoldenTest {
         // JSON 里是**十进制字符串**（不是 hex）
         assertEquals("1700000000000", json.str("requestId"))
         // TLV 0x03 里是**同一个值**的 8 字节大端
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertArrayEquals(
             HuaweiCaptureVectors.hex("0000018bcfe56800"),
             tlvs.first { it.tag == 0x03 }.value,
@@ -119,7 +119,7 @@ class HuaweiHiChainFirstPairGoldenTest {
     @Test
     fun `op1 的 payload 没有 pkgName serviceType keyLength 且外层没有 isDeviceLevel`() {
         val json = jsonObject(goldenFrame())
-        val payload = json.obj("payload")!!
+        val payload = requireNotNull(json.obj("payload"))
 
         assertEquals(null, payload.str("pkgName"))
         assertEquals(null, payload.str("serviceType"))
@@ -161,7 +161,7 @@ class HuaweiHiChainFirstPairGoldenTest {
             requestId = HuaweiHiChain.requestIdFrom(REQUEST_ID_MILLIS),
         )
         val json = jsonObject(frame)
-        val payload = json.obj("payload")!!
+        val payload = requireNotNull(json.obj("payload"))
 
         assertEquals(
             listOf(
@@ -182,7 +182,7 @@ class HuaweiHiChainFirstPairGoldenTest {
             json.entries.map { it.first },
         )
         // ⚠ op=2 的 JSON 以 **NUL 结尾**（真机抓包实证）
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertEquals(0.toByte(), tlvs.first { it.tag == 0x01 }.value.last())
     }
 
@@ -191,7 +191,7 @@ class HuaweiHiChainFirstPairGoldenTest {
     @Test
     fun `诊断输出：把 op1 step1 的整帧与 JSON 打到 stdout（抓包比对用）`() {
         val frame = goldenFrame()
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         println("=== HUAWEI_OP1_STEP1_JSON ===")
         println(jsonText(frame))
         println("=== HUAWEI_OP1_STEP1_LEN ===")
@@ -218,7 +218,7 @@ class HuaweiHiChainFirstPairGoldenTest {
 
     /** 取帧 TLV 0x01 里的 JSON 文本。 */
     private fun jsonText(frame: HuaweiFrame): String {
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         val raw = tlvs.first { it.tag == 0x01 }.value
         // ⚠ op=0x01 的 JSON **不带** NUL 结尾；op=0x02 带 ⇒ 这里统一去掉（若有）
         val end = if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size
@@ -227,7 +227,7 @@ class HuaweiHiChainFirstPairGoldenTest {
 
     /** 取帧 TLV 0x01 里的 JSON 对象。 */
     private fun jsonObject(frame: HuaweiFrame): HuaweiJsonValue.Obj =
-        HuaweiJson.parse(jsonText(frame))!!
+        requireNotNull(HuaweiJson.parse(jsonText(frame)))
 
     private companion object {
 
@@ -249,6 +249,12 @@ class HuaweiHiChainFirstPairGoldenTest {
          * ⚠ `isoSalt` 是 **32 个 hex 字符**（16 字节）；`peerAuthId` 是 authId 的 hex（64 个字符）。
          */
         const val EXPECTED_JSON: String =
-            """{"authForm":0,"payload":{"version":{"minVersion":"1.0.0","currentVersion":"2.0.16"},"isoSalt":"404142434445464748494A4B4C4D4E4F","peerAuthId":"3030303130323033303430353036303730383039304130423043304430453046","operationCode":1,"seed":"202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F","peerUserType":0},"groupAndModuleVersion":"2.0.1","message":1,"requestId":"1700000000000","groupId":"7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989","groupName":"health_group_name","groupOp":2,"groupType":256,"peerDeviceId":"000102030405060708090A0B0C0D0E0F","connDeviceId":"000102030405060708090A0B0C0D0E0F","appId":"com.huawei.health","ownerName":""}"""
+            """{"authForm":0,"payload":{"version":{"minVersion":"1.0.0","currentVersion":"2.0.16"},"isoSalt":"4""" +
+                """04142434445464748494A4B4C4D4E4F","peerAuthId":"3030303130323033303430353036303730383039304130423""" +
+                """043304430453046","operationCode":1,"seed":"202122232425262728292A2B2C2D2E2F303132333435363738393""" +
+                """A3B3C3D3E3F","peerUserType":0},"groupAndModuleVersion":"2.0.1","message":1,"requestId":"17000000""" +
+                """00000","groupId":"7B0BC0CBCE474F6C238D9661C63400B797B166EA7849B3A370FC73A9A236E989","groupName":""" +
+                """"health_group_name","groupOp":2,"groupType":256,"peerDeviceId":"000102030405060708090A0B0C0D0E0F""" +
+                """","connDeviceId":"000102030405060708090A0B0C0D0E0F","appId":"com.huawei.health","ownerName":""}"""
     }
 }

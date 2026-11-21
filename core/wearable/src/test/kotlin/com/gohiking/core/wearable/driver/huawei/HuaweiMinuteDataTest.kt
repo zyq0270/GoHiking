@@ -299,7 +299,7 @@ class HuaweiMinuteDataTest {
     /** 断言解析成功并返回记录。 */
     private fun assertNotNullRecord(record: HuaweiMinuteRecord?): HuaweiMinuteRecord {
         assertTrue("分钟解析失败", record != null)
-        return record!!
+        return requireNotNull(record)
     }
 
     /** 造一个 `0x84` 分钟条目（`{ 5 = 偏移, 6 = 原始字节 }`）。 */

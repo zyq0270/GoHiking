@@ -15,10 +15,17 @@ import java.io.File
  * | 顺序 | 来源 | 说明 |
  * |---|---|---|
  * | 1 | **显式参数** | 测试 / 调用方直接给（⇒ 最可控） |
- * | 2 | **环境变量 `GO_HIKING_SLEEP_FILES`** | ⭐ **明天最常用**（一条命令换目录） |
+ * | 2 | **环境变量 `GO_HIKING_SLEEP_FILES`** | ⭐ **最常用**（一条命令换目录） |
  * | 3 | **系统属性 `gohiking.sleep.files`** | 备用口子 |
- * | 4 | **本机约定目录** | `C:\Users\hxzha\AppData\Local\Temp\opencode\sleepfiles` |
- * | 5 | `<java.io.tmpdir>/opencode/sleepfiles` | 兜底（可移植） |
+ * | 4 | `<java.io.tmpdir>/opencode/sleepfiles` | 兜底（**可移植**） |
+ *
+ * ## ⚠⚠ **审查修复：STD-1-11 / SPC-1-05**
+ *
+ * - ⚠ 原先候选链里第 4 条是「**本机约定目录**」= **开发者本机的绝对路径**
+ *   （形如 `C:\Users\<某人>\AppData\Local\Temp\opencode\sleepfiles`）⇒ ⇒ **已删除**
+ *   （**个人机路径不许进源码** ⇒ 更不许进 APK）；
+ * - ⚠ 本文件（连同 `HuaweiSleepBench`）**只被测试引用** ⇒ ⇒ **整体移出生产源集**
+ *   （现在住在 `core/wearable/src/test/.../huawei/sleepflow/` ⇒ **不进 APK**）。
  *
  * ## ⚠ 环境变量**可能读到旧值**（Gradle 守护进程）
  *
@@ -45,18 +52,11 @@ object SleepFileSources {
     const val DATA_FILE_NAME: String = "sleep_data.bin"
 
     /**
-     * **本机约定目录**（明天把真机文件放这儿就行）。
-     *
-     * ⚠ 与 `AGENTS.md` 里约定的临时目录一致（`...\Temp\opencode`）。
-     */
-    const val FALLBACK_DIR: String = "C:\\Users\\hxzha\\AppData\\Local\\Temp\\opencode\\sleepfiles"
-
-    /**
      * **候选目录**（按优先级排列；⚠ **可能重复** ⇒ 读取方按顺序试即可）。
      *
      * ## ⚠⚠ **显式指定 ⇒ 就用它**（**不再看后面的候选**）
      *
-     * - ⇒ ⇒ 单测**确定**（不会因为「本机约定目录里恰好有文件」而变红）；
+     * - ⇒ ⇒ 单测**确定**（不会因为「某个候选目录里恰好有文件」而变红）；
      * - ⇒ ⇒ 调用方说「就看这个目录」时，我们**不越权**去别的目录找。
      *
      * @param explicitDir 显式指定的目录（**空白 ⇒ 走下面的候选链**）。
@@ -69,7 +69,8 @@ object SleepFileSources {
         val result = LinkedHashSet<File>()
         System.getenv(ENV_DIR)?.trim()?.takeIf { it.isNotEmpty() }?.let { result += File(it) }
         System.getProperty(PROP_DIR)?.trim()?.takeIf { it.isNotEmpty() }?.let { result += File(it) }
-        result += File(FALLBACK_DIR)
+        // ⚠ 审查修复：STD-1-11 / SPC-1-05 删掉了「开发者本机绝对路径」那条候选
+        //   ⇒ ⇒ 只留**可移植**的兜底（`<java.io.tmpdir>/opencode/sleepfiles`）。
         System.getProperty("java.io.tmpdir")?.trim()?.takeIf { it.isNotEmpty() }?.let {
             result += File(it, "opencode/sleepfiles")
         }

@@ -79,10 +79,12 @@ const val SLEEP_FUSED_SOURCE_ID: String = "FUSED|fused||sleep-stage-priority"
  * | I4 | `totalSleepMs` = 各段时长之和 = **该分量内所有输入段的并集长度**（不冲突 ⇒ 各源之和；冲突 ⇒ 重叠区**只算一次**）。 |
  * | I5 | `fallAsleepAtMs` = 段起点最小值；`wakeUpAtMs` = 段终点最大值。 |
  * | I6 | 段的 `stage` = 该片**胜出方**的阶段；「无阶段」= 最低档 ⇒ 让位但**不重叠部分原样保留**；两侧都无阶段 ⇒ 结果仍是 `null`（⚠ **绝不编阶段**）。 |
- * | I7 | 夜级 `sourceId`：贡献来源去重后 = 1 ⇒ 该来源；≥ 2 ⇒ [SLEEP_FUSED_SOURCE_ID]；`sourceName`：单源取该 `sourceId` 下**字典序最小**的非空名，多源 = `null`。 |
+ * | I7 | 夜级 `sourceId`：贡献来源去重后 = 1 ⇒ 该来源；≥ 2 ⇒ [SLEEP_FUSED_SOURCE_ID]。 |
  * | I8 | ⚠ **输出里没有空夜**（无合法段的输入夜被**丢弃**）。 |
  * | I9 | 同样输入 ⇒ 同样输出；⚠ **与输入顺序无关**（排序键钉死：起点 / 终点 / 来源 / 阶段）。 |
  * | I10 | 输出夜之间**互不重叠**（不同分量之间必有空档 ⇒ 跨分量不重计）。 |
+ *
+ * ⚠ I7 的 `sourceName` 口径：单源取该 `sourceId` 下**字典序最小**的非空名；多源 = `null`。
  *
  * ## ⭐ 切片是怎么做的（举例）
  *

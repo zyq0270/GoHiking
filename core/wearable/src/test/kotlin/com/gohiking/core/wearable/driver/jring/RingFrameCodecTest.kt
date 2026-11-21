@@ -45,7 +45,9 @@ class RingFrameCodecTest {
 
     @Test
     fun `时间同步命令的 epoch 秒是小端`() {
-        val frame = RingFrameCodec.encode(RingCommand.SetDeviceTime(epochSeconds = 0x01020304L, timezoneOffsetHours = 8))
+        val frame = RingFrameCodec.encode(
+            RingCommand.SetDeviceTime(epochSeconds = 0x01020304L, timezoneOffsetHours = 8),
+        )
 
         assertArrayEquals(
             byteArrayOf(0x04, 0x03, 0x02, 0x01),

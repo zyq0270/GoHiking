@@ -161,6 +161,6 @@ class HrsMeasurementParserTest {
     private fun parsed(vararg bytes: Int): HrsMeasurement {
         val measurement = HrsMeasurementParser.parse(ByteArray(bytes.size) { bytes[it].toByte() })
         assertNotNull("期望解析成功，实际被丢弃", measurement)
-        return measurement!!
+        return requireNotNull(measurement)
     }
 }

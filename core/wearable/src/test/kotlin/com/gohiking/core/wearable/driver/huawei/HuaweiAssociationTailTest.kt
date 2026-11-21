@@ -184,10 +184,10 @@ class HuaweiAssociationTailTest {
             )
             val iv = HuaweiTlvCodec.find(tlvs, 0x7d)?.value
             assertNotNull("缺 0x7d（IV）", iv)
-            assertEquals("IV 必须是 16 字节", 16, iv!!.size)
+            assertEquals("IV 必须是 16 字节", 16, requireNotNull(iv).size)
             val cipher = HuaweiTlvCodec.find(tlvs, 0x7e)?.value
             assertNotNull("缺 0x7e（密文）", cipher)
-            assertTrue("0x7e 至少含 16 字节 GCM tag", cipher!!.size >= 16)
+            assertTrue("0x7e 至少含 16 字节 GCM tag", requireNotNull(cipher).size >= 16)
             ivs += iv
         }
         assertFalse(
@@ -260,9 +260,9 @@ class HuaweiAssociationTailTest {
     private fun decryptSent(frame: HuaweiFrame): ByteArray {
         val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)
         assertNotNull("发出的帧不是 TLV", tlvs)
-        val envelope = HuaweiEncryptedEnvelopeCodec.of(tlvs!!)
+        val envelope = HuaweiEncryptedEnvelopeCodec.of(requireNotNull(tlvs))
         assertNotNull("发出的帧不是加密信封", envelope)
-        val outcome = HuaweiDataChannel.decrypt(envelope!!, DATA_KEY, SESSION_KEY)
+        val outcome = HuaweiDataChannel.decrypt(requireNotNull(envelope), DATA_KEY, SESSION_KEY)
         assertTrue("发出去的帧必须能用 dataKey 解开：$outcome", outcome is HuaweiDecryptOutcome.Decrypted)
         return (outcome as HuaweiDecryptOutcome.Decrypted).plain
     }

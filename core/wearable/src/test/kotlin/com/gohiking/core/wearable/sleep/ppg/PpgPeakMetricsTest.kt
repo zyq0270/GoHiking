@@ -41,7 +41,7 @@ class PpgPeakMetricsTest {
         val hrv = PpgPeakMetrics.hrvOf(peaks, params)
 
         assertNotNull(hrv.rmssdMs)
-        assertEquals(Math.sqrt(700.0), hrv.rmssdMs!!, 1e-9)
+        assertEquals(Math.sqrt(700.0), requireNotNull(hrv.rmssdMs), 1e-9)
     }
 
     @Test
@@ -53,7 +53,7 @@ class PpgPeakMetricsTest {
         val hrv = PpgPeakMetrics.hrvOf(peaks, params)
 
         assertNotNull(hrv.sdnnMs)
-        assertEquals(Math.sqrt(875.0 / 3.0), hrv.sdnnMs!!, 1e-9)
+        assertEquals(Math.sqrt(875.0 / 3.0), requireNotNull(hrv.sdnnMs), 1e-9)
     }
 
     @Test
@@ -64,7 +64,7 @@ class PpgPeakMetricsTest {
         val hrv = PpgPeakMetrics.hrvOf(peaks, params)
 
         assertNotNull(hrv.heartRateBpm)
-        assertEquals(60_000.0 / 1007.5, hrv.heartRateBpm!!, 1e-9)
+        assertEquals(60_000.0 / 1007.5, requireNotNull(hrv.heartRateBpm), 1e-9)
     }
 
     @Test
@@ -146,8 +146,8 @@ class PpgPeakMetricsTest {
 
     @Test
     fun `中位数奇数取正中偶数取中间两个的平均`() {
-        assertEquals(2.0, PpgPeakMetrics.median(listOf(1.0, 2.0, 3.0))!!, 1e-9)
-        assertEquals(2.5, PpgPeakMetrics.median(listOf(1.0, 2.0, 3.0, 4.0))!!, 1e-9)
+        assertEquals(2.0, requireNotNull(PpgPeakMetrics.median(listOf(1.0, 2.0, 3.0))), 1e-9)
+        assertEquals(2.5, requireNotNull(PpgPeakMetrics.median(listOf(1.0, 2.0, 3.0, 4.0))), 1e-9)
         assertNull(PpgPeakMetrics.median(emptyList()))
     }
 
@@ -164,7 +164,7 @@ class PpgPeakMetricsTest {
 
         assertNotNull(hrv.heartRateBpm)
         // ⚠ RR 全是 1000 ⇒ HR = 60
-        assertEquals(60.0, hrv.heartRateBpm!!, 1e-9)
+        assertEquals(60.0, requireNotNull(hrv.heartRateBpm), 1e-9)
         assertTrue(hrv.rmssdMs == 0.0)
     }
 }

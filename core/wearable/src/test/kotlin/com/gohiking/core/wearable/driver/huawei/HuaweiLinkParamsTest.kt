@@ -30,7 +30,9 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `响应的各个 TLV 逐个对上`() {
-        val params = HuaweiLinkParams.parse(frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)))
+        val params = HuaweiLinkParams.parse(
+            frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)),
+        )
 
         // ⚠ TLV1（协议版本）真机是 **0x02**（规格表写 0x01 ⇒ 以真机为准）
         assertEquals(2, params.protocolVersion)
@@ -43,7 +45,9 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `authVersion 取 TLV5 的 value 1 而不是 value 0`() {
-        val params = HuaweiLinkParams.parse(frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)))
+        val params = HuaweiLinkParams.parse(
+            frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)),
+        )
 
         // ⚠ 真机 TLV5 = `00 01` + 16B nonce ⇒ authVersion 在 **value[1]**
         assertEquals(1, params.authVersion)
@@ -54,14 +58,16 @@ class HuaweiLinkParamsTest {
     @Test
     fun `响应没有 TLV 0x0C 时 encryptMethod 取 0`() {
         // ⚠ 真机 RX 里**确实没有** 0x0C（encryptMethod）⇒ 缺省必须是 0
-        val params = HuaweiLinkParams.parse(frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)))
+        val params = HuaweiLinkParams.parse(
+            frame(HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)),
+        )
 
         assertEquals(0, params.encryptMethod)
     }
 
     @Test
     fun `TLV 里有 0x0C 时能取到 encryptMethod`() {
-        val tlvs = HuaweiTlvCodec.parse(tlvPart())!!.toMutableList()
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvPart())).toMutableList()
         tlvs += HuaweiTlv(0x0C, byteArrayOf(0x01))
 
         val params = HuaweiLinkParams.parse(
@@ -73,7 +79,7 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `deviceSupportType 不是 4 时抛不支持`() {
-        val tlvs = HuaweiTlvCodec.parse(tlvPart())!!.toMutableList()
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvPart())).toMutableList()
         val index = tlvs.indexOfFirst { it.tag == 0x07 }
         tlvs[index] = HuaweiTlv(0x07, byteArrayOf(0x02))
 
@@ -87,7 +93,7 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `响应缺少 deviceSupportType 时按设备没在工作处理`() {
-        val tlvs = HuaweiTlvCodec.parse(tlvPart())!!.filter { it.tag != 0x07 }
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvPart())).filter { it.tag != 0x07 }
 
         try {
             HuaweiLinkParams.parse(frame(byteArrayOf(0x01, 0x01) + HuaweiTlvCodec.build(tlvs)))
@@ -99,7 +105,7 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `请求帧是五个空值 TLV 且顺序为 1 2 3 4 10`() {
-        val tlvs = HuaweiTlvCodec.parse(HuaweiLinkParams.requestFrame().tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(HuaweiLinkParams.requestFrame().tlvBytes))
 
         assertEquals(5, tlvs.size)
         assertEquals(listOf(0x01, 0x02, 0x03, 0x04, 0x10), tlvs.map { it.tag })
@@ -108,7 +114,7 @@ class HuaweiLinkParamsTest {
 
     @Test
     fun `真机响应的 TLV 分解是七个 TLV`() {
-        val tlvs = HuaweiTlvCodec.parse(tlvPart())!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvPart()))
 
         assertEquals(7, tlvs.size)
         assertEquals(listOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x09), tlvs.map { it.tag })

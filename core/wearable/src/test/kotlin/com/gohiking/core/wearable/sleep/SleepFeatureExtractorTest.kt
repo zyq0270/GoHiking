@@ -1,8 +1,5 @@
 package com.gohiking.core.wearable.sleep
 
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepAccRecord
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
 import com.gohiking.core.wearable.sleep.ppg.PpgPeak
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -141,13 +138,13 @@ class SleepFeatureExtractorTest {
         // ⚠ 第一分钟：15 个格全动
         assertEquals(15, features[0].activitySlots)
         assertEquals(15, features[0].activityObservedSlots)
-        assertEquals(1.0, features[0].activityRatio!!, 1e-9)
+        assertEquals(1.0, requireNotNull(features[0].activityRatio), 1e-9)
         // ⚠ 第二分钟：15 格里有 1 格来自第一条记录（= 动），其余来自第二条（= 静）
         assertEquals(1, features[1].activitySlots)
         assertEquals(15, features[1].activityObservedSlots)
-        assertEquals(1.0 / 15.0, features[1].activityRatio!!, 1e-9)
+        assertEquals(1.0 / 15.0, requireNotNull(features[1].activityRatio), 1e-9)
         // ⚠ **动的那分钟明显更高**
-        assertTrue(features[0].activityRatio!! > features[1].activityRatio!!)
+        assertTrue(requireNotNull(features[0].activityRatio) > requireNotNull(features[1].activityRatio))
     }
 
     @Test
@@ -164,7 +161,7 @@ class SleepFeatureExtractorTest {
         assertEquals(15, full.activitySlots)
         assertEquals(1, masked.activityObservedSlots)
         assertEquals(1, masked.activitySlots)
-        assertEquals(1.0, masked.activityRatio!!, 1e-9)
+        assertEquals(1.0, requireNotNull(masked.activityRatio), 1e-9)
     }
 
     @Test
@@ -178,9 +175,9 @@ class SleepFeatureExtractorTest {
             uncalibrated().copy(activityBitPolarity = ActivityBitPolarity.BIT_CLEAR_IS_ACTIVE),
         ).extract(segments, data).single()
 
-        assertEquals(1.0, setIsActive.activityRatio!!, 1e-9)
+        assertEquals(1.0, requireNotNull(setIsActive.activityRatio), 1e-9)
         // ⚠ 极性反过来 ⇒ 「全 1」变成「全静」
-        assertEquals(0.0, clearIsActive.activityRatio!!, 1e-9)
+        assertEquals(0.0, requireNotNull(clearIsActive.activityRatio), 1e-9)
     }
 
     @Test
@@ -228,7 +225,7 @@ class SleepFeatureExtractorTest {
         assertTrue(feature.hasHeartRate)
         assertNotNull(feature.heartRateBpm)
         // ⚠ 60 秒 / 1 秒 = 60 拍
-        assertEquals(60.0, feature.heartRateBpm!!, 1e-6)
+        assertEquals(60.0, requireNotNull(feature.heartRateBpm), 1e-6)
         // ⚠⚠ **不需要采样率**（【实证】峰时刻自带 10 ms 量化）
         assertNull(uncalibrated().ppgSampleRateHz)
     }
@@ -244,9 +241,9 @@ class SleepFeatureExtractorTest {
 
         val feature = extractor.extract(segments, dataOf(), peaks).single()
 
-        assertEquals(Math.sqrt(700.0), feature.rmssdMs!!, 1e-9)
-        assertEquals(Math.sqrt(875.0 / 3.0), feature.sdnnMs!!, 1e-9)
-        assertEquals(60_000.0 / 1007.5, feature.heartRateBpm!!, 1e-9)
+        assertEquals(Math.sqrt(700.0), requireNotNull(feature.rmssdMs), 1e-9)
+        assertEquals(Math.sqrt(875.0 / 3.0), requireNotNull(feature.sdnnMs), 1e-9)
+        assertEquals(60_000.0 / 1007.5, requireNotNull(feature.heartRateBpm), 1e-9)
     }
 
     @Test
@@ -290,7 +287,7 @@ class SleepFeatureExtractorTest {
         assertNull(feature.sdnnMs)
         // ⚠ 但**峰数**与**RR 均值**是**直接观测**，仍然给出来（供标定看）
         assertEquals(10, feature.ppgPeakCount)
-        assertEquals(100.0, feature.ppgRrMeanMs!!, 1e-9)
+        assertEquals(100.0, requireNotNull(feature.ppgRrMeanMs), 1e-9)
     }
 
     @Test
@@ -307,7 +304,7 @@ class SleepFeatureExtractorTest {
         assertEquals(30, features[0].ppgPeakCount)
         assertEquals(10, features[1].ppgPeakCount)
         // ⚠ 第一分钟：RR = 1000 ⇒ HR = 60
-        assertEquals(60.0, features[0].heartRateBpm!!, 1e-6)
+        assertEquals(60.0, requireNotNull(features[0].heartRateBpm), 1e-6)
         // ⚠ 第二分钟：RR = 3000 ⇒ **超界** ⇒ ⇒ 不可用
         assertNull(features[1].heartRateBpm)
     }

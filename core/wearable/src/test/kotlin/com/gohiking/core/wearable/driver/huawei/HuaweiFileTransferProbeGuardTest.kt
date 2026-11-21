@@ -40,11 +40,17 @@ import java.io.IOException
  */
 class HuaweiFileTransferProbeGuardTest {
 
+    // 审查修复：STD-2-12 / A5 —— 「探针跑过了没」已改成**驱动实例的字段**
+    //   ⇒ ⇒ **不再有进程级可变标志** ⇒ ⇒ 这里的 `setUp` 不再需要静态复位
+    //   ⇒ ⇒ 每个用例各自**新建驱动实例** ⇒ 状态天然隔离（互不漏状态）。
     @Before
     fun setUp() {
-        // ⚠⚠ 「探针跑过了没」是**进程级**标志 ⇒ 每个用例前都要复位
-        //   （否则「跑过」的判定会顺序依赖地漏到别的用例）。
-        HuaweiHealthDriver.resetFileTransferProbeRanForTest()
+        // ⚠ 审查修复：STD-2-12 —— 原先这里调的是**静态**方法
+        //   `HuaweiHealthDriver.resetFileTransferProbeRanForTest()`（进程级全局状态）
+        //   ⇒ ⇒ 现在改成**实例方法**（复位只影响那一个实例）。
+        //   ⇒ 本文件里每个用例都**自己新建驱动** ⇒ 复位其实已经多余，
+        //   ⇒ 但仍然显式调一次：**顺带把「实例方法」这条契约钉住**。
+        driver().resetFileTransferProbeRanForTest()
     }
 
     // ------------------------------------------------------------------ B1｜怎么等回包
@@ -142,7 +148,8 @@ class HuaweiFileTransferProbeGuardTest {
 
     @Test
     fun `B3 全无回包之后标志被复位 下次连接会再跑`() = runTest {
-        val driver = driver()
+        // ⚠ 审查修复：STD-1-12 —— 探针默认关 ⇒ ⇒ **显式打开**（否则这条断言必红）
+        val driver = driver(fileTransferProbeEnabled = true)
         val silent = ProbeScriptChannel()
         val session1 = huaweiTestSession(silent, deadline = VirtualHuaweiDeadline())
 
@@ -153,7 +160,7 @@ class HuaweiFileTransferProbeGuardTest {
         )
 
         assertNotNull(report1)
-        assertFalse(report1!!.anyResponded)
+        assertFalse(requireNotNull(report1).anyResponded)
         assertEquals(16, silent.requests.size)
 
         // ⚠⚠ **复位** ⇒ 下次连接**再跑**（表没醒 ⇒ 可重复性不能是 0）
@@ -170,8 +177,9 @@ class HuaweiFileTransferProbeGuardTest {
     }
 
     @Test
-    fun `B3 有回包之后不再跑 每进程只跑一次`() = runTest {
-        val driver = driver()
+    fun `B3 有回包之后不再跑 每个驱动实例只跑一次`() = runTest {
+        // ⚠ 审查修复：STD-1-12 —— 探针默认关 ⇒ ⇒ **显式打开**
+        val driver = driver(fileTransferProbeEnabled = true)
         val chatty = ProbeScriptChannel { _, command -> listOf(encryptedFrame(command)) }
         val session1 = huaweiTestSession(chatty, deadline = VirtualHuaweiDeadline())
 
@@ -182,10 +190,10 @@ class HuaweiFileTransferProbeGuardTest {
         )
 
         assertNotNull(report1)
-        assertTrue(report1!!.anyResponded)
+        assertTrue(requireNotNull(report1).anyResponded)
         assertEquals(16, chatty.requests.size)
 
-        // ⚠⚠ **表醒着 ⇒ 不复位 ⇒ 本进程不再跑**
+        // ⚠⚠ **表醒着 ⇒ 不复位 ⇒ 本实例不再跑**
         val quiet = ProbeScriptChannel()
         val session2 = huaweiTestSession(quiet, deadline = VirtualHuaweiDeadline())
         val report2 = driver.runFileTransferProbeIfNeeded(
@@ -194,7 +202,7 @@ class HuaweiFileTransferProbeGuardTest {
             coreSleepNewFileSupport = false,
         )
 
-        assertNull("有回包之后不该再跑（每进程一次）", report2)
+        assertNull("有回包之后不该再跑（每个实例一次）", report2)
         assertEquals(0, quiet.requests.size)
     }
 
@@ -202,7 +210,8 @@ class HuaweiFileTransferProbeGuardTest {
 
     @Test
     fun `④ 10_10 为 false 但新文件协议为 true 时探针仍然跑`() = runTest {
-        val driver = driver()
+        // ⚠ 审查修复：STD-1-12 —— 探针默认关 ⇒ ⇒ **显式打开**
+        val driver = driver(fileTransferProbeEnabled = true)
         val channel = ProbeScriptChannel()
         val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
 
@@ -218,7 +227,8 @@ class HuaweiFileTransferProbeGuardTest {
 
     @Test
     fun `④ 两个触发条件都不满足时探针不跑`() = runTest {
-        val driver = driver()
+        // ⚠ 审查修复：STD-1-12 —— **开关是开的**（⇒ 「不跑」只能是因为**触发条件**不满足）
+        val driver = driver(fileTransferProbeEnabled = true)
         val channel = ProbeScriptChannel()
         val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
 
@@ -235,22 +245,25 @@ class HuaweiFileTransferProbeGuardTest {
     @Test
     fun `④ 真机链路 10_10 为 false 但 0x0131 的新文件协议位为 true 时探针仍然跑`() = runTest {
         val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, false) })
-        val driver = driver(channel)
+        // ⚠ 审查修复：STD-1-12 —— 探针默认关 ⇒ ⇒ **显式打开**（否则这 16 步根本不会跑）
+        val driver = driver(channel, fileTransferProbeEnabled = true)
 
         driver.connect(device())
 
-        // ⚠⚠ **service 44（`0x2C01`）那 5 步必须跑到**
+        // ⚠⚠ **service 44（`0x2C01`）那几步必须跑到**
         //   （⇒ 否则「表若不报 10.10 ⇒ 探针一步都不跑」⇒ **明天白跑一次真机**）
         val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
         assertTrue(
             "探针没跑（service 44 的命令一个都没有）：" + fileCommands.toString(),
-            fileCommands.count { it == HuaweiFileTransfer.COMMAND_COMMON_FILE_GET } == 5,
+            fileCommands.count { it == HuaweiFileTransfer.COMMAND_COMMON_FILE_GET } >= 5,
         )
-        // ⚠ 而且**只有探针那 16 条**（`10.10` = false ⇒ 正式下载**没跑**）
+        // ⚠ 审查修复：SPC-1-02 —— 新文件协议位为真 ⇒ **正式下载也改走 service 44**
+        //   （不再被 `10.10` 挡住）⇒ 现在的口径 = 「正式下载（service 44）+ 探针那 16 步」
+        val probeCommands = HuaweiFileTransferProbe.matrix().map { it.command }
         assertEquals(
-            "正式下载不该跑（10.10=false）⇒ 只该有探针那 16 条：" + fileCommands.toString(),
-            16,
-            fileCommands.size,
+            "探针的 16 步必须都跑到（在正式下载之后）：" + fileCommands.toString(),
+            probeCommands,
+            fileCommands.takeLast(probeCommands.size),
         )
     }
 
@@ -259,31 +272,34 @@ class HuaweiFileTransferProbeGuardTest {
     @Test
     fun `B2 探针排在正式下载之后 正式流程不被污染`() = runTest {
         val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, true) })
-        val driver = driver(channel)
+        // ⚠ 审查修复：STD-1-12 —— 探针默认关 ⇒ ⇒ **显式打开**
+        val driver = driver(channel, fileTransferProbeEnabled = true)
 
         driver.connect(device())
 
         val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
-        // ⚠ 正式下载 = 两个文件类型 ×（`0x0A02` 握手 + `0x0A03` 查文件信息）
-        val formal = listOf(
-            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
-            HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
+        // ⚠ 审查修复：SPC-1-02 —— 新文件协议位为真 ⇒ **正式下载改走 service 44**
+        //   ⇒ 正式下载 = 每个文件类型「`0x2C01` 取文件 + service 10 的握手 / 查信息」
+        //   ⇒ ⚠ 旧口径（「正式下载以 `0x0A02` 开头」）已不成立。
+        val formalPerType = listOf(
+            HuaweiFileTransfer.COMMAND_COMMON_FILE_GET,
             HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
             HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
         )
-        assertEquals("正式下载的命令序列不对：" + fileCommands.toString(), formal, fileCommands.take(4))
+        val formal = formalPerType + formalPerType
+        assertEquals("正式下载的命令序列不对：" + fileCommands.toString(), formal, fileCommands.take(6))
         // ⚠⚠ **探针的 16 步必须全在正式下载之后**
         val probeCommands = HuaweiFileTransferProbe.matrix().map { it.command }
         assertEquals(
             "探针的命令序列不对：" + fileCommands.toString(),
             probeCommands,
-            fileCommands.drop(4),
+            fileCommands.drop(6),
         )
         // ⚠⚠ **反向断言**：探针**不许**排在正式下载之前
         val formalEnd = formal.size - 1
         assertTrue(
             "探针必须排在正式下载之后（正式下载最后一条下标 = $formalEnd）",
-            formalEnd < 4,
+            formalEnd < 6,
         )
     }
 
@@ -313,13 +329,18 @@ class HuaweiFileTransferProbeGuardTest {
 
     @Test
     fun `⑤ fileTransferProbeEnabled 是实例字段 改一个不影响另一个`() {
-        val first = driver()
-        val second = driver()
+        val first = driver(fileTransferProbeEnabled = true)
+        val second = driver(fileTransferProbeEnabled = true)
 
-        // ⚠ 默认值**保持 true**（明天还要用 ⇒ 定论后再改 false）
+        // ⚠ 审查修复：STD-1-12 / A1 —— **默认值是 false**（实验性代码不该随发布走）
+        assertFalse(
+            "默认必须关（发布版不该每进程首连就发 ~16 条未确证命令）",
+            HuaweiHealthDriver.FILE_TRANSFER_PROBE_ENABLED_DEFAULT,
+        )
+        assertFalse("默认构造的驱动 ⇒ 探针是关的", driver().fileTransferProbeEnabled)
+        // ⚠ **显式打开**才开
         assertTrue(first.fileTransferProbeEnabled)
         assertTrue(second.fileTransferProbeEnabled)
-        assertTrue(HuaweiHealthDriver.FILE_TRANSFER_PROBE_ENABLED_DEFAULT)
 
         // ⚠⚠ 改**一个**实例 ⇒ **另一个**不受影响（⚠ 旧实现是全局 `var` ⇒ 会漏）
         first.fileTransferProbeEnabled = false
@@ -329,6 +350,70 @@ class HuaweiFileTransferProbeGuardTest {
             "改一个实例不该影响另一个实例（旧的全局 var 会漏）",
             second.fileTransferProbeEnabled,
         )
+    }
+
+    // ------------------------------------------------------------------ STD-1-12｜默认值（探针默认不跑）
+
+    @Test
+    fun `STD-1-12 默认构造的驱动不跑文件传输探针`() = runTest {
+        // ⚠⚠ **默认关** ⇒ ⇒ 一条探针命令都不许发
+        //   （⚠ 反向验证点：把 `FILE_TRANSFER_PROBE_ENABLED_DEFAULT` 改回 `true` ⇒ 这里必红）
+        val channel = ProbeScriptChannel()
+        val driver = driver(channel, fileTransferProbeEnabled = false)
+
+        val report = driver.runFileTransferProbeIfNeeded(
+            session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline()),
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = true,
+        )
+
+        assertNull("默认关 ⇒ 探针不跑", report)
+        assertEquals("默认关 ⇒ 一条命令都不许发", 0, channel.requests.size)
+    }
+
+    @Test
+    fun `STD-1-12 显式打开开关时探针才跑`() = runTest {
+        // ⚠⚠ **显式打开** ⇒ ⇒ 探针跑（16 步）
+        //   （⚠ 反向验证点：把开关忽略掉 ⇒ 这里必红）
+        val channel = ProbeScriptChannel()
+        val driver = driver(channel, fileTransferProbeEnabled = true)
+
+        val report = driver.runFileTransferProbeIfNeeded(
+            session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline()),
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNotNull("显式打开 ⇒ 探针必须跑", report)
+        assertEquals("探针跑满 16 步", 16, channel.requests.size)
+    }
+
+    @Test
+    fun `STD-2-12 探针的「跑过了没」是实例状态 两个实例互不影响`() = runTest {
+        // ⚠⚠ 审查修复：STD-2-12 —— 原先是 **companion 里的进程级原子布尔**
+        //   ⇒ ⇒ 改成实例字段 ⇒ ⇒ 「跑过了没」**按实例**记
+        val chatty = ProbeScriptChannel { _, command -> listOf(encryptedFrame(command)) }
+        val first = driver(chatty, fileTransferProbeEnabled = true)
+        val report1 = first.runFileTransferProbeIfNeeded(
+            session = huaweiTestSession(chatty, deadline = VirtualHuaweiDeadline()),
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+        assertNotNull(report1)
+        assertTrue(requireNotNull(report1).anyResponded)
+
+        // ⚠⚠ **另一个实例** ⇒ 「没跑过」⇒ ⇒ 照样跑
+        //   （⚠ 反向验证点：把标志放回 companion ⇒ 这里必红 —— 第二个实例会直接不跑）
+        val other = ProbeScriptChannel { _, command -> listOf(encryptedFrame(command)) }
+        val second = driver(other, fileTransferProbeEnabled = true)
+        val report2 = second.runFileTransferProbeIfNeeded(
+            session = huaweiTestSession(other, deadline = VirtualHuaweiDeadline()),
+            maintenanceGetData = true,
+            coreSleepNewFileSupport = false,
+        )
+
+        assertNotNull("另一个实例没跑过 ⇒ 必须跑", report2)
+        assertEquals("另一个实例照样跑满 16 步", 16, other.requests.size)
     }
 
     // ------------------------------------------------------------------ 夹具
@@ -380,16 +465,26 @@ class HuaweiFileTransferProbeGuardTest {
         override fun close() = Unit
     }
 
-    /** **探针的假通道**（**一条都不回** ⇒ 表完全不理我们）。 */
-    private fun driver() = driver(ProbeScriptChannel())
-
-    /** **驱动**（**虚拟时钟** ⇒ 单测不真的等）。 */
-    private fun driver(channel: HuaweiChannel) = HuaweiHealthDriver(
+    /**
+     * **驱动**（**虚拟时钟** ⇒ 单测不真的等）。
+     *
+     * ⚠ 审查修复：STD-1-12 / A1 —— **探针默认关**（`FILE_TRANSFER_PROBE_ENABLED_DEFAULT = false`）
+     *   ⇒ ⇒ 「探针要跑」的用例**必须显式打开**（`fileTransferProbeEnabled = true`）
+     *   ⇒ ⇒ 否则「跑了 16 步」的断言会红（**这正是默认值必须被钉住的原因**）。
+     *
+     * ⚠ 审查修复：STD-2-12 —— `channel` 给**默认值**（一条都不回的假通道）⇒
+     *   ⇒ 「只关心开关、��关心通道」的用例可以直接 `driver(fileTransferProbeEnabled = true)`。
+     */
+    private fun driver(
+        channel: HuaweiChannel = ProbeScriptChannel(),
+        fileTransferProbeEnabled: Boolean = HuaweiHealthDriver.FILE_TRANSFER_PROBE_ENABLED_DEFAULT,
+    ) = HuaweiHealthDriver(
         channelFactory = { channel },
         localIdentityProvider = {
             HuaweiLocalIdentity(authId = HuaweiFakeChannel.LOCAL_AUTH_ID, deviceName = "测试手机")
         },
         deadline = VirtualHuaweiDeadline(),
+        fileTransferProbeEnabled = fileTransferProbeEnabled,
     )
 
     /** **被测设备**。 */

@@ -2,14 +2,26 @@ package com.gohiking.core.wearable.arbitration
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * **缺省规则表**（设计文档 §5.1 一览表）逐条断言。
+ * **缺省规则表**（**PRD §6.11.3「缺省规则」表**）逐条断言。
  *
  * 缺省规则是「同一数据类有多个候选源时的**排序**」，**不是**「手机一定有该源」
  * ⇒ 断言的是 [ArbitrationRule.sourcePreference]（候选源**类别偏好**），不是写死的 deviceId。
+ *
+ * ## ⚠⚠ 「融合」的读法（审查修复：STD-4-06 / SPC-3-09）
+ *
+ * ⚠ PRD §6.11.3 缺省表里那一列「融合 = 关 / 禁止」说的是**缺省策略**（缺省一律**不融合**
+ *   ⇒ 缺省策略 = `FALLBACK`）；[ArbitrationRule.fusionAllowed] 说的是**总闸**
+ *   （PRD v1.54 ①：「`fusionAllowed` 仍是**总闸**（累加量默认禁止融合，用户显式选策略才打开）」）
+ *   ⇒ ⇒ 二者**不是同一个开关**。
+ * ⇒ ⇒ 所以这里的断言是**两条**：
+ * 1. **可累加量 / 设备属性族** ⇒ `fusionAllowed = false`（**禁止**，双保险）；
+ * 2. 其余数据类 ⇒ `fusionAllowed = true`（总闸开）**且** 缺省 `strategy = FALLBACK`
+ *    ⇒ ⇒ **缺省仍然不融合**（G2 红线「融合默认关」）。
  */
 class DefaultArbitrationRulesTest {
 
@@ -24,7 +36,7 @@ class DefaultArbitrationRulesTest {
     // ---------------------------------------------------------------- R1 · 心率
 
     @Test
-    fun `R1 心率 FALLBACK 设备 10s 掉线 60s 锁定 不首次锁定 不禁止融合`() {
+    fun `R1 心率 FALLBACK 设备 10s 掉线 60s 锁定 不首次锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.HEART_RATE)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -32,13 +44,15 @@ class DefaultArbitrationRulesTest {
         assertEquals(10_000L, rule.switchDebounceMs)
         assertEquals(60_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
+        // ⚠ 总闸是开的（⇒ 用户显式选融合策略时才生效）⇒ 但**缺省策略不是融合** ⇒ 缺省不融合
         assertTrue(rule.fusionAllowed)
+        assertNull("缺省策略没有融合方法 ⇒ 缺省不融合", rule.strategy.fusionMethod)
     }
 
     // ---------------------------------------------------------------- R2 · 血氧
 
     @Test
-    fun `R2 血氧 FALLBACK 设备 30s 掉线 120s 锁定`() {
+    fun `R2 血氧 FALLBACK 设备 30s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.SPO2)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -47,12 +61,13 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     // ------------------------------------------------------- R3 · 体温 / 压力 / 睡眠
 
     @Test
-    fun `R3 体温 FALLBACK 设备 60s 掉线 120s 锁定`() {
+    fun `R3 体温 FALLBACK 设备 60s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.TEMPERATURE)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -61,10 +76,11 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     @Test
-    fun `R3 压力 FALLBACK 设备 120s 掉线 300s 锁定`() {
+    fun `R3 压力 FALLBACK 设备 120s 掉线 300s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.STRESS)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -73,6 +89,7 @@ class DefaultArbitrationRulesTest {
         assertEquals(300_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     @Test
@@ -119,7 +136,7 @@ class DefaultArbitrationRulesTest {
     // ---------------------------------------------------------------- R6 · 气压
 
     @Test
-    fun `R6 气压 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+    fun `R6 气压 FALLBACK 手机优先 30s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -128,12 +145,13 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     // ---------------------------------------------------------------- R7 · 海拔
 
     @Test
-    fun `R7 海拔 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+    fun `R7 海拔 FALLBACK 手机优先 30s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.ALTITUDE)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -142,6 +160,7 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     // ---------------------------------------------------------------- R8 · 爬升
@@ -175,7 +194,7 @@ class DefaultArbitrationRulesTest {
     // ------------------------------------------------------- R9 · 配速 / 速度
 
     @Test
-    fun `R9 配速 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+    fun `R9 配速 FALLBACK 手机优先 30s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.PACE)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -184,10 +203,11 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     @Test
-    fun `R9 速度 FALLBACK 手机优先 30s 掉线 120s 锁定`() {
+    fun `R9 速度 FALLBACK 手机优先 30s 掉线 120s 锁定 融合总闸开`() {
         val rule = DefaultArbitrationRules.ruleFor(MetricClass.SPEED)
 
         assertEquals(ArbitrationStrategy.FALLBACK, rule.strategy)
@@ -196,6 +216,7 @@ class DefaultArbitrationRulesTest {
         assertEquals(120_000L, rule.minHoldMs)
         assertFalse(rule.freezeOnFirstValid)
         assertTrue(rule.fusionAllowed)
+        assertNull(rule.strategy.fusionMethod)
     }
 
     // ------------------------------------------------------------------ 规律
@@ -246,11 +267,60 @@ class DefaultArbitrationRulesTest {
 
     @Test
     fun `规律三 累加量不可融合且必须锁定`() {
-        listOf(MetricClass.STEPS, MetricClass.ASCENT).forEach { metric ->
+        // ⚠⚠ **审查修复：SPC-4-01** —— 原来只枚举 `STEPS, ASCENT`
+        //   ⇒ ⇒ **活动距离**（`DISTANCE`）与**活动卡路里**（`CALORIES`）的可累加量规则**零断言**
+        //   ⇒ ⇒ 现在补齐（规格：PRD **F-WEAR-46** ④ / **F-WEAR-47** ③
+        //   「可累加量 ⇒ 与步数同规则（**设备优先 + 记录期冻结 + 禁止融合**）」）。
+        listOf(
+            MetricClass.STEPS,
+            MetricClass.ASCENT,
+            MetricClass.DISTANCE,
+            MetricClass.CALORIES,
+        ).forEach { metric ->
             val rule = DefaultArbitrationRules.ruleFor(metric)
             assertFalse("$metric 不可融合", rule.fusionAllowed)
             assertTrue("$metric 必须首次锁定", rule.freezeOnFirstValid)
             assertEquals("$metric 是可累加量", true, metric.isCumulative)
+        }
+    }
+
+    @Test
+    fun `规律三之补充 活动距离与活动卡路里与步数同规则`() {
+        // ⚠ **设备优先**（不是手机优先 —— 设备侧计步 / 距离 / 卡路里是权威源）
+        listOf(MetricClass.DISTANCE, MetricClass.CALORIES).forEach { metric ->
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertEquals("$metric 应当设备优先", SourcePreference.WEARABLE_FIRST, rule.sourcePreference)
+        }
+        // ⚠ **整个记录期冻结**（切源会让累计值跳变 ⇒ 记录期中途换源的累计值不可解释）
+        listOf(MetricClass.DISTANCE, MetricClass.CALORIES).forEach { metric ->
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertEquals("$metric 应当整个记录期锁定", ArbitrationRule.HOLD_FOREVER_MS, rule.minHoldMs)
+        }
+        // ⚠ **禁止融合**（两源相加 = 重复计数）
+        listOf(MetricClass.DISTANCE, MetricClass.CALORIES).forEach { metric ->
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertFalse("$metric 禁止融合", rule.fusionAllowed)
+        }
+    }
+
+    @Test
+    fun `融合总闸开着但缺省策略一律不融合`() {
+        // ⚠⚠ **G2 红线「融合默认关」** 的真正落点（审查修复：STD-4-06）
+        //   —— 缺省表里的「融合 = 关」说的是**缺省策略**（不是 `fusionAllowed`）。
+        listOf(
+            MetricClass.HEART_RATE,
+            MetricClass.SPO2,
+            MetricClass.TEMPERATURE,
+            MetricClass.STRESS,
+            MetricClass.PRESSURE,
+            MetricClass.ALTITUDE,
+            MetricClass.PACE,
+            MetricClass.SPEED,
+        ).forEach { metric ->
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertTrue("$metric 的融合总闸是开的", rule.fusionAllowed)
+            assertEquals("$metric 的缺省策略是回退", ArbitrationStrategy.FALLBACK, rule.strategy)
+            assertNull("$metric 的缺省策略没有融合方法", rule.strategy.fusionMethod)
         }
     }
 

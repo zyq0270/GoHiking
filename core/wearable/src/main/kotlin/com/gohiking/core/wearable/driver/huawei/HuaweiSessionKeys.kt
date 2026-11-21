@@ -67,7 +67,8 @@ data class HuaweiSessionKeys(
             token.contentEquals(other.token) &&
             clientToken.contentEquals(other.clientToken) &&
             clientTokenCandidates.size == other.clientTokenCandidates.size &&
-            clientTokenCandidates.indices.all { clientTokenCandidates[it].contentEquals(other.clientTokenCandidates[it]) } &&
+            clientTokenCandidates.indices.all {
+                clientTokenCandidates[it].contentEquals(other.clientTokenCandidates[it]) } &&
             sessionKey.contentEquals(other.sessionKey) &&
             dataKey.contentEquals(other.dataKey) &&
             messageOrder == other.messageOrder &&
@@ -230,7 +231,8 @@ data class HuaweiSessionKeys(
             )
 
             val salt = randSelf + randPeer
-            val sessionKey = HuaweiCrypto.hkdfSha256(psk, salt, INFO_SESSION_KEY.toByteArray(Charsets.US_ASCII), KEY_BYTES)
+            val sessionKey = HuaweiCrypto.hkdfSha256(psk, salt, INFO_SESSION_KEY.toByteArray(Charsets.US_ASCII),
+                KEY_BYTES)
             val dataKey = HuaweiCrypto.hkdfSha256(
                 sessionKey,
                 salt,

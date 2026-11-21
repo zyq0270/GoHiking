@@ -6,8 +6,10 @@ import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
+import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
+import kotlinx.coroutines.flow.Flow
 import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -298,7 +300,8 @@ private class ClaimedSession(
     override val vendorId: String,
 ) : DeviceSession {
 
-    override fun samples() = delegate.samples()
+    // 审查修复：STD-3-02 公开 API 必须显式声明返回类型
+    override fun samples(): Flow<HealthSample> = delegate.samples()
 
     override suspend fun startMeasurement(capability: HealthCapability) =
         delegate.startMeasurement(capability)
@@ -310,5 +313,6 @@ private class ClaimedSession(
 
     override val linkLost get() = delegate.linkLost
 
-    override fun close() = delegate.close()
+    // 审查修复：STD-3-02 公开 API 必须显式声明返回类型
+    override fun close(): Unit = delegate.close()
 }

@@ -146,7 +146,7 @@ class HuaweiMinuteDataRealBytesTest {
         for ((offset, pair) in expected) {
             val record = byOffset[1795017000000L + offset * 60_000L]
             assertTrue("缺少 offset=$offset 的分钟", record != null)
-            assertEquals("offset=$offset 的心率", pair.first, record!!.heartRateBpm)
+            assertEquals("offset=$offset 的心率", pair.first, requireNotNull(record).heartRateBpm)
             assertEquals("offset=$offset 的血氧", pair.second, record.spo2Percent)
         }
     }
@@ -216,7 +216,7 @@ class HuaweiMinuteDataRealBytesTest {
         assertEquals(0x44, raw[2].toInt() and 0xFF) // 心率槽位 ⇒ 68
         assertEquals(0x60, raw[3].toInt() and 0xFF) // 血氧槽位 ⇒ 96
 
-        val record = HuaweiMinuteData.parseMinute(raw)!!
+        val record = requireNotNull(HuaweiMinuteData.parseMinute(raw))
         assertEquals(0x44, record.heartRateBpm)
         assertEquals(0x60, record.spo2Percent)
     }

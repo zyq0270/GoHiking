@@ -26,6 +26,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -54,10 +55,14 @@ class HuaweiHealthDriver(
     /**
      * **华为账号 ID 的来源**（关联收尾的 `0x1A05` / `0x1A01` 用）。
      *
-     * ⚠ **默认 `{ null }`**（= 没登录）：`0x1A05` 照发（官方的「没登录」形态），
+     * ⚠ **默认 [HuaweiAccountIdSource.NONE]**（= 没登录）：`0x1A05` 照发（官方的「没登录」形态），
      * `0x1A01` 整条不发。数据层接进来之前**保持无账号**，**不编造账号**。
+     *
+     * ⚠⚠ **审查修复：SPC-1-04 / SPC-7-02** —— 原先是裸 lambda `() -> String?`
+     *   ⇒ 生产 Hilt 构造只能**写死 `{ null }`** ⇒ **账号录入链路不可达**
+     *   ⇒ 改成**接口**（与「长期凭据」[DeviceCredentialSource] 同构）⇒ 由编排层接上。
      */
-    private val accountIdProvider: () -> String? = { null },
+    private val accountIdSource: HuaweiAccountIdSource = HuaweiAccountIdSource.NONE,
     /**
      * **设备信息台**（把「型号 / 固件 / 序列号 / 已验证的能力」送到界面层）。
      *
@@ -90,6 +95,29 @@ class HuaweiHealthDriver(
      * ⚠ **默认空出口**（什么都不做）⇒ 单测 / 不想落库时用它。
      */
     private val sleepSink: SleepNightSink = SleepNightSink.NONE,
+    /**
+     * **「文件名命令」（`0x0A01`）要不要发** —— **实例级、不可变**（⚠ **默认关**）。
+     *
+     * ⚠⚠ **审查修复：STD-1-01** —— 原先是 **companion object 里的全局 `var`**
+     *   ⇒ ⇒ 违反 DEV §1.2「禁用 `object` 单例中的可变字段」
+     *   ⇒ ⇒ **改成构造参数（实例级、不可变）** ⇒ ⇒ 真机要切就改这一处默认值
+     *   （[HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT]）或运行时用
+     *   [HuaweiSession.setFileNameCommandEnabled]。
+     */
+    private val fileNameCommandEnabled: Boolean =
+        HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT,
+    /**
+     * ⭐ **文件传输探针**（service 10 / 44 的「哪条命令 / 哪个载荷被表接受」）**要不要跑**。
+     *
+     * ⚠⚠ **审查修复：STD-1-12** —— **默认关**（原先默认 `true` ⇒ 发布版每进程首连
+     *   都会向表发 ~16 条**未确证**命令 ⇒ ⇒ 实验性代码不该随发布走）。
+     *
+     * ⚠ **可注入**（构造参数）⇒ ⇒ 单测**显式打开**即可；生产**默认关**。
+     *
+     * ⚠⚠ **审查修复：STD-1-01** —— 它**本来就是实例字段**（⚠ 不是 companion 里的全局 `var`）
+     *   ⇒ ⇒ 这里只是把它**提升为构造参数**（⇒ 单测不用先建对象再改字段）。
+     */
+    var fileTransferProbeEnabled: Boolean = FILE_TRANSFER_PROBE_ENABLED_DEFAULT,
 ) : HealthDriver {
 
     /**
@@ -99,14 +127,16 @@ class HuaweiHealthDriver(
     constructor(
         @ApplicationContext context: Context,
         credentialSource: DeviceCredentialSource,
+        accountIdSource: HuaweiAccountIdSource,
         deviceInfoHub: HuaweiDeviceInfoHub,
         sleepSink: SleepNightSink,
     ) : this(
         channelFactory = HuaweiChannelFactory.rfcomm(context),
         localIdentityProvider = { HuaweiLocalIdentity.of(context) },
         credentialSource = credentialSource,
-        // ⚠ 数据层接线之前**保持无账号**（不编造账号）
-        accountIdProvider = { null },
+        // ⚠ 审查修复：SPC-1-04 / SPC-7-02 —— 账号来源由**编排层**（`:core:data`）提供
+        //   （从 DataStore 读用户手动录入的账号 ID）⇒ 拿不到就**保持无账号**（不编造账号）。
+        accountIdSource = accountIdSource,
         deviceInfoHub = deviceInfoHub,
         // ⚠ 睡眠文件等**原始字节**落在 App 私有目录（**不用外部存储权限**）
         fileOutputDir = File(context.filesDir, FILE_OUTPUT_DIR_NAME),
@@ -192,7 +222,9 @@ class HuaweiHealthDriver(
                 // ⚠ 超时是**预期分支** ⇒ 返回 `null` ⇒ **不抛异常、不阻断连接**。
                 val outcomes = deadline.within(ASSOCIATION_TIMEOUT_MS, "收尾兜底") {
                     session.runAssociation(
-                        accountId = accountIdProvider(),
+                        // ⚠ 审查修复：SPC-1-04 / SPC-7-02 —— 账号由**编排层**给的来源查
+                        //   （取不到 ⇒ null ⇒ `0x1A05` 走官方的「没登录」形态、`0x1A01` 整条不发）。
+                        accountId = accountIdSource.accountIdOf(device.deviceId),
                         deviceName = identity.deviceName,
                     )
                 }
@@ -274,7 +306,8 @@ class HuaweiHealthDriver(
             // ⚠⭐ **睡眠文件下载**（service 10 的「维护 / 文件传输」）——**纯表侧**
             //   （不碰账号、不碰云）⇒ 从表里下载 `sleep_state.bin` / `sleep_data.bin`。
             //   ⚠ **只在表侧自述支持时才试**（官方位图的 `10.10` = `configureMaintenanceGetData`
-            //   = 「可取维护数据」）⇒ 表侧不放行就**一条都不发**（不浪费时间、不冒险）。
+            //   = 「可取维护数据」**或** `0x0131` 的「新睡眠文件协议」位 ⇒ **两个闸门**）
+            //   ⇒ 表侧不放行就**一条都不发**（不浪费时间、不冒险）。
             //   ⚠⚠ **本轮只拿到原始字节** ⇒ **绝不**声明睡眠能力（还没解析出来 ⇒ 声明就是谎报）。
             //   ⚠ 日志**打在 lambda 之外**（`Timber` 的 tag 取自调用栈 ⇒ 写在 lambda 里
             //   ⇒ tag 变成合成的 lambda 类名 ⇒ `adb logcat -s HuaweiHealthDriver:V` 抓不到）。
@@ -289,7 +322,30 @@ class HuaweiHealthDriver(
             //   （后者 = `0x0131` 回包里的「新睡眠文件协议」位 ⇒ 真机日志里
             //   `wearable.huawei.file sleepProto flags=0e newFile=true` ⇒ **我们已经读得到**）。
             val supportsNewFileProtocol = session.coreSleepNewFileSupport() == true
-            if (supportsMaintenance) {
+            // ⚠⚠⚠ **审查修复：SPC-1-01** —— **生产取文件的闸门**也要放宽
+            //
+            // ⚠ **旧口径**：闸门只看 `10.10` ⇒ ⇒ 表若只报「新睡眠文件协议」位
+            //   ⇒ ⇒ **生产一条命令都不发**（⇒ 新协议位为真时**生产仍走老路 / 什么都不走**）
+            //   ⇒ ⇒ 与 PRD `F-WEAR-44` ㉓ ②「哪条路生效由 `configureSupportCoreSleepNewFile`
+            //   决定 ⇒ ⇒ 很可能该走『新文件协议』」**不符**。
+            //
+            // ⇒ ⇒ 闸门改成 **`10.10` == true || `coreSleepNewFileSupport()` == true**
+            //   （与**探针**的闸门**同一个口径** ⇒ ⇒ 探针结论**终于能回灌生产**）。
+            if (!supportsMaintenance && !supportsNewFileProtocol) {
+                Timber.i(
+                    "wearable.huawei.file %s=false 且新睡眠文件协议位=false ⇒ 跳过文件下载（表侧不放行）",
+                    HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
+                )
+            } else {
+                // ⚠⚠⚠ **审查修复：SPC-1-02** —— **新睡眠文件协议位为真 ⇒ 生产切到 service 44 一族**
+                //   （`0x2C01` 通用文件请求）⇒ ⇒ 探针的 P12~P16 结论**有回灌生产的通路**了。
+                // ⚠⚠ **service 44 的线格式未确证** ⇒ ⇒ 块阶段仍沿用**已确证**的 service 10 命令
+                //   （见 [HuaweiFileTransfer.COMMON_FILE_COMMAND_SEQUENCE]）⇒ ⇒ **不臆造字节**。
+                if (supportsNewFileProtocol) {
+                    session.setFileProtocolFamily(
+                        HuaweiFileTransfer.HuaweiFileProtocolFamily.SERVICE_44,
+                    )
+                }
                 // ⚠⭐ **睡眠原始字节先攒起来**（type → 字节）⇒ 循环结束后**一次性解析**
                 //   （state 与 data 要合起来看 ⇒ 不能各解析各的）。
                 val sleepFileBytes = mutableMapOf<Int, ByteArray>()
@@ -404,11 +460,6 @@ class HuaweiHealthDriver(
                     // ⚠ **解析 / 落库挂了也不阻断连接**（⇒ 失败就记日志 ⇒ 连接照常返回）
                     Timber.w(e, "wearable.huawei.fail 睡眠文件解析失败（不阻断连接）")
                 }
-            } else {
-                Timber.i(
-                    "wearable.huawei.file %s=false ⇒ 跳过文件下载（表侧不放行）",
-                    HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
-                )
             }
             // ⚠⚠⚠ **探针整块挪到「正式下载之后」**（2026-11-20 oracle 独立复审 B2）
             //
@@ -520,7 +571,7 @@ class HuaweiHealthDriver(
     }
 
     /**
-     * ⭐⭐ **跑一次「文件传输探针」**（**触发条件 + 开关 + 「每进程一次」标志**都在这里）。
+     * ⭐⭐ **跑一次「文件传输探针」**（**触发条件 + 开关 + 「每个实例一次」标志**都在这里）。
      *
      * ## ⚠⚠ **为什么在「正式下载之后」才跑**（2026-11-20 oracle 独立复审 B2）
      *
@@ -537,10 +588,15 @@ class HuaweiHealthDriver(
      * ## ⚠⚠ **「跑过」的判据 = 「跑过**且至少有一条回包**」**（2026-11-20 B3）
      *
      * 「**表息屏 ⇒ 业务命令一律不回包**」是已知常态 ⇒ ⇒ 第一次连接时表没醒
-     * ⇒ ⇒ 16 步全「无回包」⇒ ⇒ **若标志仍置位 ⇒ 本进程内以后再连多少次都不跑**
+     * ⇒ ⇒ 16 步全「无回包」⇒ ⇒ **若标志仍置位 ⇒ 以后再连多少次都不跑**
      * ⇒ ⇒ 明天真机的**可重复性 ≈ 0**。
      *
      * ⇒ ⇒ **全无回包 ⇒ 复位标志** ⇒ **表醒着时仍只跑一次**（有回包就不复位）。
+     *
+     * ⚠⚠ **审查修复：STD-1-01 / STD-2-12** —— 「跑过了没」这个标志
+     *   **从 companion 的进程级原子布尔改成了实例字段**
+     *   ⇒ ⇒ 「每进程一次」变成「**每个驱动实例一次**」
+     *   ⇒ ⇒ **单测之间不再互相漏状态**（原来必须每个用例前静态复位）。
      *
      * @param session 本次会话（探针在它上面跑）。
      * @param maintenanceGetData 官方位图的 `10.10`（表侧放不放行维护数据）。
@@ -566,7 +622,7 @@ class HuaweiHealthDriver(
             return null
         }
         if (!fileTransferProbeRan.compareAndSet(false, true)) {
-            Timber.i("wearable.huawei.probe 本进程已经跑过 ⇒ 不再跑")
+            Timber.i("wearable.huawei.probe 本实例已经跑过 ⇒ 不再跑")
             return null
         }
         var probed: HuaweiFileProbeReport? = null
@@ -589,7 +645,7 @@ class HuaweiHealthDriver(
             Timber.w(e, "wearable.huawei.fail 文件传输探针失败（不阻断连接）")
         }
         // ⚠⚠⚠ **B3：全无回包 ⇒ 表可能没醒 ⇒ 复位「跑过了」标志** ⇒ **下次连接再试**
-        //   （表醒着时**不**复位 ⇒ **每进程只跑一次**）
+        //   （表醒着时**不**复位 ⇒ **每个实例只跑一次**）
         if (probed?.anyResponded != true) {
             fileTransferProbeRan.set(false)
             Timber.i(
@@ -606,21 +662,26 @@ class HuaweiHealthDriver(
     }
 
     /**
-     * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**要不要跑**。
+     * ⭐⭐ **文件传输探针**这个**实例**跑过了没（**原子** ⇒ 并发连接也只跑一次）。
      *
-     * ⚠⚠ **默认 `true`** —— 2026-11-19 真机：**六条命令一条都没回包**
-     * ⇒ ⇒ 需要**一次真机运行就能定论** ⇒ ⇒ 探针**默认开**。
+     * ## ⚠⚠⚠ **审查修复：STD-1-01 / STD-2-12** —— 原先是 **companion 里的进程级原子布尔**
      *
-     * ⚠⚠ **这是「实例字段」**（⚠ **不是** companion 里的全局 `var`）
-     * ⇒ ⇒ **测试里改它不会顺序依赖地漏到别的测试**（改一个实例不影响另一个实例）
-     * ⇒ ⇒ companion 里只留一个默认值常量（[FILE_TRANSFER_PROBE_ENABLED_DEFAULT]）。
-     *
-     * ⚠ **每个进程只跑一次**（见 [fileTransferProbeRan]）⇒ 不拖慢日常连接
-     * ⇒ ⇒ 真机复测时**重启 App**即可再跑一次。
-     *
-     * ⚠⚠ **定论之后**请把它改成 `false`（⇒ 正式流程不再被探针占用通道）。
+     * - ⇒ ⇒ 违反 DEV §1.2「禁用 `object` 单例中的可变字段」
+     *   ⇒ ⇒ **改成实例字段** ⇒ ⇒ **测试之间不再互相漏状态**；
+     * - ⇒ ⇒ 「每进程只跑一次」⇒ **改成「每个驱动实例只跑一次」**
+     *   （⚠ 驱动实例由 Hilt 持有 ⇒ 真机上的实际效果与原先一致）。
      */
-    var fileTransferProbeEnabled: Boolean = FILE_TRANSFER_PROBE_ENABLED_DEFAULT
+    private val fileTransferProbeRan: AtomicBoolean = AtomicBoolean(false)
+
+    /**
+     * **复位「探针跑过了没」这个标志**（**单测用**）。
+     *
+     * ⚠⚠ **审查修复：STD-2-12** —— 原先是 **companion 里的静态方法**
+     *   （⇒ 依赖进程级全局状态）⇒ ⇒ **改成实例方法** ⇒ ⇒ 单测对**哪个实例**复位就复位哪个。
+     */
+    internal fun resetFileTransferProbeRanForTest() {
+        fileTransferProbeRan.set(false)
+    }
 
     companion object {
 
@@ -690,53 +751,19 @@ class HuaweiHealthDriver(
         const val FILE_FETCH_GUARD_MS: Long = 5_000
 
         /**
-         * ⭐ **文件传输探针**（service 10 的「哪条命令 / 哪个载荷被表接受」）**默认要不要跑**。
+         * ⭐ **文件传输探针**（service 10 / 44 的「哪条命令 / 哪个载荷被表接受」）**默认要不要跑**。
          *
-         * ⚠⚠ **默认 `true`** —— 2026-11-19 真机：**六条命令一条都没回包**
-         * ⇒ ⇒ 需要**一次真机运行就能定论** ⇒ ⇒ 探针**默认开**。
+         * ⚠⚠ **默认 `false`**（审查修复：**STD-1-12**）—— 原先默认 `true`
+         *   ⇒ ⇒ 发布版**每进程首连**都会向表发 **~16 条未确证命令**
+         *   ⇒ ⇒ **实验性代码不该随发布走** ⇒ ⇒ **生产默认关**；
+         * - ⚠ **要跑就显式打开**（构造参数 [fileTransferProbeEnabled]）
+         *   ⇒ ⇒ **单测能打开、生产保持关**。
          *
          * ⚠ **这是「实例字段」的默认值**（[fileTransferProbeEnabled]）
-         * ⇒ ⇒ companion 里**只留这一个常量**（⚠ **不再有全局 `var`**）
+         * ⇒ ⇒ companion 里**只留这一个默认值常量**（⚠ **不再有全局 `var`**）
          * ⇒ ⇒ **测试改一个实例不会漏到别的测试**。
-         *
-         * ⚠⚠ **定论之后**请把它改成 `false`（⇒ 正式流程不再被探针占用通道）。
          */
-        const val FILE_TRANSFER_PROBE_ENABLED_DEFAULT: Boolean = true
-
-        /**
-         * ⭐⭐ **「文件名命令」（`0x0A01`）要不要发** —— **运行时开关**（**默认关**）。
-         *
-         * ## ⚠⚠ **默认关 = 官方睡眠路径**
-         *
-         * 官方睡眠路径的真实时序 = `0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`
-         * ⇒ ⇒ **官方不发 `0x0A01`** ⇒ ⇒ **多发一条表侧不认的命令 ⇒ 可能打断维护态**
-         * ⇒ ⇒ 正式流程**默认不发**（= 与官方逐条一致）。
-         *
-         * ⚠ **明天真机若探针显示「必须先发 `0x0A01`」⇒ ⇒ 把这个改成 `true` 即可**
-         * （或在会话上 [HuaweiSession.setFileNameCommandEnabled] ⇒ **不用改代码就能切**）。
-         */
-        var fileNameCommandEnabled: Boolean = HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT
-
-        /**
-         * **文件传输探针**这个进程**跑过了没**（**原子** ⇒ 并发连接也只跑一次）。
-         *
-         * ## ⚠⚠ **「跑过」的判据 = 「跑过**且至少有一条回包**」**（2026-11-20 oracle 复审 B3）
-         *
-         * ⚠ 探针**全无回包**时**复位**它（见 [runFileTransferProbeIfNeeded]）
-         * ⇒ ⇒ **表醒着时仍只跑一次**；**表没醒 ⇒ 下次连接再试**。
-         */
-        private val fileTransferProbeRan: java.util.concurrent.atomic.AtomicBoolean =
-            java.util.concurrent.atomic.AtomicBoolean(false)
-
-        /**
-         * **复位「探针这个进程跑过了没」这个标志**（**单测用**）。
-         *
-         * ⚠ 这个标志是**进程级**的（companion 里的原子布尔）⇒ ⇒ 单测**每个用例前都要复位**
-         * ⇒ ⇒ 否则「跑过」的判定会**顺序依赖**地漏到别的用例。
-         */
-        internal fun resetFileTransferProbeRanForTest() {
-            fileTransferProbeRan.set(false)
-        }
+        const val FILE_TRANSFER_PROBE_ENABLED_DEFAULT: Boolean = false
     }
 }
 

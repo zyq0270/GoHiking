@@ -17,7 +17,8 @@ import java.time.LocalDate
  * | A2 | ⚠ **中间有空档 ⇒ 两夜** | 合并成一夜 ⇒ 失败 |
  * | A3 | ⚠ **全非法段 ⇒ 空列表**（**不产出空夜**） | 产出一个空夜 ⇒ 失败 |
  * | A4 | ⚠ **与输入顺序无关** | 依赖输入次序 ⇒ **失败** |
- * | A5 | ⚠ 夜的**入睡 / 醒来 / 总时长** = 首段起点 / 末段终点 / 各段时长之和 | 取首尾跨度 ⇒ 失败 |
+ * | A5 | ⚠ 夜的**入睡 / 醒来 / 总时长** = 各段起点最小值 / **各段终点最大值** / 各段时长之和 | 取首尾跨度 ⇒ 失败 |
+ * | A6 | ⚠⚠ **重叠段** ⇒ 「醒来」仍取**各段终点的最大值** | 取「末段终点」⇒ 失败 |
  *
  * ## ⚠⚠ 为什么必须有这一组测试（而不是继续用「按本地日期分组」）
  *
@@ -145,7 +146,7 @@ class SleepNightsTest {
     // ------------------------------------------------------------------ A5 夜的三个数
 
     @Test
-    fun `入睡醒来与总时长分别取首段起点末段终点与各段之和`() {
+    fun `入睡醒来与总时长分别取各段起点最小值各段终点最大值与各段之和`() {
         val nights = SleepNights.groupByConnectedComponent(
             segments = listOf(
                 seg(0L, 100L),
@@ -166,6 +167,29 @@ class SleepNightsTest {
         assertEquals(100L, nights[1].totalSleepMs)
         // ⚠ 归属日 = **首段起点**的本地日期（⚠ 可注入偏移 ⇒ 不读系统默认时区）
         assertEquals(SleepNights.localDateOf(epoch0, tzPlus8), nights[0].localDate)
+    }
+
+    // ------------------------------------------------------------------ A6 重叠段
+
+    @Test
+    fun `重叠段时醒来取各段终点的最大值而不是末段终点`() {
+        // ⚠⚠ **审查修复：SPC-4-08** —— 连通分量内**允许重叠段**（D-125 ③ 判据 = 重叠**或**相接）
+        //   ⇒ ⇒ 「醒来」**必须**取**各段结束时刻的最大值**
+        //   ⇒ ⇒ 取「末段终点」会把醒来**算早**（⚠ 与 `SleepSessionTest` 钉死的口径冲突）。
+        val nights = SleepNights.groupByConnectedComponent(
+            segments = listOf(
+                // ⚠ 第一段结束得**更晚**（300），第二段结束得更早（250）⇒ 排序后「末段」≠ 最晚结束
+                seg(0L, 300L),
+                seg(100L, 250L),
+            ),
+            sourceId = "src",
+            tzOffsetMinutes = tzPlus8,
+        )
+
+        assertEquals(1, nights.size)
+        val night = nights.single()
+        assertEquals("入睡 = 各段起点最小值", 0L, night.fallAsleepAtMs)
+        assertEquals("醒来 = 各段终点最大值（= 300，不是「末段终点」250）", 300L, night.wakeUpAtMs)
     }
 
     // ------------------------------------------------------------------ 归属日按「开始时刻」

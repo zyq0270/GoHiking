@@ -1,7 +1,11 @@
 package com.gohiking.core.wearable.driver.huawei.sleep
 
+// 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
+import com.gohiking.core.wearable.sleep.SleepStateParseResult
+import com.gohiking.core.wearable.sleep.SleepStateSegment
+
 /**
- * **华为表 `sleep_state.bin`（文件类型 14）的一个记录** —— 一个「在睡区间」。
+ * **华为表 `sleep_state.bin`（文件类型 14）解析器** —— **纯 Kotlin 纯函数**。
  *
  * ## ⭐ 文件布局（【实证】，取证报告 `SLEEP-FORMAT.md` §6.1）
  *
@@ -19,6 +23,8 @@ package com.gohiking.core.wearable.driver.huawei.sleep
  * 【实证】官方 `SleepInOutTimeMgtMgt::Set`（`0xa18dc`）的循环：`off += 16`（步长 16）。
  * 【实证】官方 `SleepInOutTime::Set`（`0xa1390`）实际只读**前 11 字节**。
  *
+ * ⇒ 记录数 = `总字节 / 16`（**只认完整记录**）⇒ 尾部残字节**丢弃并计数**。
+ *
  * ## ⚠⚠ 睡眠「阶段」**不在这个文件里**（红线）
  *
  * 【实证】官方 App 用**闭源 `libCPC.so`** 的算法**从 PPG + 加速度重算**阶段
@@ -32,64 +38,20 @@ package com.gohiking.core.wearable.driver.huawei.sleep
  *
  * | 字段 | 位置 | 等级 |
  * |---|---|---|
- * | [unknownFieldA] | 记录 +8（u16） | 【未知】（取证报告 U1 / U12） |
- * | [unknownFieldB] | 记录 +10（u8） | 【未知】（取证报告 U1 / U12） |
+ * | `unknownFieldA` | 记录 +8（u16） | 【未知】（取证报告 U1 / U12） |
+ * | `unknownFieldB` | 记录 +10（u8） | 【未知】（取证报告 U1 / U12） |
  *
  * ⚠⚠ **不许把它们当成「深睡时长」之类** —— 官方自己都没给它们命名 ⇒
  * ⇒ **名字里带 `unknown`**、**日志里不打印**、[toString] 里**打码**
  * ⇒ ⇒ **UI / 日志不可能把它们误读成某个睡眠指标**（PRD 红线：不编数据）。
  *
- * @property startEpochSeconds 区间开始（**UTC** epoch 秒）。
- * @property endEpochSeconds 区间结束（**UTC** epoch 秒）。
- * @property unknownFieldA 【未知】记录 +8 的 u16（**语义未确定 ⇒ 不解读**）。
- * @property unknownFieldB 【未知】记录 +10 的 u8（**语义未确定 ⇒ 不解读**）。
- */
-data class SleepStateSegment(
-    val startEpochSeconds: Long,
-    val endEpochSeconds: Long,
-    val unknownFieldA: Int,
-    val unknownFieldB: Int,
-) {
-
-    /**
-     * 这一段的**时长（秒）**。
-     *
-     * ⚠ 恒 `≥ 0`（**非法记录在解析阶段就被丢弃了** ⇒ 不会出负数）。
-     */
-    val durationSeconds: Long get() = endEpochSeconds - startEpochSeconds
-
-    /**
-     * ⚠ **打码的 [toString]** —— 两个未知字段**不打印数值**。
-     *
-     * ⚠⚠ **为什么特意覆写**：数据类的默认 `toString` 会把 `unknownFieldA=3` 这种
-     * 数字原样打出来 ⇒ 看到日志的人**极可能**把它当成「某个睡眠指标」
-     * ⇒ ⇒ 这里**只打 `<unknown>`** ⇒ **日志层面就杜绝误读**。
-     */
-    override fun toString(): String =
-        "SleepStateSegment(start=$startEpochSeconds, end=$endEpochSeconds, " +
-            "duration=${durationSeconds}s, unknownFieldA=<unknown>, unknownFieldB=<unknown>)"
-}
-
-/**
- * **`sleep_state.bin` 的解析结果**（**纯函数** ⇒ 可 JVM 单测）。
+ * ## ⭐ 输出类型**在公共包**（审查修复：STD-3-08）
  *
- * @property segments **可用**的分段（**非法记录已被丢弃**，见 [invalidRecordCount]）。
- * @property recordCount 读到的**完整 16 字节记录数**。
- * @property invalidRecordCount 因「时间非法」被丢弃的记录数。
- *   【实证】官方口径：`startTime == 0 || endTime <= startTime` ⇒ 丢弃并记 `errCode 0x66`。
- * @property trailingBytesDiscarded 尾部**不足 16 字节**而被丢弃的字节数（`0..15`）。
- * @property isEmpty 文件是否**完全为空**（0 字节）。
- */
-data class SleepStateParseResult(
-    val segments: List<SleepStateSegment>,
-    val recordCount: Int,
-    val invalidRecordCount: Int,
-    val trailingBytesDiscarded: Int,
-    val isEmpty: Boolean,
-)
-
-/**
- * **华为表 `sleep_state.bin`（文件类型 14）解析器** —— **纯 Kotlin 纯函数**。
+ * - [SleepStateSegment] / [SleepStateParseResult] 现在**住在公共包**
+ *   `com.gohiking.core.wearable.sleep`（**不含协议字节** ⇒ 厂商无关）
+ *   ⇒ ⇒ 通用层（`SleepStageResolver` / `SleepFeatureExtractor` / `SleepStageDiagnostics`）
+ *   **不再反向 import 厂商私有包** ⇒ ⇒ 断开包级循环依赖；
+ * - ⚠ **协议语义仍留在本文件**（字节布局 / 丢弃规则 / 官方口径）⇒ ⇒ D-89 分层不动。
  *
  * ## ⭐ 它做什么 / 不做什么
  *

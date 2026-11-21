@@ -20,7 +20,7 @@ class HuaweiTlvTest {
 
     @Test
     fun `RX 0x0101 的 TLV 逐个对上`() {
-        val tlvs = assertNotNull(HuaweiTlvCodec.parse(hex(TLV_PART)))
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(hex(TLV_PART)))
 
         assertEquals(7, tlvs.size)
 
@@ -61,7 +61,7 @@ class HuaweiTlvTest {
 
     @Test
     fun `按标签取值`() {
-        val tlvs = assertNotNull(HuaweiTlvCodec.parse(hex(TLV_PART)))
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(hex(TLV_PART)))
 
         assertEquals(1022L, HuaweiTlvCodec.findUInt(tlvs, 0x02))
         assertEquals(4L, HuaweiTlvCodec.findUInt(tlvs, 0x07))
@@ -81,7 +81,7 @@ class HuaweiTlvTest {
     @Test
     fun `VarInt 解码用的是大端七位组`() {
         // ⚠ 写成小端组会解出 13827 而不是 492（实测踩过的坑）
-        val parsed = assertNotNull(HuaweiTlvCodec.readVarInt(hex("836c"), 0))
+        val parsed = requireNotNull(HuaweiTlvCodec.readVarInt(hex("836c"), 0))
 
         assertEquals(492, parsed.value)
         assertEquals(2, parsed.nextOffset)
@@ -102,7 +102,7 @@ class HuaweiTlvTest {
         )
 
         val built = HuaweiTlvCodec.build(tlvs)
-        val parsed = assertNotNull(HuaweiTlvCodec.parse(built))
+        val parsed = requireNotNull(HuaweiTlvCodec.parse(built))
 
         assertEquals(tlvs.size, parsed.size)
         for (index in tlvs.indices) {
@@ -134,11 +134,13 @@ class HuaweiTlvTest {
     /** 断言非空并**返回它**（JUnit 的 `assertNotNull` 返回 void）。 */
     private fun <T> assertNotNull(value: T?): T {
         org.junit.Assert.assertNotNull(value)
-        return value!!
+        return requireNotNull(value)
     }
 
-    private fun assertVarInt(value: Int, expectedHex: String) {        assertArrayEquals("VarInt($value)", hex(expectedHex), HuaweiTlvCodec.writeVarInt(value))
-        val parsed = assertNotNull(HuaweiTlvCodec.readVarInt(hex(expectedHex), 0))
+    // 审查修复：STD-2-09 函数体与 `{` 必须分行（ktlint 风格）
+    private fun assertVarInt(value: Int, expectedHex: String) {
+        assertArrayEquals("VarInt($value)", hex(expectedHex), HuaweiTlvCodec.writeVarInt(value))
+        val parsed = requireNotNull(HuaweiTlvCodec.readVarInt(hex(expectedHex), 0))
         assertEquals(value, parsed.value)
         assertEquals(expectedHex.length / 2, parsed.nextOffset)
     }

@@ -176,7 +176,7 @@ class SleepSessionTest {
 
         assertNotNull(night)
         // ⚠⚠ **按开始时刻归属** ⇒ 11-19（若改成按结束时刻 ⇒ 会变成 11-20 ⇒ **这条测试会红**）
-        assertEquals("2026-11-19", night!!.localDate.toString())
+        assertEquals("2026-11-19", requireNotNull(night).localDate.toString())
         assertEquals(ms(utc2310LocalSec), night.fallAsleepAtMs)
         assertEquals(ms(utc2310LocalSec + 28_500L), night.wakeUpAtMs)
     }
@@ -190,8 +190,8 @@ class SleepSessionTest {
         val utc = SleepNights.nightOf(listOf(segment), "src", tzOffsetMinutes = 0)
 
         // ⚠⚠ **换偏移 ⇒ 结果跟着变** ⇒ 证明换算**不是写死的**
-        assertEquals("2026-11-20", plus8!!.localDate.toString())
-        assertEquals("2026-11-19", utc!!.localDate.toString())
+        assertEquals("2026-11-20", requireNotNull(plus8).localDate.toString())
+        assertEquals("2026-11-19", requireNotNull(utc).localDate.toString())
     }
 
     @Test

@@ -34,7 +34,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
             requestId = ByteArray(8) { 0x33 },
         )
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertTrue(
             "op=1 必须用 group-manage 模块（TLV2=1）",
             tlvs.first { it.tag == 0x02 }.value.contentEquals(byteArrayOf(0x01)),
@@ -50,7 +50,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
             requestId = ByteArray(8) { 0x33 },
         )
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertTrue(
             "op=2 必须用 device-auth 模块（TLV2=2）",
             tlvs.first { it.tag == 0x02 }.value.contentEquals(byteArrayOf(0x02)),
@@ -66,7 +66,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
             requestId = ByteArray(8) { 0x33 },
         )
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         assertEquals(listOf(0x01, 0x02, 0x03), tlvs.map { it.tag })
         // ⚠ op=1（group-manage 模块）的 JSON **不带** NUL 结尾
         //   （与已跑通的开源实现逐字节一致 ⇒ 帧体 689 字节）
@@ -94,8 +94,8 @@ class HuaweiDeviceAuthFrameTest {
             requestId = ByteArray(8) { 0x33 },
         )
 
-        val op1Json = HuaweiTlvCodec.parse(op1.tlvBytes)!!.first { it.tag == 0x01 }.value
-        val op2Json = HuaweiTlvCodec.parse(op2.tlvBytes)!!.first { it.tag == 0x01 }.value
+        val op1Json = requireNotNull(HuaweiTlvCodec.parse(op1.tlvBytes)).first { it.tag == 0x01 }.value
+        val op2Json = requireNotNull(HuaweiTlvCodec.parse(op2.tlvBytes)).first { it.tag == 0x01 }.value
         // ⚠ op=2（device-auth 模块）**带** NUL（真机抓包实证）
         assertEquals(0.toByte(), op2Json.last())
         // ⚠ op=1（group-manage 模块）**不带**
@@ -111,7 +111,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
             requestId = ByteArray(8) { 0x33 },
         )
-        val json = HuaweiJson.parse(jsonOf(frame))!!
+        val json = requireNotNull(HuaweiJson.parse(jsonOf(frame)))
         // ⚠ op=1 的外层顺序：authForm → payload → groupAndModuleVersion → message → 9 个首配字段
         //   （**没有** isDeviceLevel）
         assertEquals(
@@ -140,7 +140,7 @@ class HuaweiDeviceAuthFrameTest {
         assertEquals(HuaweiIdentity.DEFAULT.appId, json.str("appId"))
         // ⚠ op=1 的外层**没有** isDeviceLevel
         assertEquals(null, json.str("isDeviceLevel"))
-        val payload = assertNotNull(json.obj("payload"))
+        val payload = requireNotNull(json.obj("payload"))
         assertEquals(1L, payload.long("operationCode"))
         // ⚠ op=1 的 payload **没有** pkgName / serviceType / keyLength
         assertEquals(
@@ -161,13 +161,13 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
             requestId = ByteArray(8) { 0x33 },
         )
-        val json = HuaweiJson.parse(jsonOf(frame))!!
+        val json = requireNotNull(HuaweiJson.parse(jsonOf(frame)))
         assertEquals(
             listOf("authForm", "payload", "message", "groupAndModuleVersion", "isDeviceLevel"),
             json.entries.map { it.first },
         )
         assertEquals(17L, json.long("message"))
-        val payload = assertNotNull(json.obj("payload"))
+        val payload = requireNotNull(json.obj("payload"))
         assertEquals(2L, payload.long("operationCode"))
     }
 
@@ -197,7 +197,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_FIRST_PAIR,
             requestId = ByteArray(8) { 0x33 },
         )
-        val op1Json = HuaweiJson.parse(jsonOf(op1))!!
+        val op1Json = requireNotNull(HuaweiJson.parse(jsonOf(op1)))
         assertEquals("groupId 必须等于 serviceType", HuaweiHiChain.SERVICE_TYPE, op1Json.str("groupId"))
 
         // op=2：payload.serviceType == groupId（== SERVICE_TYPE）
@@ -208,7 +208,7 @@ class HuaweiDeviceAuthFrameTest {
             operationCode = HuaweiHiChain.OPERATION_BIND_OR_RECONNECT,
             requestId = ByteArray(8) { 0x33 },
         )
-        val op2Json = HuaweiJson.parse(jsonOf(op2))!!
+        val op2Json = requireNotNull(HuaweiJson.parse(jsonOf(op2)))
         assertEquals(
             "payload.serviceType 也必须等于 groupId",
             HuaweiHiChain.SERVICE_TYPE,
@@ -255,7 +255,7 @@ class HuaweiDeviceAuthFrameTest {
 
     /** 取帧 TLV 0x01 里的 JSON 文本（**去掉结尾 NUL**；op=1 的 JSON 本来就没有 NUL）。 */
     private fun jsonOf(frame: HuaweiFrame): String {
-        val tlvs = HuaweiTlvCodec.parse(frame.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(frame.tlvBytes))
         val raw = tlvs.first { it.tag == 0x01 }.value
         val end = if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size
         return String(raw, 0, end, Charsets.UTF_8)

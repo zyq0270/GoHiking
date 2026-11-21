@@ -30,8 +30,11 @@ import timber.log.Timber
  *
  * | 链路 | 公开 API 能不能查 | 怎么查 |
  * |---|---|---|
- * | LE（GATT） | ✅ **能** | `BluetoothManager.getDevicesMatchingConnectionStates(BluetoothProfile.GATT, intArrayOf(BluetoothProfile.STATE_CONNECTED))` |
+ * | LE（GATT） | ✅ **能** | `getDevicesMatchingConnectionStates(GATT, STATE_CONNECTED)` |
  * | BR/EDR（**SPP / RFCOMM**） | ❌ **不能** | **系统没有公开的 SPP profile 常量** ⇒ 按 profile 查不到它 |
+ *
+ * ① LE 的查询入口 = `BluetoothManager.getDevicesMatchingConnectionStates`，
+ * 第二个参数 = `intArrayOf(BluetoothProfile.STATE_CONNECTED)`。
  *
  * ⇒ **华为手表走经典蓝牙 RFCOMM** ⇒ 它「当前链路是否通着」**公开 API 查不到**。
  * 本类因此把证据合并（合并口径见 [DeviceLinkResolver]）：

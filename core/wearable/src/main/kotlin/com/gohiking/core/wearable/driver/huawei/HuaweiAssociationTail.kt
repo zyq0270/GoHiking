@@ -213,11 +213,12 @@ object HuaweiAssociationTail {
         )
 
         // 0x1A01 账号（**仅合法账号才发**；空账号官方整个不发）
-        if (HuaweiBusinessCommand.shouldSendAccount(accountId)) {
-            val normalized = accountId!!.trim()
+        // ⚠ 审查修复：STD-1-09 禁用 !! 操作符（DEV §1.2）⇒ 改成安全解包（语义不变）
+        val normalizedAccount = accountId?.trim()
+        if (normalizedAccount != null && HuaweiBusinessCommand.shouldSendAccount(normalizedAccount)) {
             steps += HuaweiAssociationStep(
                 command = HuaweiBusinessCommand.COMMAND_ACCOUNT,
-                payload = HuaweiBusinessCommand.accountPayload(normalized),
+                payload = HuaweiBusinessCommand.accountPayload(normalizedAccount),
                 awaitResponse = awaitsResponse(HuaweiBusinessCommand.COMMAND_ACCOUNT),
             )
         } else {

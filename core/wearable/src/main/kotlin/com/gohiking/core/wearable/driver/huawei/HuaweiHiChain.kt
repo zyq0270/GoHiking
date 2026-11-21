@@ -589,7 +589,15 @@ object HuaweiHiChain {
         challenge: ByteArray,
     ): ByteArray {
         errorCodeOf(frame)?.let {
-            throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 被手表拒绝：" + it)
+            // 审查修复：STD-2-03 / SPC-2-03 —— 文案要带 errorCode 标签 + 十六进制
+//   （与 groupError() 的 groupErrorMsg=32896（0x8080）同款 => 一眼看出是哪个码）
+            val code = it.toIntOrNull()
+            val hex = if (code != null) "（0x" + code.toString(16) + "）" else ""
+            throw DeviceConnectionException(
+                DeviceReason.DEVICE_NOT_POWERED,
+                "step3 被手表拒绝：errorCode=" + it + hex,
+            )
+
         }
         val payload = parseJson(frame).obj("payload")
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "step3 响应缺少 payload")
@@ -824,7 +832,8 @@ object HuaweiHiChain {
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "0x0128 响应 TLV 解析失败")
         val raw = HuaweiTlvCodec.find(tlvs, 0x01)?.value
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "0x0128 响应缺少 JSON")
-        val text = String(raw, 0, if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size, Charsets.UTF_8)
+        val text = String(raw, 0, if (raw.isNotEmpty() && raw[raw.size - 1] == 0.toByte()) raw.size - 1 else raw.size,
+            Charsets.UTF_8)
         return HuaweiJson.parse(text)
             ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "0x0128 响应 JSON 解析失败")
     }

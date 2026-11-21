@@ -33,9 +33,11 @@ class HuaweiHiChainTest {
 
     @Test
     fun `0x0133 请求的 TLV 逐个对上`() {
-        val tlvs = HuaweiTlvCodec.parse(
-            HuaweiHiChain.negotiationRequestFrame("365ef28a15e17329", "hxzhang的手机").tlvBytes,
-        )!!
+        val tlvs = requireNotNull(
+            HuaweiTlvCodec.parse(
+                HuaweiHiChain.negotiationRequestFrame("365ef28a15e17329", "hxzhang的手机").tlvBytes,
+            ),
+        )
 
         assertEquals(7, tlvs.size)
         // ⚠ 真机 TX 的顺序是 01 / 02 / **05** / 03 / 04 / 06 / 07（**tag 05 排在 03 前面**）
@@ -99,7 +101,7 @@ class HuaweiHiChainTest {
         assertEquals("2.0.1", json.str("groupAndModuleVersion"))
         assertEquals(false, (json["isDeviceLevel"] as HuaweiJsonValue.Bool).value)
 
-        val payload = json.obj("payload")!!
+        val payload = requireNotNull(json.obj("payload"))
         assertEquals(2L, payload.long("operationCode"))
         assertEquals(0L, payload.long("peerUserType"))
         assertEquals(32L, payload.long("keyLength"))
@@ -117,7 +119,8 @@ class HuaweiHiChainTest {
     fun `step2 请求的 JSON 逐字节等于真机 TX`() {
         val real = frame(HuaweiCaptureVectors.DEVICE_AUTH_TX_STEP2_PAYLOAD)
         val realJson = real.jsonObject()
-        val token = realJson.obj("payload")!!.str("token")!!.hexToBytes()!!
+        val realPayload = requireNotNull(realJson.obj("payload"))
+        val token = requireNotNull(requireNotNull(realPayload.str("token")).hexToBytes())
 
         val built = HuaweiHiChain.step2RequestFrame(
             authIdSelf = "365ef28a15e17329",
@@ -134,8 +137,9 @@ class HuaweiHiChainTest {
     fun `step4 请求的 JSON 逐字节等于真机 TX`() {
         val real = frame(HuaweiCaptureVectors.DEVICE_AUTH_TX_STEP4_PAYLOAD)
         val realJson = real.jsonObject()
-        val nonce = realJson.obj("payload")!!.str("nonce")!!.hexToBytes()!!
-        val encResult = realJson.obj("payload")!!.str("encResult")!!.hexToBytes()!!
+        val realPayload = requireNotNull(realJson.obj("payload"))
+        val nonce = requireNotNull(requireNotNull(realPayload.str("nonce")).hexToBytes())
+        val encResult = requireNotNull(requireNotNull(realPayload.str("encResult")).hexToBytes())
 
         val built = HuaweiHiChain.step4RequestFrame(
             nonce = nonce,
@@ -152,7 +156,7 @@ class HuaweiHiChainTest {
     @Test
     fun `JSON 里的 NUL 结尾被正确处理`() {
         val real = frame(HuaweiCaptureVectors.DEVICE_AUTH_TX_STEP1_PAYLOAD)
-        val tlvs = HuaweiTlvCodec.parse(real.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(real.tlvBytes))
         val jsonTlv = tlvs.first { it.tag == 0x01 }
 
         // ⚠ 字符串值**带 NUL 结尾**（真机：491 字符 + 1 个 0x00 = 492）
@@ -265,7 +269,7 @@ class HuaweiHiChainTest {
 
     /** 从帧里取 JSON 文本（TLV 0x01，去掉结尾 NUL）。 */
     private fun HuaweiFrame.jsonText(): String {
-        val tlvs = HuaweiTlvCodec.parse(tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvBytes))
         return tlvs.first { it.tag == 0x01 }.asString()
     }
 
@@ -277,15 +281,15 @@ class HuaweiHiChainTest {
 
     /** 从帧里取 requestId（TLV 0x03）。 */
     private fun HuaweiFrame.requestId(): ByteArray {
-        val tlvs = HuaweiTlvCodec.parse(tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvBytes))
         return tlvs.first { it.tag == 0x03 }.value
     }
 
     /** 从 JSON 文本里取一个 hex 字段并解码。 */
     private fun String.hexField(name: String): ByteArray {
-        val json = assertNotNull(HuaweiJson.parse(this))
-        val payload = assertNotNull(json.obj("payload"))
-        return assertNotNull(payload.str(name)).hexToBytes()!!
+        val json = requireNotNull(HuaweiJson.parse(this))
+        val payload = requireNotNull(json.obj("payload"))
+        return requireNotNull(assertNotNull(payload.str(name)).hexToBytes())
     }
 
 }

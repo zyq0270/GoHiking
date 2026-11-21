@@ -17,17 +17,23 @@ class FreshnessPolicyTest {
 
     @Test
     fun `有效期内的样本是新鲜的`() {
-        assertTrue(FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 5_000L, maxAgeMs = 10_000L))
+        assertTrue(
+            FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 5_000L, maxAgeMs = 10_000L),
+        )
     }
 
     @Test
     fun `超过有效期的样本不新鲜`() {
-        assertFalse(FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 11_001L, maxAgeMs = 10_000L))
+        assertFalse(
+            FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 11_001L, maxAgeMs = 10_000L),
+        )
     }
 
     @Test
     fun `刚好到有效期边界仍然新鲜`() {
-        assertTrue(FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 11_000L, maxAgeMs = 10_000L))
+        assertTrue(
+            FreshnessPolicy.isFresh(sample(value = 72.0, receivedAtMs = 1_000L), nowMs = 11_000L, maxAgeMs = 10_000L),
+        )
     }
 
     @Test
@@ -37,7 +43,9 @@ class FreshnessPolicyTest {
 
     @Test
     fun `值为空表示设备没上报因此不新鲜`() {
-        assertFalse(FreshnessPolicy.isFresh(sample(value = null, receivedAtMs = 1_000L), nowMs = 1_000L, maxAgeMs = 10_000L))
+        assertFalse(
+            FreshnessPolicy.isFresh(sample(value = null, receivedAtMs = 1_000L), nowMs = 1_000L, maxAgeMs = 10_000L),
+        )
     }
 
     @Test

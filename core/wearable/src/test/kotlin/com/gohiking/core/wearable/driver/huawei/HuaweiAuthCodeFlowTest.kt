@@ -42,7 +42,7 @@ class HuaweiAuthCodeFlowTest {
         val first = deviceAuth.first().jsonObject()
         // ⚠ **第一个 0x0128 必须是 op=2 的 message=17**（不是 op=1 的 message=1）
         assertEquals(17L, first.long("message"))
-        assertEquals(2L, first.obj("payload")!!.long("operationCode"))
+        assertEquals(2L, requireNotNull(first.obj("payload")).long("operationCode"))
         // ⚠ **没有新凭据**（用的就是本机存的那一个 ⇒ 没有新的可存）
         assertNull(session.issuedCredential)
     }
@@ -59,10 +59,10 @@ class HuaweiAuthCodeFlowTest {
         assertEquals(7, deviceAuth.size)
         val first = deviceAuth.first().jsonObject()
         assertEquals(1L, first.long("message"))
-        assertEquals(1L, first.obj("payload")!!.long("operationCode"))
+        assertEquals(1L, requireNotNull(first.obj("payload")).long("operationCode"))
         // ⚠⚠ **新签发的 authCode 必须交给编排层持久化**
         //   （否则下次重连又去跑首配 ⇒ 表侧回「peer device already exists in the group」）
-        val credential = assertNotNull(session.issuedCredential)
+        val credential = requireNotNull(session.issuedCredential)
         assertEquals(DEVICE_ID, credential.deviceId)
         assertArrayEquals(assertNotNull(channel.authCode), credential.secret)
     }

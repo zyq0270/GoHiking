@@ -19,10 +19,10 @@ class HuaweiDataChannelTest {
 
     @Test
     fun `真机 1f01 帧取出算法 iv 与密文加 tag`() {
-        val tlvs = HuaweiTlvCodec.parse(realFrame().tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(realFrame().tlvBytes))
 
         assertTrue(HuaweiEncryptedEnvelopeCodec.isEncrypted(tlvs))
-        val envelope = HuaweiEncryptedEnvelopeCodec.of(tlvs)!!
+        val envelope = requireNotNull(HuaweiEncryptedEnvelopeCodec.of(tlvs))
 
         // 0x7c = 1（算法 = AES-GCM）
         assertEquals(1, envelope.algorithm)
@@ -36,7 +36,7 @@ class HuaweiDataChannelTest {
 
     @Test
     fun `三个 TLV 缺一不可`() {
-        val full = HuaweiTlvCodec.parse(realFrame().tlvBytes)!!
+        val full = requireNotNull(HuaweiTlvCodec.parse(realFrame().tlvBytes))
 
         assertFalse(HuaweiEncryptedEnvelopeCodec.isEncrypted(full.filter { it.tag != 0x7d }))
         assertFalse(HuaweiEncryptedEnvelopeCodec.isEncrypted(full.filter { it.tag != 0x7e }))
@@ -150,9 +150,12 @@ class HuaweiDataChannelTest {
 
     @Test
     fun `不含加密 TLV 的普通帧不进解密路径`() {
-        val tlvs = HuaweiTlvCodec.parse(
-            HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD).copyOfRange(2, 43),
-        )!!
+        val tlvs = requireNotNull(
+            HuaweiTlvCodec.parse(
+                HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)
+                    .copyOfRange(2, 43),
+            ),
+        )
 
         assertFalse(HuaweiEncryptedEnvelopeCodec.isEncrypted(tlvs))
         assertNull(HuaweiEncryptedEnvelopeCodec.of(tlvs))

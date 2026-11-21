@@ -32,8 +32,12 @@ enum class SleepCalibrationState {
  *
  * | 来源 | 依据 | 风险 |
  * |---|---|---|
- * | [ACC_STATUS_BITS] | 【实证】ACC `status`(u16) = **16 个 4 秒体动位**（SLEEP-STAGE.md §1.2 / §1.3） | ⚠ **位的极性**（1 = 有体动？）是【推断】⇒ 用 [ActivityBitPolarity] 参数化 |
+ * | [ACC_STATUS_BITS] | 【实证】ACC `status`(u16) = **16 个 4 秒体动位** | ⚠ **位的极性**是【推断】⇒ 参数化 |
  * | [PPG_ARTIFACT] | 【推断】PPG 的**运动伪迹** | ⚠⚠ **本轮不实现**（见下） |
+ *
+ * ⚠ [ACC_STATUS_BITS] 的依据 = 取证报告 `SLEEP-STAGE.md` §1.2 / §1.3；
+ * ⚠ 它的位极性**必须显式选择** ⇒ ⇒ 用 [ActivityBitPolarity] 参数化
+ *   （[ActivityBitPolarity.BIT_SET_IS_ACTIVE] = 【推断·高置信】位 = 1 ⇒ 有体动）。
  */
 enum class ActivitySource {
     /** 【实证】ACC `status` 位图（16 × 4 秒）。 */
@@ -307,6 +311,33 @@ data class SleepStageThresholds(
  * | 7 | **浅/深阈值** | [SleepStageThresholds.deepThreshold] | **第 3 步之后** |
  * | 8 | **RR 合理区间**（若误杀真实数据） | [PpgDetectionParams.minRrIntervalMs] / [maxRrIntervalMs] | **第 3 步**（看着诊断表调） |
  *
+ * ## ⚠⚠ **参数与阈值的来源（待 DEV §9.3 登记）**（审查修复：STD-3-04）
+ *
+ * ⚠⚠ **本文件的算法、阈值与权重参数**（= 上面「标定清单」八项 + [PpgDetectionParams]
+ *   的信号处理参数 + [SleepDepthWeights] 的公式与方向 + [SleepStageThresholds] 的分档口径）
+ *   **尚未在 DEV §9.3 登记 D-nn** ⇒ ⇒ 违反 CONTRIBUTING §2 规则 3 ⇒ ⇒ **待登记**。
+ *
+ * | 参数 | 当前取值 | 来源 / 依据 | 性质 |
+ * |---|---|---|---|
+ * | 深度方向（RMSSD **越低** ⇒ 深度分**越高**） | — | 取证报告 `SLEEP-STAGE.md` §3.5（【推断】） | ⚠ **必须真机标定验证**（§6-U2） |
+ * | 标量区间 `1..100` | [SleepDepthScalarSynthesizer.MIN_SCORE] / `MAX_SCORE` | 取证报告 §3.5 硬约束二 | 结构性 |
+ * | `baseScore` / 三个权重 / 两个参考值 | **无默认**（必填） | 真机标定 | 红线一 |
+ * | 醒/睡、浅/深阈值 | **无默认**（必填） | 真机标定（§3.7 两段式拟合） | 红线一 |
+ * | 阶段阈值**不许搬**戒指的 `80` / `1` | — | 取证报告 §3.6 / §3.9①（量纲不可比） | 红线 |
+ * | **永不产 REM** | — | PRD v1.65 ㉛ / 取证报告 §0 / §3.8 | 红线二 |
+ * | **只有体动 ⇒ 最多两档** | 深睡阈值之下 | PRD v1.66 ㉞ ① | 红线 |
+ * | HR 合理区间 `30..220 bpm` | [PpgDetectionParams.minHeartRateBpm] / [maxHeartRateBpm] | 【推断】成人生理 | 信号处理参数 |
+ * | 检测用 HR 上界 `260 bpm` | [PpgDetectionParams.detectionMaxHeartRateBpm] | 【推断】（须 > 合理上界） | 信号处理参数 |
+ * | RR 合理区间 `300..2000 ms` | [PpgDetectionParams.minRrIntervalMs] / [maxRrIntervalMs] | 【推断】200 bpm / 30 bpm | 信号处理参数 |
+ * | 平滑窗除数 `10` | [PpgDetectionParams.smoothingDivisor] | 【推断】 | 信号处理参数 |
+ * | 峰阈值比例 `0.35` | [PpgDetectionParams.peakThresholdFactor] | 【推断】 | 信号处理参数 |
+ * | 动态范围下限 `1.0` | [PpgDetectionParams.minDynamicRange] | 【推断】 | 信号处理参数 |
+ * | 覆盖率下限 `0.5` | [PpgDetectionParams.minMinuteCoverage] | 【推断】（⚠ **遗留**：连续波形路径专有） | 信号处理参数 |
+ * | ACC 位掩码 `0xFFFF` | [SleepStageCalibration.ALL_ACTIVITY_BITS] | 【实证】`status` 是 u16 | 结构 |
+ * | ACC 位序 MSB 在前 | [ActivityBitOrder.MSB_FIRST] | 【实证】官方 `bit15 → bit0` | 结构 |
+ * | ACC 位极性 | [ActivityBitPolarity.BIT_SET_IS_ACTIVE] | 【推断·高置信】（⚠ **待真机验证** = §6-U1） | ⚠ **未知量** |
+ * | 严格模式缺特征 ⇒ 整个标量不可用 | [SleepDepthWeights.strictFeatures] = `false` | 取证报告 §3.5 | 策略 |
+ *
  * ⚠⚠ **标定顺序不能乱**（取证报告 §3.7 的两段式拟合）：
  *
  * 1. **先标「醒 vs 睡」** —— 用 `act` 与官方阶段串（睡 = 浅/深、醒 = 非睡眠）算 ROC
@@ -325,6 +356,9 @@ data class SleepStageThresholds(
  * 4. **最后定阈值** —— 把权重填进 [SleepDepthWeights]、把阈值填进 [SleepStageThresholds]，
  *    把 [state] 改成 [SleepCalibrationState.CALIBRATED]；
  * 5. **回归自检** —— 对比「深睡 / 浅睡 / 清醒」的总时长与官方同口径统计，记录偏差。
+ *
+ * ⚠ **登记时要写清的**：① 上面每一项的**取值与依据**；② 哪些是**红线**（不许改）；
+ * ③ 哪些是**未知量**（待真机标定）；④ **未标定 ⇒ 恒不产出阶段**这条总闸。
  */
 data class SleepStageCalibration(
     /** **标定状态**（总闸）。 */

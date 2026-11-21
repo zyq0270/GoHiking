@@ -113,8 +113,9 @@ class SleepIntervalArbitrationTest {
             MetricClass.PACE,
             MetricClass.SPEED,
         ).forEach { metric ->
-            assertEquals("$metric 应当手机优先", SourcePreference.PHONE_FIRST, DefaultArbitrationRules.ruleFor(metric).sourcePreference)
-            assertEquals("$metric 应当 FALLBACK", ArbitrationStrategy.FALLBACK, DefaultArbitrationRules.ruleFor(metric).strategy)
+            val rule = DefaultArbitrationRules.ruleFor(metric)
+            assertEquals("$metric 应当手机优先", SourcePreference.PHONE_FIRST, rule.sourcePreference)
+            assertEquals("$metric 应当 FALLBACK", ArbitrationStrategy.FALLBACK, rule.strategy)
         }
     }
 

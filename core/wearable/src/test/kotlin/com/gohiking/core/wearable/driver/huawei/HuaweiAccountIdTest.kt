@@ -37,9 +37,9 @@ class HuaweiAccountIdTest {
 
     @Test
     fun `非法值的拒绝理由是中文`() {
-        assertTrue(HuaweiAccountId.rejectionReason("0")!!.contains("不是有效的华为账号 ID"))
-        assertTrue(HuaweiAccountId.rejectionReason("0000000000")!!.contains("不是有效的华为账号 ID"))
-        assertTrue(HuaweiAccountId.rejectionReason("com.huawei.health")!!.contains("不是有效的华为账号 ID"))
+        assertTrue(requireNotNull(HuaweiAccountId.rejectionReason("0")).contains("不是有效的华为账号 ID"))
+        assertTrue(requireNotNull(HuaweiAccountId.rejectionReason("0000000000")).contains("不是有效的华为账号 ID"))
+        assertTrue(requireNotNull(HuaweiAccountId.rejectionReason("com.huawei.health")).contains("不是有效的华为账号 ID"))
     }
 
     @Test

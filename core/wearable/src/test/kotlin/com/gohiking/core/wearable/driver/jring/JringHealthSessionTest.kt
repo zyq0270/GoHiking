@@ -38,7 +38,7 @@ class JringHealthSessionTest {
         val sample = session.samples().first()
 
         assertEquals(HealthCapability.BATTERY, sample.capability)
-        assertEquals(77.0, sample.value!!, 0.001)
+        assertEquals(77.0, requireNotNull(sample.value), 0.001)
         assertEquals(SampleOrigin.DEVICE_SNAPSHOT, sample.origin)
     }
 
@@ -55,7 +55,7 @@ class JringHealthSessionTest {
         val sample = session.samples().first()
 
         assertEquals(HealthCapability.HEART_RATE, sample.capability)
-        assertEquals(72.0, sample.value!!, 0.001)
+        assertEquals(72.0, requireNotNull(sample.value), 0.001)
         assertEquals(1_794_862_821_000L, sample.measuredAtMs)
         assertEquals(SampleOrigin.DEVICE_STREAM, sample.origin)
     }
@@ -101,7 +101,7 @@ class JringHealthSessionTest {
         val renewal = session.measurementRenewalMs
 
         assertEquals(150_000L, renewal)
-        assertEquals(true, renewal!! < RingCommand.HEART_RATE_WINDOW_SECONDS * 1000L)
+        assertEquals(true, requireNotNull(renewal) < RingCommand.HEART_RATE_WINDOW_SECONDS * 1000L)
     }
 
     @Test

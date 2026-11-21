@@ -1,5 +1,6 @@
 package com.gohiking.core.wearable.driver.jring
 
+import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -7,7 +8,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -16,9 +16,13 @@ import java.util.concurrent.atomic.AtomicReference
  * 职责：
  * - 记住**最近一次写出去的帧** ⇒ 能区分「ACK 原样回显」与「业务数据」（教训 3）；
  * - 串行化请求（BLE 写入是串行的，并发操作会被系统限流）。
+ *
+ * @property deadline **协议级截止时间**（PRD `F-WEAR-50` ②③④⑤：自有守护定时线程 +
+ *   墙钟预算自检 + 自证日志 + 可注入）—— ⚠ **不得**用协程 `withTimeout` 表达「最多等多久」。
  */
 internal class JringHealthLink(
     private val transport: RingTransport,
+    private val deadline: ProtocolDeadline = ProtocolDeadline.Default,
 ) {
 
     private val lastWritten = AtomicReference<ByteArray?>(null)
@@ -46,7 +50,8 @@ internal class JringHealthLink(
         timeoutMs: Long = RESPONSE_TIMEOUT_MS,
     ): ByteArray? = requestMutex.withLock {
         val frame = RingFrameCodec.encode(command)
-        withTimeoutOrNull(timeoutMs) {
+        // 审查修复：STD-3-03 / SPC-3-02 协议级截止时间改用自有守护定时线程（不用 withTimeout）
+        deadline.within(timeoutMs, "jring-cmd=" + command.code.wire()) {
             coroutineScope {
                 // 先订阅再写：热流没有 replay ⇒ 晚订阅会丢帧
                 val waiter = async(start = CoroutineStart.UNDISPATCHED) {
@@ -76,7 +81,8 @@ internal class JringHealthLink(
         timeoutMs: Long = RESPONSE_TIMEOUT_MS,
     ): Boolean = requestMutex.withLock {
         val frame = RingFrameCodec.encode(command)
-        withTimeoutOrNull(timeoutMs) {
+        // 审查修复：STD-3-03 / SPC-3-02 协议级截止时间改用自有守护定时线程（不用 withTimeout）
+        deadline.within(timeoutMs, "jring-ack=" + command.code.wire()) {
             coroutineScope {
                 val waiter = async(start = CoroutineStart.UNDISPATCHED) {
                     frames.first { candidate -> RingFrameCodec.isAckEcho(candidate, frame) }

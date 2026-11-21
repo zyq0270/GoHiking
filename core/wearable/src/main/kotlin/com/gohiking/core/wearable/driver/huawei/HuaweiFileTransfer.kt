@@ -224,6 +224,69 @@ object HuaweiFileTransfer {
      */
     const val COMMAND_COMMON_FILE_GET: Int = 0x2C01
 
+    // ------------------------------------------------------------------ 命令族（审查修复：SPC-1-01 / SPC-1-02）
+
+    /**
+     * ⭐⭐ **生产取文件的「命令族」** —— service 10 一族 还是 service 44 一族。
+     *
+     * ## ⚠⚠ **为什么要有这一层**（审查修复：SPC-1-01 / SPC-1-02）
+     *
+     * - 官方 `nic.java:64-76`：**哪条路生效由表的 `configureSupportCoreSleepNewFile` 决定**
+     *   ⇒ ⇒ 我们读到的 `0x0131` 回包 TLV `0x02` 的 **bit1** 就是那个开关
+     *   ⇒ ⇒ **它为真 ⇒ 生产就该走「service 44」那一族**
+     *   （⚠ 原来那个位**只用来放宽探针触发** ⇒ ⇒ **生产仍在走老路**
+     *   ⇒ ⇒ 探针结论**没有回灌生产的通路**）；
+     * - ⇒ ⇒ 这一层把「哪一族」**显式化**（**可注入** ⇒ 单测能钉住两条分支）。
+     */
+    enum class HuaweiFileProtocolFamily(
+        /** 这个族的**稳定 id**（日志 / 单测用）。 */
+        val id: String,
+    ) {
+        /** **service 10**（`0x0A`）—— 官方睡眠路径那一族（**已确证**）。 */
+        SERVICE_10("service10"),
+
+        /**
+         * **service 44**（`0x2C`）—— 通用文件请求那一族（⚠ **形态未确证**）。
+         *
+         * ⚠⚠ **未确证** ⇒ ⇒ **默认不走这一族**（见 [DEFAULT_FILE_PROTOCOL_FAMILY]）
+         * ⇒ ⇒ 只有表侧 `0x0131` 的「新睡眠文件协议」位为真时才切过来。
+         */
+        SERVICE_44("service44"),
+    }
+
+    /**
+     * **生产默认走哪一族** —— **service 10**（⚠ **service 44 的形态未确证**）。
+     *
+     * ⚠ **审查修复：SPC-1-02** —— 「**未确证 ⇒ 默认走 service 10**」
+     * ⇒ ⇒ 不擅自把**未确证**的线格式当成默认口径（**数据不编造**）。
+     */
+    val DEFAULT_FILE_PROTOCOL_FAMILY: HuaweiFileProtocolFamily =
+        HuaweiFileProtocolFamily.SERVICE_10
+
+    /**
+     * ⭐⭐ **service 44 一族的命令序列**（`0x2C01` 打头）。
+     *
+     * ```
+     * 0x2C01 取文件（通用文件请求）→ 0x0A03 查文件信息
+     *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
+     * ```
+     *
+     * ## ⚠⚠ **为什么块阶段还沿用 service 10 的命令**（审查修复：SPC-1-02）
+     *
+     * - ⚠ **service 44 的「查信息 / 请求块 / 分片 / 结束」命令号未确证**
+     *   （探针只探了 `0x2C01` 的 **5 个载荷变体** ⇒ ⇒ **没探过别的命令号**）
+     *   ⇒ ⇒ **不臆造命令号** ⇒ ⇒ 块阶段**沿用已确证的 service 10 命令**；
+     * - ⇒ ⇒ 若真机显示 `0x2C01` 之后 service 44 有自己的命令号
+     *   ⇒ ⇒ **再登记新命令字**（⚠ **别在生产里猜**）。
+     */
+    val COMMON_FILE_COMMAND_SEQUENCE: List<Int> = listOf(
+        COMMAND_COMMON_FILE_GET,
+        COMMAND_QUERY_FILE_INFO,
+        COMMAND_REQUEST_BLOCK,
+        COMMAND_FILE_BLOCK,
+        COMMAND_TRANSFER_END,
+    )
+
     // ------------------------------------------------------------------ 文件类型
 
     /** `sleep_state.bin` 的**文件类型**（官方文件类型表 `myt.java:11-22`）。 */
@@ -492,26 +555,47 @@ object HuaweiFileTransfer {
      *
      * ⚠ **注入点**：会话的构造参数（[com.gohiking.core.wearable.driver.huawei.HuaweiSession]
      * 的 `fileNameCommandEnabled`）⇒ 单测可注入 ⇒ 真机可运行时切。
+     *
+     * ## ⚠⚠⚠ **规格口径冲突 —— 待所有者裁定**（审查修复：SPC-1-08）
+     *
+     * - **PRD `F-WEAR-44` ⑳** 字面要求的时序是
+     *   **`0x0A02` → `0x0A01` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`**
+     *   ⇒ ⇒ **按字面**，「文件名命令」应当**默认开**；
+     * - **PRD `F-WEAR-44` ㉓** 又说「官方走 `0x2C01`」⇒ ⇒ 与 ⑳ **同向**（都不发 `0x0A01`）；
+     * - ⇒ ⇒ **PRD 两处未互相订正** ⇒ ⇒ **实现口径待所有者裁定**。
+     *
+     * ⚠ **本次不擅自改默认行为**（**保持关** = 与反编译源核验出来的官方睡眠路径逐条一致）
+     * ⇒ ⇒ **只如实标注冲突**，等所有者裁定后再改这一行。
      */
     const val FILE_NAME_COMMAND_ENABLED_DEFAULT: Boolean = false
 
     /**
-     * ⭐ **正式流程的命令序列**（按开关）。
+     * ⭐ **正式流程的命令序列**（按开关 **+ 按命令族**）。
      *
      * | 开关 | 序列 |
      * |---|---|
      * | **关**（默认） | `0x0A02` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06`（= 官方睡眠路径） |
      * | 开 | `0x0A02` → `0x0A01` → `0x0A03` → `0x0A04` → `0x0A05` → `0x0A06` |
      *
+     * ⚠ **审查修复：SPC-1-02** —— **命令族 = service 44** 时走
+     *   [COMMON_FILE_COMMAND_SEQUENCE]（`0x2C01` 打头）⇒ ⇒ 「文件名命令」开关
+     *   **只对 service 10 一族有意义**。
+     *
      * @param fileNameCommandEnabled 「文件名命令」（`0x0A01`）要不要发。
+     * @param family 走哪一族（默认 [DEFAULT_FILE_PROTOCOL_FAMILY] = service 10）。
      * @return 命令序列（**顺序即执行顺序**）。
      */
     fun commandSequence(
         fileNameCommandEnabled: Boolean = FILE_NAME_COMMAND_ENABLED_DEFAULT,
-    ): List<Int> = if (fileNameCommandEnabled) {
-        COMMAND_SEQUENCE_WITH_FILE_NAME
-    } else {
-        OFFICIAL_SLEEP_COMMAND_SEQUENCE
+        family: HuaweiFileProtocolFamily = DEFAULT_FILE_PROTOCOL_FAMILY,
+    ): List<Int> = when (family) {
+        // ⚠ 审查修复：SPC-1-02 —— service 44 一族的序列**另有一张表**（不混用）
+        HuaweiFileProtocolFamily.SERVICE_44 -> COMMON_FILE_COMMAND_SEQUENCE
+        HuaweiFileProtocolFamily.SERVICE_10 -> if (fileNameCommandEnabled) {
+            COMMAND_SEQUENCE_WITH_FILE_NAME
+        } else {
+            OFFICIAL_SLEEP_COMMAND_SEQUENCE
+        }
     }
 
     /**
@@ -521,14 +605,21 @@ object HuaweiFileTransfer {
      * 0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06（文件名命令=关）
      * ```
      *
+     * ⚠ **审查修复：SPC-1-02** —— **默认族（service 10）的文案一个字都不改**
+     *   （⇒ 真机日志的历史格式仍可比对）⇒ ⇒ **只有切到 service 44 时**才追加「命令族=…」。
+     *
      * @param fileNameCommandEnabled 「文件名命令」（`0x0A01`）要不要发。
+     * @param family 走哪一族（默认 [DEFAULT_FILE_PROTOCOL_FAMILY] = service 10）。
      * @return 一行文本（**含开关状态**）。
      */
     fun commandSequenceLabel(
         fileNameCommandEnabled: Boolean = FILE_NAME_COMMAND_ENABLED_DEFAULT,
-    ): String = commandSequence(fileNameCommandEnabled)
+        family: HuaweiFileProtocolFamily = DEFAULT_FILE_PROTOCOL_FAMILY,
+    ): String = commandSequence(fileNameCommandEnabled, family)
         .joinToString(" → ") { "0x%04X".format(it) } +
-        "（文件名命令=" + (if (fileNameCommandEnabled) "开" else "关") + "）"
+        "（文件名命令=" + (if (fileNameCommandEnabled) "开" else "关") +
+        (if (family == DEFAULT_FILE_PROTOCOL_FAMILY) "" else "，命令族=" + family.id) +
+        "）"
 
     // ------------------------------------------------------------------ 载荷构造
 

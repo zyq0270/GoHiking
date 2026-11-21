@@ -39,6 +39,12 @@ import kotlin.math.roundToInt
  *   ⇒ ⚠ 例：`activityRatio = null` ⇒ **不减分**（不是「减 0 分」——这两件事恰好一样，
  *   但 `rmssdMs = null` ⇒ **不加深度分**（= 0 贡献））；
  * - [SleepDepthWeights.strictFeatures] = `true` ⇒ 缺任一特征 ⇒ **整个标量不可用**。
+ *
+ * ## ⚠⚠ 红线：**只有体动 ⇒ 最多两档 ⇒ 绝不产深睡**（PRD v1.66 ㉞ ①）
+ *
+ * - ⚠ **没有 PPG 贡献**（RMSSD 与心率都不可用）⇒ ⇒ 分不出「浅 vs 深」
+ *   ⇒ ⇒ 此时把标量**压在深睡阈值之下**（⇒ 分档器最多给到 `LIGHT`）；
+ * - ⇒ ⇒ **深睡的唯一出路 = 把 PPG 解压算法挖出来**（不是「调高 `baseScore` 调出个深睡」）。
  */
 class SleepDepthScalarSynthesizer(private val calibration: SleepStageCalibration) {
 
@@ -97,7 +103,29 @@ class SleepDepthScalarSynthesizer(private val calibration: SleepStageCalibration
         } ?: 0.0
 
         val raw = weights.baseScore - activityTerm + rmssdTerm + heartRateTerm
-        val score = raw.roundToInt().coerceIn(MIN_SCORE, MAX_SCORE)
+        var score = raw.roundToInt().coerceIn(MIN_SCORE, MAX_SCORE)
+
+        // ⚠⚠ **红线（PRD v1.66 ㉞ ①）：只有加速度体动位图 ⇒ 最多两档 ⇒ 绝不产深睡**
+        //
+        // ⚠ **为什么**：没有 PPG ⇒ 没有「自主神经 / 心率」信号 ⇒ **区分不出「浅 vs 深」**
+        //   ⇒ 「醒 vs 睡」两档是**上限** ⇒ ⇒ **深睡的唯一出路 = 把 PPG 解压算法挖出来**；
+        // ⚠ **为什么必须在合成器里压**：本类**只**看得到特征，看不到「分档器」——
+        //   若不在这里压 ⇒ `baseScore` 一高（标定时很容易调高）⇒ **只靠体动就能越过深睡阈值**
+        //   ⇒ ⇒ 那就是**编出来的深睡**（PRD 红线：不编数据）。
+        if (feature.rmssdMs == null && feature.heartRateBpm == null) {
+            val deepThreshold = calibration.thresholds?.deepThreshold
+            if (deepThreshold != null) {
+                score = score.coerceAtMost(deepThreshold - 1)
+                if (score < MIN_SCORE) {
+                    // ⚠ 阈值退化（深睡阈值 = 1 ⇒ 压不到 1 以下）⇒ ⇒ **宁可不给标量**，也不产深睡
+                    return SleepDepthScalar(
+                        startMs = feature.startMs,
+                        value = null,
+                        reason = SleepScalarUnavailableReason.MISSING_FEATURES,
+                    )
+                }
+            }
+        }
         return SleepDepthScalar(startMs = feature.startMs, value = score, reason = null)
     }
 

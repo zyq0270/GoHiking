@@ -14,9 +14,12 @@ class HuaweiCryptoChannelTest {
 
     @Test
     fun `真机 0x0137 帧的容器结构是 7c 7d 7e`() {
-        val tlvs = HuaweiTlvCodec.parse(
-            HuaweiCaptureVectors.hex(HuaweiCaptureVectors.ENCRYPTED_0137_TX_PAYLOAD).copyOfRange(2, 43),
-        )!!
+        val tlvs = requireNotNull(
+            HuaweiTlvCodec.parse(
+                HuaweiCaptureVectors.hex(HuaweiCaptureVectors.ENCRYPTED_0137_TX_PAYLOAD)
+                    .copyOfRange(2, 43),
+            ),
+        )
 
         assertEquals(3, tlvs.size)
         assertEquals(listOf(0x7c, 0x7d, 0x7e), tlvs.map { it.tag })
@@ -40,7 +43,7 @@ class HuaweiCryptoChannelTest {
             plainTlvPayload = ByteArray(5),
             iv = iv,
         )
-        val tlvs = HuaweiTlvCodec.parse(encrypted.tlvBytes)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(encrypted.tlvBytes))
 
         assertEquals(5 + 16, tlvs[2].value.size)
     }
@@ -132,7 +135,7 @@ class HuaweiCryptoChannelTest {
 
         val encrypted = HuaweiCryptoChannel.encrypt(dataKey, 0x0107, plain, iv)
         val raw = HuaweiFrameCodec.encodeRaw(encrypted.payload, encrypted.control)
-        val decoded = assertNotNull(HuaweiFrameCodec.decode(raw))
+        val decoded = requireNotNull(HuaweiFrameCodec.decode(raw))
 
         assertEquals(0x0107, decoded.command)
         assertArrayEquals(plain, HuaweiCryptoChannel.decrypt(dataKey, decoded))

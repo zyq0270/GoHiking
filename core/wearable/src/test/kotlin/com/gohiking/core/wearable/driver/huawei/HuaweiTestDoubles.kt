@@ -83,6 +83,13 @@ internal class HuaweiFakeMinuteChannel(
     private val readDelayMs: Long = 0,
     /** 预先塞进队列的**噪声帧**（表侧主动推送；**不是**任何命令的回包）。 */
     private val noiseFrames: List<HuaweiFrame> = emptyList(),
+    /**
+     * **每个分钟条目的原始字节**（**按块内偏移顺序**；⚠ 审查修复：STD-2-04 / SPC-2-01 ——
+     * 累加口径的测试需要「步数 / 距离 / 卡路里」的**增量**字节）。
+     *
+     * ⚠ **空 ⇒ 全部用 [MINUTE_RAW]**（既有行为不变）。
+     */
+    private val minuteRaws: List<ByteArray> = emptyList(),
 ) : HuaweiChannel, HuaweiPeekableChannel {
 
     /** 表侧收到的**块号请求**（按顺序）。 */
@@ -217,7 +224,9 @@ internal class HuaweiFakeMinuteChannel(
                 HuaweiTlvCodec.build(
                     listOf(
                         HuaweiTlv(0x05, byteArrayOf(offset.toByte())),
-                        HuaweiTlv(0x06, MINUTE_RAW),
+                        // ⚠ 审查修复：STD-2-04 —— 每个分钟可以给**不同的**原始字节
+                        //   （累加口径的测试需要「步数 / 距离 / 卡路里」的增量）
+                        HuaweiTlv(0x06, minuteRaws.getOrElse(offset) { MINUTE_RAW }),
                     ),
                 ),
             )

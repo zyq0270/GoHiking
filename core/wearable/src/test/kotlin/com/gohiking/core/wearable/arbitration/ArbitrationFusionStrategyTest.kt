@@ -3,7 +3,6 @@ package com.gohiking.core.wearable.arbitration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -62,7 +61,7 @@ class ArbitrationFusionStrategyTest {
         )
 
         // ⚠ 手机报 0 ⇒ **不能**把真实值拉下来（取中位数会得到 58 ≈ 一半）
-        assertEquals("取最大 ⇒ 116", 116.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("取最大 ⇒ 116", 116.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(
             "来源是「取最大值」的融合身份",
             "FUSED|fused||max",
@@ -80,7 +79,7 @@ class ArbitrationFusionStrategyTest {
             nowMs = 1_000L,
         )
 
-        assertNotEquals("绝不能是平均值 58", 58.0, outcome.values.single().value!!, 1e-9)
+        assertNotEquals("绝不能是平均值 58", 58.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(
             "来源是「取最大值」的融合身份",
             "FUSED|fused||max",
@@ -105,7 +104,7 @@ class ArbitrationFusionStrategyTest {
             nowMs = 1_000L,
         )
 
-        assertEquals("取最大 ⇒ 116（不是优先级最高的源的 0）", 116.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("取最大 ⇒ 116（不是优先级最高的源的 0）", 116.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(
             "来源是「取最大值」的融合身份",
             "FUSED|fused||max",
@@ -125,7 +124,7 @@ class ArbitrationFusionStrategyTest {
         )
 
         // ⚠ 取最小 = 取**最保守**的那个（这里手机报 0 ⇒ 0）
-        assertEquals("取最小 ⇒ 0", 0.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("取最小 ⇒ 0", 0.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(
             "来源是「取最小值」的融合身份",
             "FUSED|fused||min",
@@ -145,7 +144,7 @@ class ArbitrationFusionStrategyTest {
             nowMs = 1_000L,
         )
 
-        assertEquals("中位数 = (116 + 0) / 2 = 58", 58.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("中位数 = (116 + 0) / 2 = 58", 58.0, requireNotNull(outcome.values.single().value), 1e-9)
         // ⚠⚠ 老数据的来源列就是这一串 ⇒ **一个字都不许改**
         assertEquals(
             "median 的融合身份不变",
@@ -170,7 +169,7 @@ class ArbitrationFusionStrategyTest {
                 nowMs = 1_000L,
             )
 
-            assertEquals("$strategy 单源 ⇒ 值就是那个源的值", 116.0, outcome.values.single().value!!, 1e-9)
+            assertEquals("$strategy 单源 ⇒ 值就是那个源的值", 116.0, requireNotNull(outcome.values.single().value), 1e-9)
             assertEquals("$strategy 单源 ⇒ 来源是那个源", watch.id, outcome.values.single().source?.id)
             assertNotEquals("$strategy 单源 ⇒ 不是融合源", SourceKind.FUSED, outcome.values.single().source?.kind)
         }
@@ -193,7 +192,7 @@ class ArbitrationFusionStrategyTest {
             )
 
             // ⚠ 融合关 ⇒ 走「按优先级取第一个有数据的」⇒ 手表 116
-            assertEquals("$strategy 融合关 ⇒ 按优先级取", 116.0, outcome.values.single().value!!, 1e-9)
+            assertEquals("$strategy 融合关 ⇒ 按优先级取", 116.0, requireNotNull(outcome.values.single().value), 1e-9)
             assertEquals("$strategy 融合关 ⇒ 来源是选中的源", watch.id, outcome.values.single().source?.id)
             assertNotEquals("$strategy 融合关 ⇒ 不是融合源", SourceKind.FUSED, outcome.values.single().source?.kind)
         }
@@ -209,7 +208,7 @@ class ArbitrationFusionStrategyTest {
             rule = rule(ArbitrationStrategy.FALLBACK),
             nowMs = 1_000L,
         )
-        assertEquals("FALLBACK ⇒ 按优先级取手表", 116.0, fallback.values.single().value!!, 1e-9)
+        assertEquals("FALLBACK ⇒ 按优先级取手表", 116.0, requireNotNull(fallback.values.single().value), 1e-9)
         assertEquals("FALLBACK ⇒ 来源是手表", watch.id, fallback.values.single().source?.id)
 
         val exclusive = engine.arbitrate(
@@ -218,7 +217,7 @@ class ArbitrationFusionStrategyTest {
             rule = rule(ArbitrationStrategy.EXCLUSIVE),
             nowMs = 1_000L,
         )
-        assertEquals("EXCLUSIVE ⇒ 只用主源", 116.0, exclusive.values.single().value!!, 1e-9)
+        assertEquals("EXCLUSIVE ⇒ 只用主源", 116.0, requireNotNull(exclusive.values.single().value), 1e-9)
         assertEquals("EXCLUSIVE ⇒ 来源是主源", watch.id, exclusive.values.single().source?.id)
 
         val perDevice = engine.arbitrate(
@@ -279,7 +278,7 @@ class ArbitrationFusionStrategyTest {
         )
 
         assertNotNull("锁定后不能锁成空", later.values.single().value)
-        assertEquals("锁定后取手表那个源的值", 200.0, later.values.single().value!!, 1e-9)
+        assertEquals("锁定后取手表那个源的值", 200.0, requireNotNull(later.values.single().value), 1e-9)
         assertEquals("锁定后来源仍是手表", watch.id, later.values.single().source?.id)
     }
 

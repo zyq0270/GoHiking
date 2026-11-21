@@ -1,9 +1,5 @@
 package com.gohiking.core.wearable.sleep
 
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepAccRecord
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
 import com.gohiking.core.wearable.sleep.ppg.PpgPeak
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -233,7 +229,7 @@ class SleepStageDiagnosticsTest {
         assertEquals(20, report.rows[0].ppgPeakCount)
         assertEquals(20, report.rows[1].ppgPeakCount)
         // ⚠ RR 均值 = 3000 ms ⇒ **超界** ⇒ ⇒ 心率/HRV 判为不可用
-        assertEquals(3000.0, report.rows[0].ppgRrMeanMs!!, 1e-9)
+        assertEquals(3000.0, requireNotNull(report.rows[0].ppgRrMeanMs), 1e-9)
         assertNull(report.rows[0].heartRateBpm)
         // ⚠ 表头里要有峰数列
         assertTrue(report.text.contains("peaks"))
@@ -249,8 +245,8 @@ class SleepStageDiagnosticsTest {
             tzOffsetMinutes = tzPlus8,
         )
 
-        assertEquals(60.0, report.rows[0].heartRateBpm!!, 1e-6)
-        assertEquals(1000.0, report.rows[0].ppgRrMeanMs!!, 1e-9)
+        assertEquals(60.0, requireNotNull(report.rows[0].heartRateBpm), 1e-6)
+        assertEquals(1000.0, requireNotNull(report.rows[0].ppgRrMeanMs), 1e-9)
         assertNotNull(report.rows[0].rmssdMs)
         assertNotNull(report.rows[0].sdnnMs)
     }

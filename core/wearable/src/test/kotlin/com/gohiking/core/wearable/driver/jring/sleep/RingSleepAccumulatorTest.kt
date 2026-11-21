@@ -24,7 +24,7 @@ import java.time.LocalDate
  * | 3 | **分钟缺口 ⇒ 断开成两段**（不把缺口连起来） | 改成「连起来」⇒ 失败（红线：不编） |
  * | 4 | **跨本地午夜按「开始时刻」归属** | 改成「按结束时刻」⇒ **失败** |
  * | 5 | **时区偏移可注入** ⇒ 换偏移归属日跟着变 | 写死系统默认时区 ⇒ 失败 |
- * | 6 | 空输入 ⇒ **空夜**（入睡 / 醒来 null、总时长 0） | 造一个假的入睡时刻 ⇒ 失败（红线：不编） |
+ * | 6 | 空输入 ⇒ **不产出夜**（返回 null） | 造一个假的空夜 ⇒ 失败（红线：不编 / D-125 ② 空夜丢弃） |
  * | 7 | 同样输入两次调用**结果相同**（确定性） | 掺随机 / 掺顺序 ⇒ 失败 |
  * | 8 | 来源 wire 串与仲裁层**同一套口径** | 拼错 ⇒ 失败 |
  * | 9 | **标量方向未知** ⇒ 只给区间、**不贴阶段** | 兜底成浅睡 ⇒ 失败（红线：不编） |
@@ -97,7 +97,7 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `一帧十五分钟合并成一段`() {
-        val night = accumulator().accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90))))
+        val night = requireNotNull(accumulator().accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90)))))
 
         assertEquals(1, night.segments.size)
         assertEquals(epoch20261119T0000Z * 1000L, night.segments[0].startMs)
@@ -108,12 +108,12 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `两帧连续的同类分钟合并成一段`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(
                 frame(epoch20261119T0000Z, *fifteen(90)),
                 frame(epoch20261119T0000Z + 900L, *fifteen(90)),
             ),
-        )
+        ))
 
         // ⚠⚠ **反向验证点**：把「同类分钟合并」改成「不合并」⇒ 这里会变成 2 段 ⇒ **本用例必红**
         assertEquals(1, night.segments.size)
@@ -126,12 +126,12 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `两帧异类分钟切成两段`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(
                 frame(epoch20261119T0000Z, *fifteen(90)),
                 frame(epoch20261119T0000Z + 900L, *fifteen(10)),
             ),
-        )
+        ))
 
         assertEquals(2, night.segments.size)
         assertEquals(SleepStage.DEEP, night.segments[0].stage)
@@ -142,12 +142,12 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `值不同但阶段相同也切成两段`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(
                 frame(epoch20261119T0000Z, *fifteen(1)),
                 frame(epoch20261119T0000Z + 900L, *fifteen(2)),
             ),
-        )
+        ))
 
         // ⚠ 切段按「**值**」而不是按「阶段」⇒ `1` 与 `2` 都是浅睡，**仍是两段**
         assertEquals(2, night.segments.size)
@@ -212,13 +212,13 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `跨本地午夜的那一段归属开始那天`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(
                 // ⚠ 本地 2026-11-19 23:50 → 2026-11-20 00:05
                 frame(epoch20261119T1550Z, *fifteen(90)),
                 frame(epoch20261119T1550Z + 900L, *fifteen(90)),
             ),
-        )
+        ))
 
         // ⚠⚠ **反向验证点**：把「按开始时刻归属」改成「按结束时刻」⇒ 这里会变成 2026-11-20 ⇒ **本用例必红**
         assertEquals(LocalDate.of(2026, 11, 19), night.localDate)
@@ -234,36 +234,36 @@ class RingSleepAccumulatorTest {
         // ⚠ 2026-11-19T20:00Z ⇒ 东八区是**次日** 04:00 ⇒ 归属 11-20
         assertEquals(
             LocalDate.of(2026, 11, 20),
-            accumulator(tz = tzPlus8).accumulate(frames).localDate,
+            requireNotNull(accumulator(tz = tzPlus8).accumulate(frames)).localDate,
         )
         // ⚠ 同一批字节、UTC ⇒ 归属 11-19 ⇒ ⇒ **证明归属日不是写死的**
         assertEquals(
             LocalDate.of(2026, 11, 19),
-            accumulator(tz = 0).accumulate(frames).localDate,
+            requireNotNull(accumulator(tz = 0).accumulate(frames)).localDate,
         )
     }
 
     // ------------------------------------------------------------------ ⑤ 空夜 / 确定性
 
     @Test
-    fun `空输入得到空夜`() {
-        val night = accumulator().accumulate(emptyList())
-
-        assertTrue(night.segments.isEmpty())
-        assertNull(night.fallAsleepAtMs)
-        assertNull(night.wakeUpAtMs)
-        assertEquals(0L, night.totalSleepMs)
+    fun `空输入不产出夜`() {
+        // ⚠⚠ **审查修复：SPC-3-07** —— 公开 API **不许**产出**空夜**
+        //   （D-125 ②「空夜直接丢弃」/ PRD §6.11.7 ③「没有有效区间的夜不落库」）
+        //   ⇒ ⇒ **没有有效分钟 ⇒ 返回 null**（不是「入睡 / 醒来 null、总时长 0」的假夜）。
+        assertNull(accumulator().accumulate(emptyList()))
     }
 
     /**
-     * ⚠ **没有有效分钟 ⇒ 多夜入口不产出空夜**（⚠ 空夜 = **永远读不出来的死行**）。
+     * ⚠ **没有有效分钟 ⇒ 两个入口都不产出空夜**（⚠ 空夜 = **永远读不出来的死行**）。
      *
      * ⚠ 落库口要求 `fallAsleepAtMs` / `wakeUpAtMs` **非空**、且**没有合法段的夜不落库**
-     * ⇒ ⇒ 累加器**不许**造一个「0 分钟的夜」出来。
+     * ⇒ ⇒ 累加器**不许**造一个「0 分钟的夜」出来（审查修复：SPC-3-07）。
      */
     @Test
     fun `没有有效分钟时不产出空夜`() {
         assertTrue(accumulator().accumulateNights(emptyList()).isEmpty())
+        // ⚠ 单夜入口同样**不许**造空夜（返回 null）
+        assertNull(accumulator().accumulate(emptyList()))
     }
 
     @Test
@@ -274,8 +274,8 @@ class RingSleepAccumulatorTest {
             frame(epoch20261119T0000Z + 1800L, *fifteen(0)),
         )
 
-        val first = accumulator().accumulate(frames)
-        val second = accumulator().accumulate(frames)
+        val first = requireNotNull(accumulator().accumulate(frames))
+        val second = requireNotNull(accumulator().accumulate(frames))
 
         assertEquals(first, second)
         assertEquals(first.localDate, second.localDate)
@@ -289,8 +289,8 @@ class RingSleepAccumulatorTest {
             frame(epoch20261119T0000Z + 900L, *fifteen(10)),
         )
 
-        val forward = accumulator().accumulate(ordered)
-        val backward = accumulator().accumulate(ordered.reversed())
+        val forward = requireNotNull(accumulator().accumulate(ordered))
+        val backward = requireNotNull(accumulator().accumulate(ordered.reversed()))
 
         assertEquals(forward, backward)
     }
@@ -299,7 +299,7 @@ class RingSleepAccumulatorTest {
     fun `重复喂同一帧只算一次`() {
         val one = frame(epoch20261119T0000Z, *fifteen(90))
 
-        val night = accumulator().accumulate(listOf(one, one))
+        val night = requireNotNull(accumulator().accumulate(listOf(one, one)))
 
         // ⚠ 防御：设备重推 / 调用方重复喂 ⇒ **不许**算两遍
         assertEquals(1, night.segments.size)
@@ -310,12 +310,12 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `入睡取第一段开始且醒来取最后一段结束`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(
                 frame(epoch20261119T0000Z, *fifteen(90)),
                 frame(epoch20261119T0000Z + 900L, *fifteen(10)),
             ),
-        )
+        ))
 
         assertNotNull(night.fallAsleepAtMs)
         assertEquals(epoch20261119T0000Z * 1000L, night.fallAsleepAtMs)
@@ -330,7 +330,7 @@ class RingSleepAccumulatorTest {
         // ⚠ 能被仲裁层的 `fromWire` 原样解回来 ⇒ **同一份口径**
         val parsed = DataSourceId.fromWire(sourceId)
         assertNotNull(parsed)
-        assertEquals(SourceKind.WEARABLE, parsed!!.kind)
+        assertEquals(SourceKind.WEARABLE, requireNotNull(parsed).kind)
         assertEquals("jring", parsed.vendorId)
         assertEquals(deviceId, parsed.deviceId)
         assertEquals("sleep", parsed.channel)
@@ -338,11 +338,11 @@ class RingSleepAccumulatorTest {
 
     @Test
     fun `一夜的来源wire串就是累加器给的那一个`() {
-        val night = accumulator().accumulate(
+        val night = requireNotNull(accumulator().accumulate(
             listOf(frame(epoch20261119T0000Z, *fifteen(90))),
             deviceId = deviceId,
             sourceName = "JRing",
-        )
+        ))
 
         assertEquals(RingSleepAccumulator.sourceIdOf(deviceId), night.sourceId)
         assertEquals("JRing", night.sourceName)
@@ -358,7 +358,7 @@ class RingSleepAccumulatorTest {
             tzOffsetMinutes = tzPlus8,
         )
 
-        val night = blind.accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90))))
+        val night = requireNotNull(blind.accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90)))))
 
         // ⚠ 区间**照给**（时长、入睡、醒来都在）
         assertEquals(1, night.segments.size)
@@ -375,7 +375,7 @@ class RingSleepAccumulatorTest {
         //   ⇒ ⇒ **恒不产出阶段**（区间照给、阶段缺省）⇒ ⇒ **不猜方向**（红线：不编数据）。
         val byDefault = RingSleepAccumulator(tzOffsetMinutes = tzPlus8)
 
-        val night = byDefault.accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90))))
+        val night = requireNotNull(byDefault.accumulate(listOf(frame(epoch20261119T0000Z, *fifteen(90)))))
 
         assertEquals(1, night.segments.size)
         assertEquals(15 * 60_000L, night.totalSleepMs)
@@ -429,7 +429,7 @@ class RingSleepAccumulatorTest {
             frame(epoch20261119T0000Z + 16 * 60L, *fifteen(90)),
         )
 
-        val single = accumulator().accumulate(frames)
+        val single = requireNotNull(accumulator().accumulate(frames))
 
         // ⚠ 单夜视图 = **第一个分量**（⚠ 第二个分量**被丢掉** ⇒ ⇒ 这就是「生产侧别用单夜视图」的原因）
         assertEquals(1, single.segments.size)

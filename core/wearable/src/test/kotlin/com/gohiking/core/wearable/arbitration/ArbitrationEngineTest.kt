@@ -7,14 +7,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * 仲裁引擎（设计文档 §4 / §5）的行为断言。
+ * 仲裁引擎（PRD §6.11.3 缺省规则表 + DEV §9.3 **D-99**）的行为断言。
  *
  * 覆盖：FALLBACK 选源与回退、滞回（[ArbitrationRule.switchDebounceMs] / [ArbitrationRule.minHoldMs]）、
  * MEDIAN_FUSE（中位数、不是算术平均）、EXCLUSIVE（不回退）、PER_DEVICE（不合并）、
  * freezeOnFirstValid（锁定后不回退）、以及 G4 红线（**绝不输出 0**）。
  *
- * ⚠ **睡眠不进数值仲裁**（走区间仲裁 `domain.mergeSleepNights`）⇒ 它的规则行是**历史占位**；
- *   这里的 EXCLUSIVE 用例只测**策略本身**的行为。
+ * ⚠ **睡眠不进数值仲裁**（走区间仲裁 `domain.mergeSleepNights`；PRD v1.68 ㊱③ / D-125 ①）
+ *   ⇒ ⇒ **本文件不把睡眠喂进仲裁引擎**（审查修复：SPC-4-07 —— 原来那两条 EXCLUSIVE 用例
+ *   用了 `MetricClass.SLEEP` ⇒ 把「规格明说不成立」的路径钉成了契约 ⇒ 已改成
+ *   **显式构造的 EXCLUSIVE 规则 + 非睡眠数据类**）。
  *
  * ⚠ 时间全部由参数传入（`nowMs`）⇒ 用例完全确定。
  */
@@ -40,7 +42,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        assertEquals(1013.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(1013.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(phone.id, outcome.values.single().source?.id)
     }
 
@@ -58,7 +60,7 @@ class ArbitrationEngineTest {
         )
 
         assertEquals(watch.id, outcome.values.single().source?.id)
-        assertEquals(1005.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(1005.0, requireNotNull(outcome.values.single().value), 1e-9)
     }
 
     @Test
@@ -86,7 +88,7 @@ class ArbitrationEngineTest {
         )
 
         assertEquals(phone.id, second.values.single().source?.id)
-        assertEquals(1013.0, second.values.single().value!!, 1e-9)
+        assertEquals(1013.0, requireNotNull(second.values.single().value), 1e-9)
         assertNotNull("切源应当留下切换事件", second.switchEvent)
         assertEquals(watch.id, second.switchEvent?.fromSourceId)
         assertEquals(phone.id, second.switchEvent?.toSourceId)
@@ -149,7 +151,7 @@ class ArbitrationEngineTest {
             state = first.state,
         )
         assertEquals(phone.id, second.values.single().source?.id)
-        assertEquals(1013.0, second.values.single().value!!, 1e-9)
+        assertEquals(1013.0, requireNotNull(second.values.single().value), 1e-9)
         assertNotNull("应当产生切源事件", second.switchEvent)
     }
 
@@ -188,7 +190,10 @@ class ArbitrationEngineTest {
 
     @Test
     fun `短暂断流不切源 超过掉线阈值才切源`() {
-        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE) // 掉线判定 30 s
+        // ⚠⚠ **审查修复：STD-4-12** —— 这里测的是 **气压**（`MetricClass.PRESSURE`）
+        //   ⇒ 它的**掉线判定 = 30 s**（PRD §6.11.3 缺省表：「气压 | 回退 | 手机 > 设备 | 30 s | 120 s | 否 | 关」）
+        //   ⇒ ⚠ **别与「压力」（`MetricClass.STRESS`）搞混** —— 压力才是「掉线 120 s / 锁定 300 s」。
+        val rule = DefaultArbitrationRules.ruleFor(MetricClass.PRESSURE) // 气压：掉线判定 30 s
         val phone = phoneSource(channel = "barometer")
         val watch = wearableSource(channel = "barometer")
 
@@ -274,7 +279,7 @@ class ArbitrationEngineTest {
             state = switched.state,
         )
         assertEquals(watch.id, comeback.values.single().source?.id)
-        assertEquals(80.0, comeback.values.single().value!!, 1e-9)
+        assertEquals(80.0, requireNotNull(comeback.values.single().value), 1e-9)
         assertNull("保持期内不应切换", comeback.switchEvent)
 
         // 保持期过后 ⇒ 允许回切
@@ -318,7 +323,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        val value = outcome.values.single().value!!
+        val value = requireNotNull(outcome.values.single().value)
         assertEquals("中位数是 70", 70.0, value, 1e-9)
         assertNotEquals("绝不能是算术平均 110", 110.0, value, 1e-9)
         // ⚠ 融合值**自成一个来源**（所有者裁定 2026-11-19：「这个汇总值也算是来源的一种」）
@@ -345,7 +350,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        assertEquals(60.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(60.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals(ring.id, outcome.values.single().source?.id)
         assertNotEquals("单源没有融合 ⇒ 不是融合源", FusedSource.ID, outcome.values.single().source?.id)
     }
@@ -369,8 +374,8 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        assertEquals("缺省是 FALLBACK ⇒ 取优先级最高的源", 200.0, outcome.values.single().value!!, 1e-9)
-        assertNotEquals("绝不能是中位数 70", 70.0, outcome.values.single().value!!, 1e-9)
+        assertEquals("缺省是 FALLBACK ⇒ 取优先级最高的源", 200.0, requireNotNull(outcome.values.single().value), 1e-9)
+        assertNotEquals("绝不能是中位数 70", 70.0, requireNotNull(outcome.values.single().value), 1e-9)
     }
 
     @Test
@@ -396,7 +401,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        assertEquals(100.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(100.0, requireNotNull(outcome.values.single().value), 1e-9)
     }
 
     // ------------------------------------------------ 融合源身份（2026-11-19 所有者裁定）
@@ -423,8 +428,8 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        val source = outcome.values.single().source!!
-        assertEquals("值仍是中位数 70", 70.0, outcome.values.single().value!!, 1e-9)
+        val source = requireNotNull(outcome.values.single().source)
+        assertEquals("值仍是中位数 70", 70.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertEquals("融合值自成一个来源", FusedSource.ID, source.id)
         assertEquals(SourceKind.FUSED, source.kind)
         assertNotEquals("不能挂在贡献源名下", ring.id, source.id)
@@ -455,7 +460,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
 
-        val source = outcome.values.single().source!!
+        val source = requireNotNull(outcome.values.single().source)
         assertEquals("wearable 层不产出本地化文案", "", source.displayName)
         // 落库两列：sourceId = 融合 wire 串；sourceName = null（空串归一成 null ⇒ 绝不写空串）
         val sample = source.toSampleSource()
@@ -487,7 +492,7 @@ class ArbitrationEngineTest {
         )
 
         assertEquals("融合关闭 ⇒ 仍是 FALLBACK 的那个源", ring.id, outcome.values.single().source?.id)
-        assertEquals(60.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(60.0, requireNotNull(outcome.values.single().value), 1e-9)
         assertNotEquals(FusedSource.ID, outcome.values.single().source?.id)
     }
 
@@ -513,7 +518,7 @@ class ArbitrationEngineTest {
             nowMs = 1_000L,
         )
         assertEquals("FALLBACK 不变", ring.id, fallback.values.single().source?.id)
-        assertEquals(60.0, fallback.values.single().value!!, 1e-9)
+        assertEquals(60.0, requireNotNull(fallback.values.single().value), 1e-9)
 
         val exclusive = engine.arbitrate(
             metric = MetricClass.HEART_RATE,
@@ -617,24 +622,32 @@ class ArbitrationEngineTest {
             state = first.state,
         )
         assertNotNull("锁定后不能锁成空", later.values.single().value)
-        assertEquals(70.0, later.values.single().value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(later.values.single().value), 1e-9)
     }
 
     // --------------------------------------------------------------- EXCLUSIVE
 
     @Test
     fun `EXCLUSIVE 主源无值时输出空 不回退`() {
-        // ⚠ 睡眠的规则行是**历史占位**（睡眠不进数值仲裁）⇒ 这里用它来测 EXCLUSIVE
-        //   这个**策略**本身的行为（策略仍在、可被显式配置）。
-        val rule = DefaultArbitrationRules.ruleFor(MetricClass.SLEEP)
-        val watch = wearableSource(channel = "sleep")
-        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "sleep")
+        // ⚠⚠ **审查修复：SPC-4-07** —— 原来这里用 `MetricClass.SLEEP` 把睡眠**喂进数值仲裁引擎**
+        //   ⇒ ⇒ 把一条规格明说「**不成立**」的路径钉成了契约
+        //   （PRD v1.68 ㊱③ / DEV §9.3 **D-125** ①：睡眠**压根不进仲裁引擎**）
+        //   ⇒ ⇒ 现在改用**显式构造的 EXCLUSIVE 规则**测**策略本身**的行为。
+        val watch = wearableSource(channel = "heart-rate")
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "heart-rate")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.EXCLUSIVE,
+            priority = listOf(watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+        )
 
         val outcome = engine.arbitrate(
-            metric = MetricClass.SLEEP,
+            metric = MetricClass.HEART_RATE,
             candidates = listOf(
                 candidate(watch, null, receivedAtMs = 1_000L),
-                candidate(ring, 7.0, receivedAtMs = 1_000L),
+                candidate(ring, 70.0, receivedAtMs = 1_000L),
             ),
             rule = rule,
             nowMs = 1_000L,
@@ -647,21 +660,27 @@ class ArbitrationEngineTest {
 
     @Test
     fun `EXCLUSIVE 主源掉线后也不改用别的源`() {
-        val rule = DefaultArbitrationRules.ruleFor(MetricClass.SLEEP)
-        val watch = wearableSource(channel = "sleep")
-        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "sleep")
+        val watch = wearableSource(channel = "heart-rate")
+        val ring = wearableSource(vendorId = "jring", deviceId = "ring-1", channel = "heart-rate")
+        val rule = customRule(
+            metric = MetricClass.HEART_RATE,
+            strategy = ArbitrationStrategy.EXCLUSIVE,
+            priority = listOf(watch.id),
+            switchDebounceMs = 10_000L,
+            minHoldMs = 60_000L,
+        )
 
         val first = engine.arbitrate(
-            metric = MetricClass.SLEEP,
-            candidates = listOf(candidate(watch, 7.0, receivedAtMs = 0L)),
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(candidate(watch, 70.0, receivedAtMs = 0L)),
             rule = rule,
             nowMs = 0L,
         )
         assertEquals(watch.id, first.values.single().source?.id)
 
         val later = engine.arbitrate(
-            metric = MetricClass.SLEEP,
-            candidates = listOf(candidate(ring, 6.0, receivedAtMs = 10_000L)),
+            metric = MetricClass.HEART_RATE,
+            candidates = listOf(candidate(ring, 60.0, receivedAtMs = 10_000L)),
             rule = rule,
             nowMs = 10_000L,
             state = first.state,
@@ -691,8 +710,16 @@ class ArbitrationEngineTest {
 
         val result = outcome.result as ArbitrationResult.PerDevice
         assertEquals("两台设备各一组", 2, result.groups.size)
-        assertEquals(80.0, result.groups.first { it.deviceKey == "watch-1" }.values.single().value!!, 1e-9)
-        assertEquals(30.0, result.groups.first { it.deviceKey == "ring-1" }.values.single().value!!, 1e-9)
+        assertEquals(
+            80.0,
+            requireNotNull(result.groups.first { it.deviceKey == "watch-1" }.values.single().value),
+            1e-9,
+        )
+        assertEquals(
+            30.0,
+            requireNotNull(result.groups.first { it.deviceKey == "ring-1" }.values.single().value),
+            1e-9,
+        )
         assertEquals("不合并成一条", 2, outcome.values.size)
         assertNull("PER_DEVICE 不产生切换事件", outcome.switchEvent)
     }
@@ -715,7 +742,11 @@ class ArbitrationEngineTest {
 
         val result = outcome.result as ArbitrationResult.PerDevice
         assertNull(result.groups.first { it.deviceKey == "watch-1" }.values.single().value)
-        assertEquals(30.0, result.groups.first { it.deviceKey == "ring-1" }.values.single().value!!, 1e-9)
+        assertEquals(
+            30.0,
+            requireNotNull(result.groups.first { it.deviceKey == "ring-1" }.values.single().value),
+            1e-9,
+        )
     }
 
     // ----------------------------------------------------- freezeOnFirstValid
@@ -736,7 +767,7 @@ class ArbitrationEngineTest {
             rule = rule,
             nowMs = 0L,
         )
-        assertEquals(100.0, first.values.single().value!!, 1e-9)
+        assertEquals(100.0, requireNotNull(first.values.single().value), 1e-9)
         assertEquals(watch.id, first.values.single().source?.id)
         assertEquals(watch.id, first.state.frozenSource?.id)
 
@@ -780,7 +811,7 @@ class ArbitrationEngineTest {
             state = first.state,
         )
 
-        assertEquals(220.0, later.values.single().value!!, 1e-9)
+        assertEquals(220.0, requireNotNull(later.values.single().value), 1e-9)
         assertEquals(watch.id, later.values.single().source?.id)
     }
 

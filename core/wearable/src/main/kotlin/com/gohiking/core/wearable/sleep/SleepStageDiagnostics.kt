@@ -1,8 +1,5 @@
 package com.gohiking.core.wearable.sleep
 
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
 import com.gohiking.core.wearable.sleep.ppg.PpgPeak
 import com.gohiking.core.wearable.sleep.ppg.PpgPeakMetrics
 import java.time.Instant

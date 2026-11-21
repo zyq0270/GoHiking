@@ -1,6 +1,9 @@
 package com.gohiking.core.wearable.driver.huawei.sleep
 
 import com.gohiking.core.wearable.domain.SleepNight
+// 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
+import com.gohiking.core.wearable.sleep.SleepDataParseResult
+import com.gohiking.core.wearable.sleep.SleepStateParseResult
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -70,23 +73,6 @@ object HuaweiSleepLog {
     }
 
     /**
-     * **第二行日志**（某一天的汇总）。
-     *
-     * ```
-     * day=2026-11-19 入睡=23:10 醒来=07:05 总时长=7h55m 分段=3
-     * ```
-     *
-     * @param summary 一天的汇总。
-     * @return **一行**文本（**不含** `wearable.huawei.sleep ` 前缀）。
-     */
-    fun daySummaryLine(summary: SleepDaySummary): String {
-        val fallAsleep = summary.fallAsleepLocal?.let { TIME_FORMAT.format(it) } ?: "-"
-        val wakeUp = summary.wakeUpLocal?.let { TIME_FORMAT.format(it) } ?: "-"
-        return "day=${summary.localDate} 入睡=$fallAsleep 醒来=$wakeUp " +
-            "总时长=${formatDuration(summary.totalSleepSeconds)} 分段=${summary.segments.size}"
-    }
-
-    /**
      * **第二行日志**（某一天的汇总）—— **统一结构版**（2026-11-20 新增）。
      *
      * ```
@@ -101,6 +87,9 @@ object HuaweiSleepLog {
      *
      * ⚠ **本地时刻要靠时区偏移换算**（统一结构里存的是**绝对时刻** ⇒ 换算回 `HH:mm`
      * 需要偏移）⇒ ⇒ 偏移**由调用方注入**（**不依赖系统默认时区** ⇒ 单测稳）。
+     *
+     * ⚠⚠⚠ **审查修复：SPC-1-06** —— 原来那个「汇总版」（入参是**日级汇总结构**）
+     *   **已删除**（生产侧零调用方 ⇒ 孤儿代码）⇒ ⇒ **本文件只剩这一个版本**。
      *
      * @param night 一夜（统一结构）。
      * @param tzOffsetMinutes 时区偏移（分钟；东八区 = `480`）。

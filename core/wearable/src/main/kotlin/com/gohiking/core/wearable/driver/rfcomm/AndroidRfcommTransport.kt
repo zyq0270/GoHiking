@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -11,7 +12,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.IOException
 import java.util.UUID
@@ -34,11 +34,15 @@ import kotlin.coroutines.resume
  *
  * ⚠ **残余风险**：`socket.close()` 是否**立即**打断 L2CAP 层的 connect，**本机未验证**
  * （需要一台离线的对端才能触发）⇒ D2 接入真机时必须复测「对端离线时能否在 8 s 内返回」。
+ *
+ * @property deadline **协议级截止时间**（PRD `F-WEAR-50` ②③④⑤：自有守护定时线程 +
+ *   墙钟预算自检 + 自证日志 + 可注入）—— ⚠ **不得**用协程 `withTimeout` 表达「最多等多久」。
  */
 class AndroidRfcommTransport(
     context: Context,
     private val device: BluetoothDevice,
     private val serviceUuids: List<UUID> = DEFAULT_SERVICE_UUIDS,
+    private val deadline: ProtocolDeadline = ProtocolDeadline.Default,
 ) : RfcommTransport {
 
     private val appContext: Context = context.applicationContext
@@ -88,7 +92,8 @@ class AndroidRfcommTransport(
         }
         socketRef.set(socket)
 
-        val connected = withTimeoutOrNull(timeoutMs) {
+        // 审查修复：STD-3-03 / SPC-3-02 协议级截止时间改用自有守护定时线程（不用 withTimeout）
+        val connected = deadline.within(timeoutMs, "rfcomm-connect") {
             suspendCancellableCoroutine { continuation ->
                 val worker = Thread({
                     try {

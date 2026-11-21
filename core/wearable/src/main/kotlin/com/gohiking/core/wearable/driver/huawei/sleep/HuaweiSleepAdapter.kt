@@ -13,7 +13,7 @@ import com.gohiking.core.wearable.driver.huawei.HuaweiHealthDriver
  *
  * | | 分组口径 | 谁在做 |
  * |---|---|---|
- * | **解析层** | **按本地日期**（把厂商分段还原成「一天几段」） | `HuaweiSleepDay`（⚠ 现只剩**数据结构 + 偏移常量**） |
+ * | **解析层** | **只做字节级解析**（不做日级聚合） | `HuaweiSleepState` / `HuaweiSleepData`（⚠ `HuaweiSleepDay` 现只剩**偏移范围常量**） |
  * | ⚠⚠ **生产侧** | ⚠⚠ **按「时间连通分量」** | ⚠⚠ `SleepNights.groupByConnectedComponent`（**落库 + 界面**） |
  *
  * ⚠⚠ **生产侧的分夜**（库里一行 = 一个物理夜）走 **`SleepNights.groupByConnectedComponent`**

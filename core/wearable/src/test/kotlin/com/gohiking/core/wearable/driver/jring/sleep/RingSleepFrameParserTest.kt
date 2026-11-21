@@ -65,7 +65,7 @@ class RingSleepFrameParserTest {
         val sleep = RingSleepFrameParser.parse(frame) as? RingSleepFrame.Sleep
 
         assertNotNull(sleep)
-        assertEquals(1_795_046_400L, sleep!!.startEpochSeconds)
+        assertEquals(1_795_046_400L, requireNotNull(sleep).startEpochSeconds)
         assertEquals(15, sleep.minuteValues.size)
         assertEquals(
             listOf(0, 0, 5, 5, 5, 80, 80, 80, 80, 80, 0, 0, 0, 0, 0),
@@ -92,7 +92,7 @@ class RingSleepFrameParserTest {
         val sleep = RingSleepFrameParser.parse(frame) as? RingSleepFrame.Sleep
 
         assertNotNull(sleep)
-        assertEquals(15, sleep!!.minuteValues.size)
+        assertEquals(15, requireNotNull(sleep).minuteValues.size)
     }
 
     // ------------------------------------------------------------------ ② 异常数据不当数据

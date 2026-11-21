@@ -196,7 +196,7 @@ class HuaweiSleepAdapterTest {
         // ⚠ 能被仲裁层的 `fromWire` 原样解回来 ⇒ **同一份口径**
         val parsed = DataSourceId.fromWire(sourceId)
         assertNotNull(parsed)
-        assertEquals(SourceKind.WEARABLE, parsed!!.kind)
+        assertEquals(SourceKind.WEARABLE, requireNotNull(parsed).kind)
         assertEquals("huawei-watch", parsed.vendorId)
         assertEquals(deviceId, parsed.deviceId)
         assertEquals("sleep", parsed.channel)

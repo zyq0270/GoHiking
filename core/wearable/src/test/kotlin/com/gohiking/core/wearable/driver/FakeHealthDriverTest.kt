@@ -2,7 +2,6 @@ package com.gohiking.core.wearable.driver
 
 import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceConnectionState
-import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import kotlinx.coroutines.flow.drop

@@ -1,79 +1,9 @@
 package com.gohiking.core.wearable.driver.huawei.sleep
 
-/**
- * **`sleep_data.bin` 里的一条加速度记录**（TLV `type = 1`）。
- *
- * ## ⭐ 布局（【实证】，取证报告 `SLEEP-FORMAT.md` §6.2）
- *
- * ```
- * [0x01][len:u8 = 6][time:u32 LE][status:u16 LE]     ← 记录总长 = len + 2 = 8 字节
- * ```
- *
- * ⚠ **长度字段是 1 字节（u8）** —— 别跟 PPG 的 u16 搞混（取证报告 §6.2 的对照表）。
- *
- * @property timeEpochSeconds 该条记录的**绝对 UTC epoch 秒**（**不是**相对偏移）。
- * @property unknownStatusBits 【未知】`status`（u16）—— **位域，位含义未确定**
- *   （取证报告 U3；官方 `OneDataIntoCpc::GetBitVal(unsigned short, unsigned int)` 表明它是位域）。
- *   ⚠⚠ **不是睡眠阶段码** ⇒ 不解读 ⇒ 日志里不打印。
- * @property payloadLength TLV 里声明的**载荷长度**（【推断】应恒为 **6**；
- *   官方 `AccProtocol::TlvParse` 固定按 6 字节取 `time` + `status`）。
- */
-data class SleepAccRecord(
-    val timeEpochSeconds: Long,
-    val unknownStatusBits: Int,
-    val payloadLength: Int,
-) {
-    /**
-     * ⚠ **打码的 [toString]** —— 状态位**不打印数值**（语义未知 ⇒ 防止被误读成阶段码）。
-     */
-    override fun toString(): String =
-        "SleepAccRecord(time=$timeEpochSeconds, payloadLength=$payloadLength, " +
-            "unknownStatusBits=<unknown>)"
-}
-
-/**
- * **`sleep_data.bin` 里的一条 PPG 记录**（TLV `type = 2`）。
- *
- * ## ⭐ 布局（【实证】，取证报告 `SLEEP-FORMAT.md` §6.2）
- *
- * ```
- * [0x02][len:u16 LE][time:u32 LE][count:u8][压缩波形…]   ← 记录总长 = len + 3
- * ```
- *
- * ⚠ **长度字段是 2 字节（u16 LE）**（`PpgProtocol` 的 `m_lenType = 2`）。
- *
- * @property timeEpochSeconds 该条记录的**绝对 UTC epoch 秒**。
- * @property count `count` 字节 = **压缩波形的字节数**（不是采样点数！
- *   官方 `Unpress` 的四个分支说明它是**压缩**后的字节数 ⇒ 取证报告 U4）。
- * @property payloadLength TLV 里声明的**载荷长度**（= `5 + count`，若文件自洽）。
- */
-data class SleepPpgRecord(
-    val timeEpochSeconds: Long,
-    val count: Int,
-    val payloadLength: Int,
-)
-
-/**
- * **`sleep_data.bin` 的解析结果**（**纯函数** ⇒ 可 JVM 单测）。
- *
- * @property accRecords 加速度记录（**按文件里的出现顺序**）。
- * @property ppgRecords PPG 记录（**按文件里的出现顺序**）。
- * @property unknownTypeCount **未知 type** 的字节个数（官方口径：`off += 1` 跳过）。
- * @property failureOffset 解析**失败的位置**（字节偏移）；**没有失败 ⇒ null**。
- * @property failureReason 失败原因（如「长度越界」）；**没有失败 ⇒ null**。
- * @property consumedBytes 解析停下时**已消费**的字节数（**没有失败 ⇒ 整个文件长度**）。
- */
-data class SleepDataParseResult(
-    val accRecords: List<SleepAccRecord>,
-    val ppgRecords: List<SleepPpgRecord>,
-    val unknownTypeCount: Int,
-    val failureOffset: Int?,
-    val failureReason: String?,
-    val consumedBytes: Int,
-) {
-    /** 有没有解析失败（**失败 = 如实记账**，不抛异常）。 */
-    val hasFailure: Boolean get() = failureOffset != null
-}
+// 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
+import com.gohiking.core.wearable.sleep.SleepAccRecord
+import com.gohiking.core.wearable.sleep.SleepDataParseResult
+import com.gohiking.core.wearable.sleep.SleepPpgRecord
 
 /**
  * **华为表 `sleep_data.bin`（文件类型 15）解析器** —— **纯 Kotlin 纯函数**。
@@ -88,6 +18,42 @@ data class SleepDataParseResult(
  *   type == 2 ⇒ PPG ：[len:u16][time:u32 LE][count:u8][压缩波形…]      总长 = len + 3
  *   其它      ⇒ **跳过 1 字节**（照官方 `DataIntoCpc::AddAccPpg` 的 `off += 1`）
  * ```
+ *
+ * ### ACC 记录（TLV `type = 1`）——【实证】§6.2
+ *
+ * ```
+ * [0x01][len:u8 = 6][time:u32 LE][status:u16 LE]     ← 记录总长 = len + 2 = 8 字节
+ * ```
+ *
+ * ⚠ **长度字段是 1 字节（u8）** —— 别跟 PPG 的 u16 搞混（取证报告 §6.2 的对照表）。
+ *
+ * - `time` = **绝对 UTC epoch 秒**（**不是**相对偏移）；
+ * - `status` = 【未知】**位域**（取证报告 U3；官方
+ *   `OneDataIntoCpc::GetBitVal(unsigned short, unsigned int)` 表明它是位域）
+ *   ⚠⚠ **不是睡眠阶段码** ⇒ 不解读 ⇒ 日志里不打印；
+ * - `len` = TLV 里声明的**载荷长度**（【推断】应恒为 **6**；官方 `AccProtocol::TlvParse`
+ *   固定按 6 字节取 `time` + `status`）。
+ *
+ * ### PPG 记录（TLV `type = 2`）——【实证】§6.2
+ *
+ * ```
+ * [0x02][len:u16 LE][time:u32 LE][count:u8][压缩波形…]   ← 记录总长 = len + 3
+ * ```
+ *
+ * ⚠ **长度字段是 2 字节（u16 LE）**（`PpgProtocol` 的 `m_lenType = 2`）。
+ *
+ * - `time` = **绝对 UTC epoch 秒**；
+ * - `count` = **压缩波形的字节数**（不是采样点数！官方 `Unpress` 的四个分支说明它是
+ *   **压缩**后的字节数 ⇒ 取证报告 U4）；
+ * - `len` = TLV 里声明的**载荷长度**（= `5 + count`，若文件自洽）。
+ *
+ * ## ⭐ 输出类型**在公共包**（审查修复：STD-3-08）
+ *
+ * - [SleepAccRecord] / [SleepPpgRecord] / [SleepDataParseResult] 现在**住在公共包**
+ *   `com.gohiking.core.wearable.sleep`（**不含协议字节** ⇒ 厂商无关）
+ *   ⇒ ⇒ 通用层（`SleepStageResolver` / `SleepFeatureExtractor` / `SleepStageDiagnostics`）
+ *   **不再反向 import 厂商私有包** ⇒ ⇒ 断开包级循环依赖；
+ * - ⚠ **协议语义仍留在本文件**（TLV 布局 / 长度宽度 / 官方口径）⇒ ⇒ D-89 分层不动。
  *
  * ## ⚠⚠ **PPG 波形不解压**
  *

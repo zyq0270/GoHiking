@@ -250,7 +250,10 @@ class ArbitrationSettingsResolveTest {
         )
 
         val settings = config.toGranularitySettings()
-        assertEquals(Granularity.ONE_MINUTE, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
+        assertEquals(
+            Granularity.ONE_MINUTE,
+            settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT),
+        )
         // ⚠ 没改的项仍走缺省
         assertEquals(Granularity.THIRTY_MINUTES, settings.granularityOf(MetricClass.STEPS, GranularityScenario.AMBIENT))
     }

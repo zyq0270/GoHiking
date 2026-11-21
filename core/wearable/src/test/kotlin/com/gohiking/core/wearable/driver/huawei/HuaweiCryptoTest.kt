@@ -55,7 +55,12 @@ class HuaweiCryptoTest {
 
     @Test
     fun `HKDF 输出长度可变`() {
-        val okm = HuaweiCrypto.hkdfSha256(ByteArray(22) { 0x0b }, hex("000102030405060708090a0b0c"), hex("f0f1f2f3f4f5f6f7f8f9"), 16)
+        val okm = HuaweiCrypto.hkdfSha256(
+            ByteArray(22) { 0x0b },
+            hex("000102030405060708090a0b0c"),
+            hex("f0f1f2f3f4f5f6f7f8f9"),
+            16,
+        )
 
         assertEquals(16, okm.size)
         assertEquals(

@@ -189,7 +189,10 @@ class HuaweiBusinessCommandTest {
 
         val envelope = HuaweiBusinessEnvelope.encrypt(0x0703, plain, key)
 
-        assertArrayEquals(plain, requireNotNull(HuaweiBusinessEnvelope.decrypt(key, envelope.copyOfRange(2, envelope.size))))
+        assertArrayEquals(
+            plain,
+            requireNotNull(HuaweiBusinessEnvelope.decrypt(key, envelope.copyOfRange(2, envelope.size))),
+        )
     }
 
     @Test
@@ -831,7 +834,9 @@ class HuaweiBusinessCommandTest {
     /** 断言非空并**返回它**（JUnit 的 `assertNotNull` 返回 void）。 */
     private fun <T> requireNotNull(value: T?): T {
         org.junit.Assert.assertNotNull(value)
-        return value!!
+        // ⚠ 审查修复：STD-2-10 —— 原为 `return value!!`（禁 `!!`）；这里用 **stdlib** 的
+        //   `checkNotNull` ⇒ **不与本文件同名的 `requireNotNull` 递归**（曾因批量改名造成栈溢出）。
+        return checkNotNull(value) { "期望非 null，实际为 null" }
     }
 
     /** 从信封里取出 TLV `0x7D` 的 **IV**。 */

@@ -125,14 +125,44 @@ sealed interface RingSleepFrame {
  *
  * | 回包码 | 处理 | 证据 |
  * |---|---|---|
- * | `0x11` | 按布局解成 [RingSleepFrame.Sleep]（20 字节；`[1..4]` epoch 秒 + `[5..19]` 15 个 u8） | 【实证】`BluetoothLeService.java:3694-3708` |
+ * | `0x11` | 按布局解成 [RingSleepFrame.Sleep]（20 字节） | 【实证】`BluetoothLeService.java:3694-3708` |
  * | `0x16` | **不解析** ⇒ 只留原始字节 ⇒ [RingSleepFrame.UnknownDayData] | 【未知】布局 |
  * | 其它 | [RingSleepFrame.NotSleep] | —— |
+ *
+ * ⚠ `0x11` 的布局 = `[1..4]` epoch 秒（u32 LE）+ `[5..19]` 15 个 u8 逐分钟值。
  *
  * ## ⚠ 边界（**异常数据一律不当数据**）
  *
  * - 帧太短（< 20 字节）⇒ **返回 null**（⚠ **不补、不猜**）；
  * - epoch 秒为 0 / 明显不合理 ⇒ **返回 null**（⚠ **不编**时间）。
+ *
+ * ## ⚠⚠⚠ **解析器与其方向 / 阈值常量（待 DEV §9.3 登记）**（审查修复：STD-3-05）
+ *
+ * ⚠⚠ **本文件 + [RingSleepAccumulator] + [RingSleepStageClassifier] 的全部解析决定
+ * 与常量**（回包码、帧长、分钟数、偏移、epoch 合理区间、切段判据、方向档位、
+ * 深/浅阈值）**尚未在 DEV §9.3 登记 D-nn** ⇒ ⇒ 违反 CONTRIBUTING §2 规则 3 ⇒ ⇒ **待登记**。
+ *
+ * | 决定 / 常量 | 当前取值 | 来源 / 依据 | 性质 |
+ * |---|---|---|---|
+ * | 逐分钟流回包码 `0x11` | [RingSleepFrameParser.CODE_SLEEP_MINUTE_STREAM] | 【实证】官方 SDK | 结构 |
+ * | 按天取数回包码 `0x16` | [RingSleepFrameParser.CODE_DAY_DATA] | 【实证】`getDataByDay(type=2)` | 结构 |
+ * | 帧长 `20` 字节 | [RingSleepFrameParser.FRAME_SIZE] | 【实证】同上 | 结构 |
+ * | 每帧 `15` 分钟 | [RingSleepFrameParser.MINUTES_PER_FRAME] | 【实证】同上 | 结构 |
+ * | 时间戳偏移 `1` / 分钟值偏移 `5` | [RingSleepFrameParser.TIMESTAMP_OFFSET] | 【实证】同上 | 结构 |
+ * | epoch 合理区间 `2020-01-01 .. 2100-01-01` | [RingSleepFrameParser.MIN_PLAUSIBLE_EPOCH_SECONDS] | 【推断】（案卷） | 启发式 |
+ * | `0x16` **不解析** | [RingSleepFrame.UnknownDayData] | 【未知】布局 ⇒ 只留字节 | 红线 |
+ * | 切段判据 = **值不同** 或 **分钟不连续** | [RingSleepAccumulator.buildSegments] | 取证报告 §3.2 | 结构 |
+ * | 分夜判据 = **时间连通分量**（重叠或相接） | `SleepNights.groupByConnectedComponent` | DEV §9.3 **D-125** ②③ | 结构 |
+ * | 阶段方向档位 | 默认 [RingSleepScalarDirection.UNKNOWN] | 【实证】官方 App 只是**假定** | ⚠ **未知量** |
+ * | 深 / 浅阈值 `80` / `1` | [RingSleepStageClassifier.DEFAULT_DEEP_THRESHOLD] | 【实证】官方 App 硬编码 | 手机侧启发式 |
+ * | 标量量纲上界 | [RingSleepStageClassifier] 的 `maxScalarValue` | 【未知】（官方只用到 `>=80`） | ⚠ **未知量** |
+ * | **永不产 REM** | — | PRD v1.65 ㉛ / 取证报告 §0 | 红线 |
+ *
+ * ⚠ 上面「来源 / 依据」列里的【实证】出处 = 官方 SDK `BluetoothLeService.java:3694-3708`
+ * 与 `getDataByDay(type=2)`（取证报告 §3.2）。
+ *
+ * ⚠ **登记时要写清的**：① 上面每一项的**取值与依据**；② 哪些是**红线**；
+ * ③ 哪些是**未知量**（方向 / 上界 ⇒ 待真机）；④ 「默认方向 = `UNKNOWN` ⇒ 恒不贴标签」。
  */
 object RingSleepFrameParser {
 

@@ -15,7 +15,8 @@ package com.gohiking.core.wearable.domain
  * （PRD `F-WEAR-33`）。
  *
  * ⚠ **与「指标全集」是两件事**：`HealthCapability` =「**这台设备**声称能报什么」；
- * 界面显示哪些量 = 仲裁层的 `MetricClass`（13 项，见 PRD §6.11.6）⇒ **界面按全集列，缺项显示「—」**。
+ * 界面显示哪些量 = 仲裁层的 `MetricClass`（**15 项**，见 PRD §6.11.6）
+ * ⇒ **界面按全集列，缺项显示「—」**。
  *
  * ⚠ v1 **不含** `DISTANCE` / `CALORIES`：这两项已有权威来源
  * （`TripStats` / `TripEntity`），再引第二个来源会打破 D-37「一个指标、一个公式、一个口径」。
@@ -41,7 +42,17 @@ enum class HealthCapability {
     /** 设备信息（型号 / 固件版本；不是数值指标，只作快照）。 */
     DEVICE_INFO,
 
-    /** 睡眠（**一段**而非连续流 ⇒ 仲裁按 `EXCLUSIVE` 处理，不切源不融合）。 */
+    /**
+     * 睡眠（**一段**而非连续流）。
+     *
+     * ⚠⚠ **口径订正**（审查修复：SPC-3-03）：原注释写「仲裁按 `EXCLUSIVE` 处理，不切源不融合」
+     *   ⇒ ⇒ 与 PRD v1.68 ㊱③「睡眠**在数值仲裁里不生效**（它走独立通道，**压根不进仲裁引擎**）」
+     *   及 DEV §9.3 **D-125** ①「睡眠走**自己的区间仲裁** `mergeSleepNights`」**矛盾** ⇒ 现在订正：
+     * - ⇒ **睡眠不进入数值仲裁引擎**（不按 `EXCLUSIVE` 处理、也不走 `FALLBACK` 那一套）；
+     * - ⇒ 睡眠走**区间仲裁** `domain.mergeSleepNights`（区间切片 + 逐片择优 ⇒ **多源可融合**）；
+     * - ⇒ ⚠ `DefaultArbitrationRules` 里**睡眠那一行是历史占位**（标志位不生效、任何生效逻辑
+     *   都不得消费它）—— 见 `DefaultArbitrationRules` 的 KDoc（STD-3-12）。
+     */
     SLEEP,
 
     /** 压力（stress）。 */

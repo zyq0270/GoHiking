@@ -148,7 +148,7 @@ class HuaweiIsoExchangeTest {
     @Test
     fun `step3 的 payload 字段顺序是 nonce encData`() {
         val exchange = step3Exchange()
-        val payload = exchange.frame.jsonObject().obj("payload")!!
+        val payload = requireNotNull(exchange.frame.jsonObject().obj("payload"))
 
         // ⚠ OpenHarmony 的 ISO 交换层只有这两个字段；
         //   华为的 device-auth 包装层另外带 operationCode / version（**真机抓包实证**）
@@ -158,14 +158,16 @@ class HuaweiIsoExchangeTest {
             payload.entries.map { it.first },
         )
         // nonce 是 12 字节、encData 是 32 字节
-        assertEquals(HuaweiHiChain.NONCE_BYTES, payload.str("nonce")!!.hexToBytes()!!.size)
-        assertEquals(HuaweiHiChain.ENC_DATA_BYTES, payload.str("encData")!!.hexToBytes()!!.size)
+        val nonceBytes = requireNotNull(requireNotNull(payload.str("nonce")).hexToBytes())
+        val encDataBytes = requireNotNull(requireNotNull(payload.str("encData")).hexToBytes())
+        assertEquals(HuaweiHiChain.NONCE_BYTES, nonceBytes.size)
+        assertEquals(HuaweiHiChain.ENC_DATA_BYTES, encDataBytes.size)
     }
 
     @Test
     fun `step4 的 payload 字段顺序是 nonce encResult operationCode`() {
         val exchange = step4Exchange()
-        val payload = exchange.frame.jsonObject().obj("payload")!!
+        val payload = requireNotNull(exchange.frame.jsonObject().obj("payload"))
 
         assertEquals(
             listOf("nonce", "encResult", "operationCode"),
@@ -175,23 +177,25 @@ class HuaweiIsoExchangeTest {
             listOf("nonce", "encResult", "operationCode", "version"),
             payload.entries.map { it.first },
         )
-        assertEquals(HuaweiHiChain.NONCE_BYTES, payload.str("nonce")!!.hexToBytes()!!.size)
-        assertEquals(HuaweiHiChain.ENC_RESULT_BYTES, payload.str("encResult")!!.hexToBytes()!!.size)
+        val nonceBytes = requireNotNull(requireNotNull(payload.str("nonce")).hexToBytes())
+        val encResultBytes = requireNotNull(requireNotNull(payload.str("encResult")).hexToBytes())
+        assertEquals(HuaweiHiChain.NONCE_BYTES, nonceBytes.size)
+        assertEquals(HuaweiHiChain.ENC_RESULT_BYTES, encResultBytes.size)
     }
 
     @Test
     fun `JSON 里的二进制是大写 hex`() {
-        val step3 = step3Exchange().frame.jsonObject().obj("payload")!!
-        val step4 = step4Exchange().frame.jsonObject().obj("payload")!!
+        val step3 = requireNotNull(step3Exchange().frame.jsonObject().obj("payload"))
+        val step4 = requireNotNull(step4Exchange().frame.jsonObject().obj("payload"))
 
-        assertEquals(step3.str("nonce"), step3.str("nonce")!!.uppercase())
-        assertEquals(step3.str("encData"), step3.str("encData")!!.uppercase())
-        assertEquals(step4.str("nonce"), step4.str("nonce")!!.uppercase())
-        assertEquals(step4.str("encResult"), step4.str("encResult")!!.uppercase())
+        assertEquals(step3.str("nonce"), requireNotNull(step3.str("nonce")).uppercase())
+        assertEquals(step3.str("encData"), requireNotNull(step3.str("encData")).uppercase())
+        assertEquals(step4.str("nonce"), requireNotNull(step4.str("nonce")).uppercase())
+        assertEquals(step4.str("encResult"), requireNotNull(step4.str("encResult")).uppercase())
         // 长度 = 2 × 字节数
-        assertEquals(2 * HuaweiHiChain.NONCE_BYTES, step3.str("nonce")!!.length)
-        assertEquals(2 * HuaweiHiChain.ENC_DATA_BYTES, step3.str("encData")!!.length)
-        assertEquals(2 * HuaweiHiChain.ENC_RESULT_BYTES, step4.str("encResult")!!.length)
+        assertEquals(2 * HuaweiHiChain.NONCE_BYTES, requireNotNull(step3.str("nonce")).length)
+        assertEquals(2 * HuaweiHiChain.ENC_DATA_BYTES, requireNotNull(step3.str("encData")).length)
+        assertEquals(2 * HuaweiHiChain.ENC_RESULT_BYTES, requireNotNull(step4.str("encResult")).length)
     }
 
     @Test

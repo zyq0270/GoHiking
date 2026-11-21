@@ -120,9 +120,12 @@ internal class HuaweiFakeChannel(
         if (deviceSupportType == 0x04) {
             return realFrame(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD, 0x0101)
         }
-        val tlvs = HuaweiTlvCodec.parse(
-            HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD).copyOfRange(2, 43),
-        )!!.map {
+        val tlvs = requireNotNull(
+            HuaweiTlvCodec.parse(
+                HuaweiCaptureVectors.hex(HuaweiCaptureVectors.LINK_PARAMS_RX_PAYLOAD)
+                    .copyOfRange(2, 43),
+            ),
+        ).map {
             if (it.tag == 0x07) HuaweiTlv(0x07, byteArrayOf(deviceSupportType.toByte())) else it
         }
         return HuaweiFrame(
@@ -160,9 +163,9 @@ internal class HuaweiFakeChannel(
         // ⚠ **message 号随 operationCode 变**：op=0x01（首配）⇒ 1/2/3/4；
         //   op=0x02（绑定复连）⇒ 17/18/19。两种都要认（生产默认是 op=0x01）。
         return when (requestJson.long("message")) {
-            1L, 17L -> step1Response(requestJson.obj("payload")!!, operationCode)
+            1L, 17L -> step1Response(requireNotNull(requestJson.obj("payload")), operationCode)
             2L, 18L -> step2Response(operationCode)
-            3L -> step3Response(requestJson.obj("payload")!!, operationCode)
+            3L -> step3Response(requireNotNull(requestJson.obj("payload")), operationCode)
             // ⚠ **官方实现里 step4 没有服务端响应** ⇒ 默认**不回包**
             4L, 19L -> if (silentStep4) {
                 null
@@ -185,8 +188,8 @@ internal class HuaweiFakeChannel(
         requestPayload: HuaweiJsonValue.Obj,
         operationCode: Int,
     ): HuaweiFrame {
-        val randSelf = assertNotNull(requestPayload.str("isoSalt")).hexToBytes()!!
-        seed = assertNotNull(requestPayload.str("seed")).hexToBytes()!!
+        val randSelf = requireNotNull(assertNotNull(requestPayload.str("isoSalt")).hexToBytes())
+        seed = requireNotNull(assertNotNull(requestPayload.str("seed")).hexToBytes())
         val randPeer = if (operationCode == 2) RAND_PEER_2 else RAND_PEER
         // ⚠ **op=0x02 的 PSK = HMAC(authCode, seed)**（authCode 来自首配 step3，
         //   或本机持久化下来的旧凭据）⇒ 两者都没有时退回 pin 那一套。
@@ -267,8 +270,8 @@ internal class HuaweiFakeChannel(
         requestPayload: HuaweiJsonValue.Obj,
         operationCode: Int,
     ): HuaweiFrame {
-        val encData = assertNotNull(requestPayload.str("encData")).hexToBytes()!!
-        val nonce = assertNotNull(requestPayload.str("nonce")).hexToBytes()!!
+        val encData = requireNotNull(assertNotNull(requestPayload.str("encData")).hexToBytes())
+        val nonce = requireNotNull(assertNotNull(requestPayload.str("nonce")).hexToBytes())
         val sessionKey = deriveSessionKey()
         val challenge = HuaweiCrypto.aesGcmDecrypt(
             key = sessionKey,
@@ -376,7 +379,7 @@ internal class HuaweiFakeChannel(
 
 /** 从帧的 TLV 0x01 里取 JSON 对象（顶层 ⇒ 嵌套的假通道也能用）。 */
 internal fun HuaweiFrame.jsonObject(): HuaweiJsonValue.Obj {
-    val tlvs = HuaweiTlvCodec.parse(tlvBytes)!!
+    val tlvs = requireNotNull(HuaweiTlvCodec.parse(tlvBytes))
     val json = HuaweiJson.parse(tlvs.first { it.tag == 0x01 }.asString())
         ?: throw DeviceConnectionException(DeviceReason.DEVICE_NOT_POWERED, "JSON 解析失败")
     return json

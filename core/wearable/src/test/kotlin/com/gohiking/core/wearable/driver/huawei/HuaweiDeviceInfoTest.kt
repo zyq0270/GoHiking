@@ -21,7 +21,7 @@ class HuaweiDeviceInfoTest {
 
     @Test
     fun `真机的 0107 响应解析出型号 固件 序列号`() {
-        val info = assertNotNull(HuaweiDeviceInfoParser.parse(hex(DEVICE_INFO_RESPONSE_HEX)))
+        val info = requireNotNull(HuaweiDeviceInfoParser.parse(hex(DEVICE_INFO_RESPONSE_HEX)))
 
         // tag 0x0A ⇒ setDeviceModel（mlm.java 行 274）
         assertEquals("Odin-B19S", info.modelName)
@@ -34,7 +34,7 @@ class HuaweiDeviceInfoTest {
 
     @Test
     fun `真机的 0107 响应解析出其它已确证字段`() {
-        val info = assertNotNull(HuaweiDeviceInfoParser.parse(hex(DEVICE_INFO_RESPONSE_HEX)))
+        val info = requireNotNull(HuaweiDeviceInfoParser.parse(hex(DEVICE_INFO_RESPONSE_HEX)))
 
         // tag 0x01 ⇒ setBtVersion
         assertEquals("1.0.0", info.btVersion)
@@ -52,7 +52,7 @@ class HuaweiDeviceInfoTest {
     @Test
     fun `空值 tag 当作没有`() {
         // 01 00 02 01 48 ⇒ tag 0x01 的值是空的 ⇒ 不该当成 "空串"
-        val info = assertNotNull(HuaweiDeviceInfoParser.parse(hex("0100" + "020148")))
+        val info = requireNotNull(HuaweiDeviceInfoParser.parse(hex("0100" + "020148")))
         assertNull(info.btVersion)
         assertEquals(72, info.deviceType)
         assertNull(info.modelName)
@@ -60,7 +60,7 @@ class HuaweiDeviceInfoTest {
 
     @Test
     fun `序列号缺失时用多链路 MAC 兜底`() {
-        val info = assertNotNull(
+        val info = requireNotNull(
             HuaweiDeviceInfoParser.parse(hex("221145343a38323a43373a35453a38303a3244")),
         )
         assertNull(info.serialNumber)
@@ -89,7 +89,7 @@ class HuaweiDeviceInfoTest {
     /** 断言非空并**返回它**（JUnit 的 `assertNotNull` 返回 void）。 */
     private fun <T> assertNotNull(value: T?): T {
         org.junit.Assert.assertNotNull(value)
-        return value!!
+        return requireNotNull(value)
     }
 
     private companion object {

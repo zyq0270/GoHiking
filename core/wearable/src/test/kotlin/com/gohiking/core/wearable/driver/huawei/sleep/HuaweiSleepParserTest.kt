@@ -236,7 +236,7 @@ class HuaweiSleepParserTest {
         assertTrue(result.hasFailure)
         assertEquals(0, result.failureOffset)
         assertNotNull(result.failureReason)
-        assertTrue(result.failureReason!!.contains("越界"))
+        assertTrue(requireNotNull(result.failureReason).contains("越界"))
         assertEquals(0, result.accRecords.size)
     }
 
@@ -280,7 +280,9 @@ class HuaweiSleepParserTest {
     fun `日志行格式是纯ASCII可解析`() {
         val stateBytes = stateRecord(utc2310Local, utc2310Local + 28500)
         val state = HuaweiSleepState.parseSleepState(stateBytes)
-        val data = HuaweiSleepData.parseSleepData(accRecord(utc2310Local, 0x0001) + ppgRecord(utc2310Local, byteArrayOf(9, 9)))
+        val data = HuaweiSleepData.parseSleepData(
+            accRecord(utc2310Local, 0x0001) + ppgRecord(utc2310Local, byteArrayOf(9, 9)),
+        )
 
         val parseLine = HuaweiSleepLog.parseSummaryLine(
             stateBytes = stateBytes.size,
@@ -327,7 +329,7 @@ class HuaweiSleepParserTest {
         val detail = HuaweiSleepLog.accPpgDetailLine(data)
         assertNotNull(detail)
         // ⚠ ACC 的 len 分布（真机要核「是否恒为 6」）
-        assertTrue(detail!!.contains("acc len 分布=6x2"))
+        assertTrue(requireNotNull(detail).contains("acc len 分布=6x2"))
         assertTrue(detail.contains("ppg count 范围=5..5 数量=1"))
 
         // ⚠ 没有数据 ⇒ 不打这行

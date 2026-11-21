@@ -1,10 +1,9 @@
 package com.gohiking.core.wearable.sleep
 
 import com.gohiking.core.wearable.domain.SleepNight
+import com.gohiking.core.wearable.domain.SleepNights
 import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.domain.SleepStage
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
 import com.gohiking.core.wearable.sleep.ppg.PpgPeak
 import java.time.Instant
 import java.time.LocalDate
@@ -54,14 +53,96 @@ data class SleepStageResolution(
  * - 【实证】官方阶段数组就是**逐分钟**的（SLEEP-STAGE.md §2.5）；
  * - ⇒ ⇒ 我们也按分钟切段 ⇒ ⇒ **段的边界落在整分钟上**；
  * - ⇒ ⇒ **不会**把区间之外的时间算成睡眠（末分钟会被**裁到区间末尾**）。
+ *
+ * ## ⚠⚠ **分夜口径 = 时间连通分量**（DEV §9.3 **D-125** ②③）
+ *
+ * ⚠ **不再按「本地日期」分组**（那会把一夜中间醒一次切成两夜 ⇒ 库里一行 ≠ 物理夜）
+ * ⇒ ⇒ **全仓只剩这一套**（`SleepNights.groupByConnectedComponent`）⇒ 本类**复用它**。
  */
 object SleepStageResolver {
 
     /**
-     * **解析出一夜**。
+     * ⭐⭐ **生产入口**：给「几夜」打上阶段（**分夜 = 时间连通分量**）。
+     *
+     * ## ⭐ 它解决什么（审查修复：SPC-3-01）
+     *
+     * ⚠⚠ 之前**阶段自算链路没有任何生产调用方** ⇒ ⇒ 表侧睡眠永远 `stage = null`
+     *   ⇒ ⇒ PRD v1.64 ㉘ / v1.68 ㊱⑤ 的**四色阶段图在生产不可达**。
+     * ⇒ ⇒ 现在由**通用层**提供这一个入口 ⇒ ⇒ **厂商驱动只管调用它**
+     *   （huawei 侧的接入点见交付说明；**厂商侧不需要自己写分档逻辑**）。
+     *
+     * ## ⚠⚠ 三条红线（**不许破**）
+     *
+     * 1. **未标定 ⇒ 阶段恒 `null`**（[SleepStageCalibration.uncalibrated] ⇒ 权重 / 阈值为空
+     *    ⇒ 合成器不产标量 ⇒ 分档器不产阶段）；
+     * 2. **永不产 REM**（[SleepStageClassifier] 只会给 `DEEP` / `LIGHT` / `AWAKE`）；
+     * 3. **只有体动 ⇒ 最多两档**（深睡必须等 PPG 解压层 ⇒ 见
+     *    [SleepDepthScalarSynthesizer] 的 KDoc）。
+     *
+     * ## ⚠⚠ **不产出空夜**（D-125 ② / PRD §6.11.7 ③）
+     *
+     * ⇒ ⇒ 没有合法段的夜**不返回** ⇒ ⇒ 落库侧不会拿到「永远读不出来的死行」。
+     *
+     * ## ⚠⚠⚠ **⚠ 口径冲突（需所有者裁定，审查修复：SPC-3-01）**
+     *
+     * ⚠⚠ **本入口产出的夜 = 「分钟网格级」的分段**（⇒ ⇒ 能带阶段），
+     *   而 `driver/huawei/sleepflow/HuaweiSleepCoordinator` 现在落库的夜是
+     *   **「区间级」分段**（`stage` 恒 `null`）——
+     *   ⚠ 协调器**明写**「`SleepStageResolver` **本协调器不调用**
+     *   （它会把区间切成**分钟网格** ⇒ 落库的分段口径就变了 ⇒ 与『区间级』既有口径冲突 ⇒ 不动）」。
+     * ⇒ ⇒ **两处规格对撞**：
+     * - PRD v1.64 ㉘ / v1.68 ㊱⑤ ⇒ **四色阶段图必须在生产可达**（⇒ 得走本入口 ⇒ 分钟级）；
+     * - 既有落库口径 ⇒ **区间级**（⇒ 走本入口就会改口径）。
+     * ⇒ ⇒ **本仓不自己拍板**：**通用层**只负责把入口准备好（**红线全部守住**），
+     *   「表侧落库到底存区间级还是分钟级」**由所有者裁定**（见交付说明的「需所有者裁定」清单）。
+     *   ⇒ ⇒ **在裁定之前**，厂商侧**保持现状**（不调用本入口）⇒ ⇒ **不产生行为变化**。
+     *
+     * @param segments 全部在睡区间（⚠ 顺序不限、允许重叠）。
+     * @param data 睡眠数据（活动 + PPG 记录）的解析结果。
+     * @param calibration 标定配置（⚠ **未标定 ⇒ `stage` 全为 `null`**）。
+     * @param tzOffsetMinutes **时区偏移（分钟）**（东八区 = `480`）—— **可注入**。
+     * @param sourceId 来源 wire 串（`KIND|vendorId|deviceId|channel`）。
+     * @param sourceName 来源显示名快照（可空）。
+     * @param ppgPeaks 解压后的 **PPG 峰列表**（可空 ⇒ HRV 不可用 ⇒ **最多两档**）。
+     * @return 夜列表（⚠ **按分量首段起点升序**；⚠ **没有合法段 ⇒ 空列表**）。
+     */
+    fun resolveStagedNights(
+        segments: List<SleepStateSegment>,
+        data: SleepDataParseResult,
+        calibration: SleepStageCalibration,
+        tzOffsetMinutes: Int,
+        sourceId: String,
+        sourceName: String? = null,
+        ppgPeaks: List<PpgPeak> = emptyList(),
+    ): List<SleepNight> {
+        // ⚠⭐ **分夜按「时间连通分量」**（⚠ **与表侧 / 戒指侧同一个函数** ⇒ ⇒ 不会两套口径漂移）
+        val nights = SleepNights.groupByConnectedComponent(
+            segments = segments.map { it.toIntervalSegment() },
+            sourceId = sourceId,
+            sourceName = sourceName,
+            tzOffsetMinutes = tzOffsetMinutes,
+        )
+        if (nights.isEmpty()) return emptyList()
+        return nights.map { night ->
+            resolveIntervals(
+                intervals = night.segments,
+                data = data,
+                calibration = calibration,
+                ppgPeaks = ppgPeaks,
+                localDate = night.localDate,
+                sourceId = sourceId,
+                sourceName = sourceName,
+            ).night
+        }
+    }
+
+    /**
+     * **解析出一夜**（**单夜视图** —— ⚠ 调用方**必须自己**保证这些区间属于同一夜）。
+     *
+     * ⚠ **分夜请用 [resolveStagedNights]**（⚠ 本方法**不**做连通分量分组）。
      *
      * @param segments 在睡区间（⚠ 顺序不限、允许重叠）。
-     * @param data `sleep_data.bin` 的解析结果。
+     * @param data 睡眠数据（活动 + PPG 记录）的解析结果。
      * @param calibration 标定配置（⚠ **未标定 ⇒ `stage` 全为 `null`**）。
      * @param tzOffsetMinutes **时区偏移（分钟）**（东八区 = `480`）—— **可注入**。
      * @param sourceId 来源 wire 串（`KIND|vendorId|deviceId|channel`）。
@@ -80,18 +161,46 @@ object SleepStageResolver {
         ppgPeaks: List<PpgPeak> = emptyList(),
         localDate: LocalDate? = null,
     ): SleepStageResolution {
+        val intervals = segments.map { it.toIntervalSegment() }
+        val date = localDate ?: localDateOf(earliestStart(intervals), tzOffsetMinutes)
+        return resolveIntervals(
+            intervals = intervals,
+            data = data,
+            calibration = calibration,
+            ppgPeaks = ppgPeaks,
+            localDate = date,
+            sourceId = sourceId,
+            sourceName = sourceName,
+        )
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    /**
+     * **在睡区间 + 特征 + 标量 + 分档 ⇒ 一夜**（**内部**）。
+     *
+     * ⚠ **裁剪的理由**：宁可少算一点睡眠，也**不许**把区间之外的时间算成在睡。
+     */
+    private fun resolveIntervals(
+        intervals: List<SleepSegment>,
+        data: SleepDataParseResult,
+        calibration: SleepStageCalibration,
+        ppgPeaks: List<PpgPeak>,
+        localDate: LocalDate,
+        sourceId: String,
+        sourceName: String?,
+    ): SleepStageResolution {
         val extractor = SleepFeatureExtractor(calibration)
         val synthesizer = SleepDepthScalarSynthesizer(calibration)
-        val features = extractor.extract(segments, data, ppgPeaks)
+        val features = extractor.extractIntervals(intervals, data, ppgPeaks)
         val scalars = synthesizer.synthesizeAll(features)
 
         val stages = scalars.map { SleepStageClassifier.classify(it, calibration) }
-        val minuteSegments = buildMinuteSegments(features, stages, segments)
+        val minuteSegments = buildMinuteSegments(features, stages, intervals)
         val merged = mergeAdjacent(minuteSegments)
 
-        val date = localDate ?: localDateOf(earliestStart(segments), tzOffsetMinutes)
         val night = SleepNight.of(
-            localDate = date,
+            localDate = localDate,
             segments = merged,
             sourceId = sourceId,
             sourceName = sourceName,
@@ -104,41 +213,12 @@ object SleepStageResolver {
         )
     }
 
-    /**
-     * **按本地日期解析出「几夜」**（**按开始时刻归属**）。
-     *
-     * ⚠ 用来做「按天出图」：跨本地午夜的那一段**整个算在它开始的那一天**。
-     *
-     * @param segments 全部在睡区间。
-     * @param ppgPeaks 解压后的 **PPG 峰列表**（可空 ⇒ HRV 不可用）。
-     * @return 每一夜一个解析结果（**按本地日期升序**）。
-     */
-    fun resolveByLocalDate(
-        segments: List<SleepStateSegment>,
-        data: SleepDataParseResult,
-        calibration: SleepStageCalibration,
-        tzOffsetMinutes: Int,
-        sourceId: String,
-        sourceName: String? = null,
-        ppgPeaks: List<PpgPeak> = emptyList(),
-    ): List<SleepStageResolution> {
-        if (segments.isEmpty()) return emptyList()
-        val grouped = segments.groupBy { localDateOf(it.startEpochSeconds, tzOffsetMinutes) }
-        return grouped.keys.sorted().map { date ->
-            resolveNight(
-                segments = grouped[date].orEmpty(),
-                data = data,
-                calibration = calibration,
-                tzOffsetMinutes = tzOffsetMinutes,
-                sourceId = sourceId,
-                sourceName = sourceName,
-                ppgPeaks = ppgPeaks,
-                localDate = date,
-            )
-        }
-    }
-
-    // ------------------------------------------------------------------ 内部
+    /** **厂商区间 → 通用区间段**（**只搬时间** ⇒ 阶段恒 `null` ⇒ 后面由分档器给）。 */
+    private fun SleepStateSegment.toIntervalSegment(): SleepSegment = SleepSegment(
+        startMs = startEpochSeconds * 1000L,
+        endMs = endEpochSeconds * 1000L,
+        stage = null,
+    )
 
     /**
      * **把分钟切成段**（每段 = 一个分钟；末分钟**裁到区间末尾**）。
@@ -148,7 +228,7 @@ object SleepStageResolver {
     private fun buildMinuteSegments(
         features: List<SleepMinuteFeature>,
         stages: List<SleepStage?>,
-        intervals: List<SleepStateSegment>,
+        intervals: List<SleepSegment>,
     ): List<SleepSegment> {
         val result = ArrayList<SleepSegment>(features.size)
         for (index in features.indices) {
@@ -184,28 +264,27 @@ object SleepStageResolver {
      *
      * ⚠ 找不到 ⇒ 该分钟的结束 = `start + 60s`（理论上限，不会越界）。
      */
-    private fun intervalEndAt(intervals: List<SleepStateSegment>, minuteStartMs: Long): Long {
-        val second = minuteStartMs / 1000L
+    private fun intervalEndAt(intervals: List<SleepSegment>, minuteStartMs: Long): Long {
         var latest = -1L
         for (interval in intervals) {
-            if (interval.startEpochSeconds <= second && second < interval.endEpochSeconds) {
-                if (interval.endEpochSeconds > latest) latest = interval.endEpochSeconds
+            if (interval.startMs <= minuteStartMs && minuteStartMs < interval.endMs) {
+                if (interval.endMs > latest) latest = interval.endMs
             }
         }
         if (latest < 0) return minuteStartMs + MINUTE_MS
-        return latest * 1000L
+        return latest
     }
 
     /** **最早的分段开始时刻**（没有分段 ⇒ `0`）。 */
-    private fun earliestStart(segments: List<SleepStateSegment>): Long =
-        segments.minOfOrNull { it.startEpochSeconds } ?: 0L
+    private fun earliestStart(intervals: List<SleepSegment>): Long =
+        intervals.minOfOrNull { it.startMs } ?: 0L
 
-    /** **UTC 秒 → 本地日期**（按注入的偏移换算；⚠ **不依赖系统默认时区**）。 */
-    private fun localDateOf(epochSeconds: Long, tzOffsetMinutes: Int): LocalDate {
+    /** **UTC 毫秒 → 本地日期**（按注入的偏移换算；⚠ **不依赖系统默认时区**）。 */
+    private fun localDateOf(epochMs: Long, tzOffsetMinutes: Int): LocalDate {
         val offset = ZoneOffset.ofTotalSeconds(
             tzOffsetMinutes.coerceIn(-MAX_TZ_OFFSET_MINUTES, MAX_TZ_OFFSET_MINUTES) * 60,
         )
-        return Instant.ofEpochSecond(epochSeconds).atOffset(offset).toLocalDate()
+        return Instant.ofEpochMilli(epochMs).atOffset(offset).toLocalDate()
     }
 
     /** **时区偏移的合法范围（分钟）**（与 `HuaweiSleepDay` 同口径）。 */

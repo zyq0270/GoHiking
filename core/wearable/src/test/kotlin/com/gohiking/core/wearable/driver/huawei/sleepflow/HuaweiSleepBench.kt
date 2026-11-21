@@ -22,6 +22,13 @@ class HuaweiSleepBenchResult(
 /**
  * **PC 端离线标定台** —— 「把真机文件放目录里 ⇒ 本机跑 ⇒ 看那张逐分钟表」。
  *
+ * ## ⚠⚠ **审查修复：STD-1-11 / SPC-1-05** —— 本文件**只被测试引用** ⇒ ⇒ **移出生产源集**
+ *
+ * - ⚠ 原先它住在 `core/wearable/src/main/...` ⇒ ⇒ **会打进 APK**（规格没要求把
+ *   「本机目录约定 + 离线标定台」带进生产包）⇒ ⇒ 现在住在
+ *   `core/wearable/src/test/.../huawei/sleepflow/`（**包名不变** ⇒ 测试侧 import 不用改）；
+ * - ⚠ 依赖方向**合法**：test 源集可以依赖 main 源集（[HuaweiSleepCoordinator] 仍在 main）。
+ *
  * ## ⭐⭐ 它解决什么问题（明天标定用）
  *
  * - 取证报告 §3.7 说「权重与阈值**必须**真机标定」⇒ ⇒ 但**标定前得先看得见数据**

@@ -110,6 +110,23 @@ class HuaweiSession(
      * ⚠ **开** = 上一版行为（`0x0A02` → `0x0A01` → `0x0A03` → …）⇒ **完整保留**。
      */
     private var fileNameCommandEnabled: Boolean = HuaweiFileTransfer.FILE_NAME_COMMAND_ENABLED_DEFAULT,
+    /**
+     * ⭐⭐ **生产取文件走哪一族命令** —— **默认 = service 10**（⚠ **service 44 未确证**）。
+     *
+     * ## ⚠⚠ **审查修复：SPC-1-01 / SPC-1-02**
+     *
+     * - 官方 `nic.java:64-76`：**哪条路生效由表的 `configureSupportCoreSleepNewFile` 决定**
+     *   ⇒ ⇒ 表侧 `0x0131` 回包 TLV `0x02` 的 **bit1** 为真 ⇒ ⇒ 生产**该走 service 44**；
+     * - ⇒ ⇒ 原来这个位**只用来放宽探针触发** ⇒ ⇒ **生产仍在走老路**
+     *   ⇒ ⇒ 探针结论**没有回灌生产的通路** ⇒ ⇒ 这里把「哪一族」**显式化**；
+     * - ⚠ **默认仍是 service 10**（service 44 的线格式**未确证** ⇒ ⇒ **未确证 ⇒ 默认走
+     *   service 10** ⇒ ⇒ 不把未确证的口径当默认）。
+     *
+     * ⚠ **可注入** ⇒ 单测能钉住两条分支；⚠ **运行时可切**
+     * （[setFileProtocolFamily] ⇒ 真机不用改代码就能切）。
+     */
+    private var fileProtocolFamily: HuaweiFileTransfer.HuaweiFileProtocolFamily =
+        HuaweiFileTransfer.DEFAULT_FILE_PROTOCOL_FAMILY,
 ) : DeviceSession {
 
     /**
@@ -511,12 +528,24 @@ class HuaweiSession(
      * 仲裁层的 `SUM_DELTA` 又按**相邻两点之差**算增量 ⇒ 顺序反了增量会**变成负数**。
      * ⇒ 取完块后**按块起始秒排序**再产出（**块集合不变、样本总数不变**，只是取块方向变了）。
      *
-     * ## ⚠ 单位未确证的量**不产出样本**
+     * ## ⚠ **产出样本的口径**（⚠ **已与实现对齐**）
      *
-     * 分钟块里还有步数 / 卡路里 / 距离 —— 它们的**单位与语义未确证**
-     * （是累计值还是增量？距离是米还是厘米？）⇒ **只打日志、不产出样本**
-     * （PRD 红线：宁可「无数据」，不可显示一个错的数）。心率（bpm）与血氧（%）
-     * 的单位无歧义 ⇒ 只产出这两项。
+     * ⚠⚠ **审查修复：SPC-1-07** —— 原文写「单位未确证的量**不产出样本** … 心率与血氧的
+     *   单位无歧义 ⇒ **只产出这两项**」，与**同文件** [toHealthSamples] 的实现
+     *   （步数 / 距离 / 卡路里**已累加产出**）、D-117 ②（步数是「每分钟增量」⇒
+     *   驱动层累加成累计值）、D-118 ④（卡路里**必须 ÷1000**）、PRD `F-WEAR-46/47`
+     *   **冲突** ⇒ ⇒ 订正为**与实现一致**的口径：
+     *
+     * | 量 | 表侧口径 | 驱动层产出 |
+     * |---|---|---|
+     * | 心率（bpm） | 分钟值 | **直接产出**（值域 `1..250`） |
+     * | 血氧（%） | 分钟值 | **直接产出**（值域 `1..100`） |
+     * | 步数 | **每分钟增量** | **累加成累计值**后产出（D-117 ②） |
+     * | 活动距离（米） | 每分钟增量 | **累加成累计值**后产出 |
+     * | 活动卡路里 | 每分钟**小卡** | **÷1000** 成千卡后累加产出（D-118 ④） |
+     *
+     * ⚠ **值域过滤**：**≤ 0 一律判无效**（不产出样本）⇒ ⇒ 与官方 `mdi.b`
+     *   「任何 ≤ 0 的值都无效」的口径一致（⚠ 审查修复：STD-1-14）。
      *
      * @param startUnixSeconds 时间窗起点（unix 秒）。
      * @param endUnixSeconds 时间窗终点（unix 秒）。
@@ -804,6 +833,19 @@ class HuaweiSession(
      *
      * ⚠ **官方睡眠路径其实不发 `0x0A01`**（它只在 DFX 分支 `muw.java:132` 被调用）
      * ⇒ ⇒ 这里**保留**它（排在 `0x0A02` **之后**）⇒ 真机能顺带验出「表认不认这条命令」。
+     *
+     * ## ⚠⚠ **两族命令**（审查修复：SPC-1-01 / SPC-1-02）
+     *
+     * | 族 | 时序 |
+     * |---|---|
+     * | **service 10**（默认） | `0x0A02` →（可选 `0x0A01`）→ `0x0A03` → `0x0A04`/`0x0A05` → `0x0A06` |
+     * | **service 44** | `0x2C01` → `0x0A03` → `0x0A04`/`0x0A05` → `0x0A06` |
+     *
+     * ⚠ **service 44 的「取文件」载荷用官方 legacy 形状**（`myo.java:694-723`）
+     *   ⇒ ⇒ **复用既有载荷构造**（[HuaweiFileTransfer.commonFilePayloadLegacy]）
+     *   ⇒ ⇒ **不臆造字节**；
+     * ⚠⚠ **service 44 的块阶段命令号未确证** ⇒ ⇒ 块阶段**沿用已确证的 service 10 命令**
+     *   ⇒ ⇒ **不臆造命令号**（详见 [HuaweiFileTransfer.COMMON_FILE_COMMAND_SEQUENCE]）。
      *
      * ## ⚠⚠ 三条纪律
      *
@@ -1112,7 +1154,33 @@ class HuaweiSession(
         Timber.i(
             "wearable.huawei.file 文件名命令开关=%s ⇒ 流程：%s",
             if (enabled) "开" else "关",
-            HuaweiFileTransfer.commandSequenceLabel(enabled),
+            HuaweiFileTransfer.commandSequenceLabel(enabled, fileProtocolFamily),
+        )
+    }
+
+    /**
+     * ⭐⭐ **切「生产取文件走哪一族命令」**（**不用改代码就能切**）。
+     *
+     * ## ⚠⚠ **审查修复：SPC-1-01 / SPC-1-02**
+     *
+     * - 表侧 `0x0131` 回包 TLV `0x02` 的 **bit1**（`configureSupportCoreSleepNewFile`）
+     *   为真 ⇒ ⇒ 官方**很可能走 service 44**（`0x2C01`）⇒ ⇒ 驱动层据此切族；
+     * - ⇒ ⇒ **探针结论终于有回灌生产的通路**（原先那个位只用来放宽探针触发）。
+     *
+     * ⚠ **service 44 的线格式未确证** ⇒ ⇒ 块阶段仍沿用**已确证**的 service 10 命令
+     *   （见 [HuaweiFileTransfer.COMMON_FILE_COMMAND_SEQUENCE] 的说明）
+     *   ⇒ ⇒ **不臆造命令号**。
+     *
+     * ⚠ **只影响之后的取文件**（已发出的命令改不了）⇒ ⇒ 建议在**取文件之前**切。
+     *
+     * @param family 目标命令族（service 10 / service 44）。
+     */
+    fun setFileProtocolFamily(family: HuaweiFileTransfer.HuaweiFileProtocolFamily) {
+        fileProtocolFamily = family
+        Timber.i(
+            "wearable.huawei.file 命令族=%s ⇒ 流程：%s",
+            family.id,
+            HuaweiFileTransfer.commandSequenceLabel(fileNameCommandEnabled, family),
         )
     }
 
@@ -1139,8 +1207,34 @@ class HuaweiSession(
         //   ⇒ 例：`wearable.huawei.file 流程：0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06（文件名命令=关）`
         Timber.i(
             "wearable.huawei.file 流程：%s",
-            HuaweiFileTransfer.commandSequenceLabel(fileNameCommandEnabled),
+            HuaweiFileTransfer.commandSequenceLabel(fileNameCommandEnabled, fileProtocolFamily),
         )
+
+        // ⚠⚠⚠ **审查修复：SPC-1-02** —— **service 44 一族**的「取文件请求」走 `0x2C01`
+        //   （官方 legacy 形状的载荷 ⇒ **复用既有载荷构造**，**不臆造字节**）。
+        //
+        // ⚠⚠ **为什么块阶段还沿用 service 10 的命令**：`0x2C01` 之后的
+        //   「查信息 / 请求块 / 分片 / 结束」的 **service 44 命令号未确证**
+        //   （探针只探过 `0x2C01` 的 5 个**载荷**变体）⇒ ⇒ **不臆造命令号**
+        //   ⇒ ⇒ 块阶段沿用**已确证**的 `0x0A03` / `0x0A04` / `0x0A05` / `0x0A06`。
+        if (fileProtocolFamily == HuaweiFileTransfer.HuaweiFileProtocolFamily.SERVICE_44) {
+            Timber.i("wearable.huawei.file tx cmd=2c01 type=%d", fileType)
+            val commonReply = requestAndAwait(
+                command = HuaweiFileTransfer.COMMAND_COMMON_FILE_GET,
+                // ⚠ 官方 legacy 形状（`myo.java:694-723`）：文件名 + `02 01 <文件类型>`
+                payload = HuaweiFileTransfer.commonFilePayloadLegacy(fileName, fileType),
+                timeoutMs = responseTimeoutMs,
+            )
+            if (commonReply == null) {
+                // ⚠⚠ **不中断这一轮** —— 形态未确证 ⇒ ⇒ **继续往下走**（`0x0A03` 才带关键判据）
+                Timber.w(
+                    "wearable.huawei.file cmd=2c01 无响应 ⇒ 不中断（继续试 0a03）type=%d",
+                    fileType,
+                )
+            } else {
+                Timber.i("wearable.huawei.file rx cmd=2c01 raw=%s", commonReply.payload.toHex())
+            }
+        }
 
         // ① ⭐ 0x0A02 取传输参数（**官方时序的第一条** —— `muw.java:198-213`）
         //   ⚠⚠ **2026-11-20 复核**：官方睡眠路径就是**先握手（0x0A02）**再问文件
@@ -1175,7 +1269,11 @@ class HuaweiSession(
         // ② 0x0A01 取文件（⚠⚠ **官方睡眠路径不发这条** ⇒ **默认不发**）
         //   ⚠ 开关**开**时才发（= 上一版行为：顺带验一下「表认不认这条命令」）。
         //   ⚠ 响应形态未确证 ⇒ **只记原始字节**；**没回包也不中断**（后面 `0x0A03` 才带关键判据）。
-        if (fileNameCommandEnabled) {
+        // ⚠⚠ **审查修复：SPC-1-02** —— **service 44 一族**里这一步由 `0x2C01` 顶替
+        //   ⇒ ⇒ **不发** `0x0A01`（少发一条表侧不认的命令）。
+        if (fileNameCommandEnabled &&
+            fileProtocolFamily == HuaweiFileTransfer.HuaweiFileProtocolFamily.SERVICE_10
+        ) {
             Timber.i("wearable.huawei.file tx cmd=0a01 type=%d", fileType)
             val fileReply = requestAndAwait(
                 command = HuaweiFileTransfer.COMMAND_GET_FILE,
@@ -1786,7 +1884,10 @@ class HuaweiSession(
             }
         }
         stepCount?.let { steps ->
-            if (steps >= 0) {
+            // ⚠⚠ **审查修复：STD-1-14** —— 官方 `mdi.b(int,int)` 第一行就是
+            //   `if (i2 <= 0) return false;` ⇒ ⇒ **任何 ≤ 0 的值都判无效**
+            //   ⇒ ⇒ 这里也按 **≤ 0 不产出样本**（原先 `>= 0` 会把 `0` 当有效值产出）。
+            if (steps > 0) {
                 // ⚠ 表侧报的是「**这一分钟**走了多少步」⇒ **先累加成累计值**再出
                 //   （仲裁层按累计量口径处理 ⇒ 与手机侧同源同口径）
                 stepCumulative += steps
@@ -1804,8 +1905,9 @@ class HuaweiSession(
         if (calories != null || distance != null) {
             // ⚠ **活动距离 / 活动卡路里**（2026-11-19 所有者裁定纳入设备能力，PRD F-WEAR-46/47）
             //   ⇒ 表侧报**每分钟增量** ⇒ 这里**累加成累计值**再出（与手机侧同口径）
+            // ⚠⚠ **审查修复：STD-1-14** —— 与步数同理：**≤ 0 判无效**（官方 `mdi.b` 口径）
             distance?.let { meters ->
-                if (meters >= 0) {
+                if (meters > 0) {
                     distanceCumulative += meters
                     pulledCapabilities += HealthCapability.DISTANCE
                     out += sample(
@@ -1818,7 +1920,7 @@ class HuaweiSession(
                 }
             }
             calories?.let { rawCal ->
-                if (rawCal >= 0) {
+                if (rawCal > 0) {
                     // ⚠ **小卡 → 千卡**（÷1000）
                     val kcal = rawCal / 1000.0
                     caloriesCumulative += kcal

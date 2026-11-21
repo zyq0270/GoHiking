@@ -89,7 +89,8 @@ class ArbitrationOutput(
      *
      * ⚠ **不重算历史**：已落库的行**一律不动**（PRD `F-WEAR-41` ④）。
      */
-    fun applySettings(newSettings: GranularitySettings) = aggregator.applySettings(newSettings)
+    // 审查修复：STD-3-02 公开 API 必须显式声明返回类型
+    fun applySettings(newSettings: GranularitySettings): Unit = aggregator.applySettings(newSettings)
 
     /** 某指标**当前生效**的颗粒度（诊断 / 调度用）。 */
     fun granularityOf(metric: MetricClass): Granularity = aggregator.granularityOf(metric)

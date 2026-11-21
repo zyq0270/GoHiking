@@ -1,8 +1,6 @@
 package com.gohiking.core.wearable.sleep
 
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepAccRecord
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
+import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.sleep.ppg.PpgPeak
 import com.gohiking.core.wearable.sleep.ppg.PpgPeakMetrics
 
@@ -13,14 +11,14 @@ import com.gohiking.core.wearable.sleep.ppg.PpgPeakMetrics
  *
  * ```
  * 输入：List<SleepStateSegment>（在睡区间）
- *    + SleepDataParseResult（sleep_data.bin 的解析结果：ACC 位图 + PPG 记录）
+ *    + SleepDataParseResult（睡眠数据的解析结果：ACC 位图 + PPG 记录）
  *    + List<PpgPeak>（⚠ 可选：**解压后的 PPG 峰列表**；没有 ⇒ HRV 不可用）
  * 输出：List<SleepMinuteFeature>（**按分钟对齐**）
  * ```
  *
  * ## ⚠⚠⚠ **PPG 侧现在吃的是「峰列表」，不是「波形」**
  *
- * - 【实证】华为表的 PPG 载荷是**逐峰列表**（取证报告 `SLEEP-PPG.md` §3.7）
+ * - 【实证】厂商表的 PPG 载荷是**逐峰列表**（取证报告 `SLEEP-PPG.md` §3.7）
  *   ⇒ ⇒ **没有采样点、没有固定采样率** ⇒ ⇒ **峰时刻自带 10 ms 量化**；
  * - ⇒ ⇒ **RR 间期 = 相邻两峰的时刻之差** ⇒ ⇒ HR / RMSSD / SDNN **全部**由峰间期算
  *   ⇒ ⇒ **采样率不再需要配置**（[SleepStageCalibration.ppgSampleRateHz] 已废弃）。
@@ -50,7 +48,7 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
      * **提取逐分钟特征**。
      *
      * @param segments 在睡区间（⚠ 顺序不限、允许重叠 ⇒ 内部去重）。
-     * @param data `sleep_data.bin` 的解析结果（ACC 位图在这里）。
+     * @param data 睡眠数据（活动 + PPG 记录）的解析结果（ACC 位图在这里）。
      * @param ppgPeaks 解压后的 **PPG 峰列表**（⚠ 可空 ⇒ **没有 ⇒ HRV 不可用**）。
      * @return 逐分钟特征（**按分钟起点升序**；⚠ **区间外的分钟不在其中**）。
      */
@@ -58,10 +56,32 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
         segments: List<SleepStateSegment>,
         data: SleepDataParseResult,
         ppgPeaks: List<PpgPeak> = emptyList(),
+    ): List<SleepMinuteFeature> = extractIntervals(
+        intervals = segments.map { it.toIntervalSegment() },
+        data = data,
+        ppgPeaks = ppgPeaks,
+    )
+
+    /**
+     * **在「通用区间段」上提取逐分钟特征**（生产入口用；审查修复：SPC-3-01）。
+     *
+     * ⚠ **为什么多一个入口**：[SleepStageResolver.resolveStagedNights] 已经按
+     * **时间连通分量**分好夜 ⇒ ⇒ 它手上拿到的就是**通用区间段**（毫秒）⇒ ⇒
+     * 这里直接吃它 ⇒ ⇒ **不必**再从厂商区间重新推一遍分钟网格（⇒ 不会两套网格口径）。
+     *
+     * @param intervals 在睡区间（通用结构；⚠ 顺序不限、允许重叠 ⇒ 内部去重）。
+     * @param data 睡眠数据（活动 + PPG 记录）的解析结果。
+     * @param ppgPeaks 解压后的 **PPG 峰列表**（⚠ 可空 ⇒ HRV 不可用）。
+     * @return 逐分钟特征（**按分钟起点升序**；⚠ **区间外的分钟不在其中**）。
+     */
+    fun extractIntervals(
+        intervals: List<SleepSegment>,
+        data: SleepDataParseResult,
+        ppgPeaks: List<PpgPeak> = emptyList(),
     ): List<SleepMinuteFeature> =
         // ⚠ 分钟网格对外一律是**毫秒**（[SleepMinuteFeature.startMs] 的口径）
         extractForMinutes(
-            minuteStarts(segments).map { it * 1000L },
+            minuteStarts(intervals),
             data,
             ppgPeaks,
         )
@@ -74,7 +94,7 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
      * 「**只在在睡区间内**产特征」⇒ ⇒ 两个口径不能混。
      *
      * @param minutes 分钟起点列表（**epoch 毫秒**；⚠ 内部会去重 + 排序）。
-     * @param data `sleep_data.bin` 的解析结果。
+     * @param data 睡眠数据（活动 + PPG 记录）的解析结果。
      * @param ppgPeaks 解压后的 **PPG 峰列表**（可空 ⇒ HRV 不可用）。
      */
     fun extractForMinutes(
@@ -97,21 +117,28 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
      *
      * ⚠【实证】口径 = `区间起 ≤ 分钟起点 < 区间止`（官方 `ModifyByTimeSeg` 同款）。
      */
-    private fun minuteStarts(segments: List<SleepStateSegment>): List<Long> {
+    private fun minuteStarts(intervals: List<SleepSegment>): List<Long> {
         val starts = sortedSetOf<Long>()
-        for (segment in segments) {
-            var minute = ceilToMinute(segment.startEpochSeconds)
-            while (minute < segment.endEpochSeconds) {
+        for (interval in intervals) {
+            var minute = ceilToMinute(interval.startMs)
+            while (minute < interval.endMs) {
                 starts.add(minute)
-                minute += 60
+                minute += MINUTE_MS
             }
         }
         return starts.toList()
     }
 
-    /** **向上取整到整分钟**（秒）。 */
-    private fun ceilToMinute(epochSeconds: Long): Long =
-        Math.floorDiv(epochSeconds + 59, 60) * 60
+    /** **向上取整到整分钟**（毫秒）。 */
+    private fun ceilToMinute(epochMs: Long): Long =
+        Math.floorDiv(epochMs + MINUTE_MS - 1L, MINUTE_MS) * MINUTE_MS
+
+    /** **厂商区间 → 通用区间段**（**只搬时间** ⇒ 阶段恒 `null`）。 */
+    private fun SleepStateSegment.toIntervalSegment(): SleepSegment = SleepSegment(
+        startMs = startEpochSeconds * 1000L,
+        endMs = endEpochSeconds * 1000L,
+        stage = null,
+    )
 
     // ------------------------------------------------------------------ ACC 体动位
 

@@ -1,7 +1,6 @@
 package com.gohiking.core.wearable.driver
 
 import com.gohiking.core.wearable.domain.DeviceConnectionState
-import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample

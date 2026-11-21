@@ -131,7 +131,7 @@ class HuaweiSleepCoordinatorTest {
 
         assertTrue("空文件 ⇒ 不该有夜", outcome.nights.isEmpty())
         assertNotNull(outcome.state)
-        assertTrue(outcome.state!!.isEmpty)
+        assertTrue(requireNotNull(outcome.state).isEmpty)
         assertNull(outcome.data)
         assertNull(outcome.diagnostics)
     }
@@ -312,7 +312,7 @@ class HuaweiSleepCoordinatorTest {
 
         val report = outcome.diagnostics
         assertNotNull("有 state + data ⇒ 必须出表", report)
-        assertEquals(tzPlus8, report!!.tzOffsetMinutes)
+        assertEquals(tzPlus8, requireNotNull(report).tzOffsetMinutes)
         assertFalse("未标定 ⇒ calibrated = false", report.calibrated)
         assertEquals(30, report.minuteCount)
         assertEquals(30, report.rows.size)
@@ -332,7 +332,7 @@ class HuaweiSleepCoordinatorTest {
             dataBytes = accRecord(utc2310Local, 0),
         )
 
-        val starts = outcome.diagnostics!!.rows.map { it.startMs }
+        val starts = requireNotNull(outcome.diagnostics).rows.map { it.startMs }
         assertEquals(starts.sorted(), starts)
     }
 
@@ -346,7 +346,7 @@ class HuaweiSleepCoordinatorTest {
             dataBytes = accRecord(utc2310Local, 0) + ppgRecord(utc2310Local, ByteArray(20)),
         )
 
-        assertEquals(1, outcome.data!!.ppgRecords.size)
+        assertEquals(1, requireNotNull(outcome.data).ppgRecords.size)
         assertEquals(1, outcome.nights.size)
         assertNotNull(outcome.diagnostics)
     }

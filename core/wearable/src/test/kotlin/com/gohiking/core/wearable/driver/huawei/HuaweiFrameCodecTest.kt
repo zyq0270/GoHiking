@@ -47,7 +47,7 @@ class HuaweiFrameCodecTest {
     @Test
     fun `重新编码后字节完全一致`() {
         for (raw in listOf(TX_0101, RX_0101, TX_0116, RX_0116)) {
-            val frame = assertNotNull(HuaweiFrameCodec.decode(hex(raw)))
+            val frame = requireNotNull(HuaweiFrameCodec.decode(hex(raw)))
             val encoded = HuaweiFrameCodec.encodeRaw(frame.payload, frame.control)
             assertArrayEquals("原始字节", hex(raw), encoded)
         }
@@ -66,7 +66,7 @@ class HuaweiFrameCodecTest {
         for (raw in listOf(TX_0101, RX_0101, TX_0116, RX_0116)) {
             val bytes = hex(raw)
             val length = ((bytes[1].toInt() and 0xFF) shl 8) or (bytes[2].toInt() and 0xFF)
-            val frame = assertNotNull(HuaweiFrameCodec.decode(bytes))
+            val frame = requireNotNull(HuaweiFrameCodec.decode(bytes))
             assertEquals("length - 1", length - 1, frame.payload.size)
         }
     }
@@ -78,7 +78,7 @@ class HuaweiFrameCodecTest {
             HuaweiFrameCodec.HEADER_SIZE,
             raw.size - HuaweiFrameCodec.CRC_SIZE,
         )
-        val frame = assertNotNull(HuaweiFrameCodec.decode(raw))
+        val frame = requireNotNull(HuaweiFrameCodec.decode(raw))
 
         assertEquals(43, expected.size)
         assertArrayEquals(expected, frame.payload)
@@ -86,7 +86,7 @@ class HuaweiFrameCodecTest {
 
     @Test
     fun `RX 0x0101 的 TLV 部分是 41 字节`() {
-        val frame = assertNotNull(HuaweiFrameCodec.decode(hex(RX_0101)))
+        val frame = requireNotNull(HuaweiFrameCodec.decode(hex(RX_0101)))
 
         assertEquals(43, frame.payload.size)
         assertEquals(41, frame.tlvBytes.size)
@@ -159,7 +159,7 @@ class HuaweiFrameCodecTest {
         val reassembler = HuaweiFrameReassembler()
 
         assertNull(reassembler.accept(assertNotNull(HuaweiFrameCodec.decode(first))))
-        val merged = assertNotNull(reassembler.accept(assertNotNull(HuaweiFrameCodec.decode(last))))
+        val merged = requireNotNull(reassembler.accept(assertNotNull(HuaweiFrameCodec.decode(last))))
 
         assertEquals(0x0101, merged.command)
         assertArrayEquals(logical, merged.payload)
@@ -197,7 +197,7 @@ class HuaweiFrameCodecTest {
 
     private fun assertNotNull(frame: HuaweiFrame?): HuaweiFrame {
         assertNotNull("期望解析成功", frame)
-        return frame!!
+        return requireNotNull(frame)
     }
 
     private companion object {

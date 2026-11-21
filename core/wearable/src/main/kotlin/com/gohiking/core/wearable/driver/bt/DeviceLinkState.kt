@@ -76,9 +76,12 @@ data class DeviceLinkVerdict(
  *
  * | # | 证据 | 来源 | 强度 |
  * |---|---|---|---|
- * | ① | ACL 连接 / 断开广播 | `BluetoothDevice.ACTION_ACL_CONNECTED` / `ACTION_ACL_DISCONNECTED`（protected 广播，第三方 App 可收） | **实时**，覆盖 BR/EDR 与 LE 的物理链路 |
- * | ② | GATT profile 状态 | `BluetoothManager.getDevicesMatchingConnectionStates(GATT, STATE_CONNECTED)` | **实时**，但**只覆盖 LE** |
+ * | ① | ACL 连接 / 断开广播 | `BluetoothDevice.ACTION_ACL_CONNECTED` / `ACTION_ACL_DISCONNECTED` | **实时**，覆盖 BR/EDR 与 LE |
+ * | ② | GATT profile 状态 | `getDevicesMatchingConnectionStates(GATT, STATE_CONNECTED)` | **实时**，但**只覆盖 LE** |
  * | ③ | 本 App 此前成功连接过该设备 | 本地登记（`:core:datastore` 的绑定登记） | **弱**（历史事实，**不是当前状态**） |
+ *
+ * ⚠ ① 的两个广播都是 **protected 广播**（第三方 App **可以**收到）；
+ * ⚠ ② 的查询入口 = `BluetoothManager.getDevicesMatchingConnectionStates`。
  *
  * ## 归类规则（**即语义**，别改顺序）
  *

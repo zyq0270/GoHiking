@@ -10,13 +10,13 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
+import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -33,11 +33,14 @@ import kotlin.coroutines.resume
  *
  * @property context 应用上下文（只用来拿 [BluetoothManager] 与建 GATT 连接）。
  * @property device 目标设备。
+ * @property deadline **协议级截止时间**（PRD `F-WEAR-50` ②③④⑤：自有守护定时线程 +
+ *   墙钟预算自检 + 自证日志 + 可注入）—— ⚠ **不得**用协程 `withTimeout` 表达「最多等多久」。
  */
 @SuppressLint("MissingPermission")
 class AndroidBleRingTransport(
     context: Context,
     private val device: BluetoothDevice,
+    private val deadline: ProtocolDeadline = ProtocolDeadline.Default,
 ) : RingTransport {
 
     private val appContext: Context = context.applicationContext
@@ -81,7 +84,8 @@ class AndroidBleRingTransport(
         if (!adapter.isEnabled) return RingConnectOutcome.TRANSPORT_FAILED
         return try {
             // ⚠ 超时 ⇒ 取消挂起的连接 ⇒ `invokeOnCancellation` 会关掉 gatt ⇒ 返回「传输层失败」
-            withTimeoutOrNull(timeoutMs) { connectGatt() } ?: RingConnectOutcome.TRANSPORT_FAILED
+            // 审查修复：STD-3-03 / SPC-3-02 协议级截止时间改用自有守护定时线程（不用 withTimeout）
+            deadline.within(timeoutMs, "ring-connect") { connectGatt() } ?: RingConnectOutcome.TRANSPORT_FAILED
         } catch (e: SecurityException) {
             // 权限在运行时被撤销（Android 12+ 的「附近设备」权限）
             Timber.w(e, "BLE 连接被拒：权限可能已被撤销")

@@ -17,13 +17,12 @@ import com.gohiking.core.wearable.driver.ble.AndroidBleGattClient
 import com.gohiking.core.wearable.driver.ble.BleCharacteristicSpec
 import com.gohiking.core.wearable.driver.ble.BleGattClient
 import com.gohiking.core.wearable.driver.ble.StandardBleUuids
+import com.gohiking.core.wearable.driver.deadline.ProtocolDeadline
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import timber.log.Timber
 import javax.inject.Inject
 
 /**
@@ -45,9 +44,12 @@ import javax.inject.Inject
  * ⇒ 新增驱动只加一条 `@Binds`，编排层（`:core:data`）一行不用改（D-88）。
  *
  * @property context 应用上下文（BLE 入口；Hilt 注入）。
+ * @property deadline **协议级截止时间**（PRD `F-WEAR-50` ②③④⑤：自有守护定时线程 +
+ *   墙钟预算自检 + 自证日志 + 可注入）—— ⚠ **不得**用协程 `withTimeout` 表达「最多等多久」。
  */
 class StandardHrsDriver @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val deadline: ProtocolDeadline,
 ) : HealthDriver {
 
     override val vendorId: String = StandardHrsDiscovery.VENDOR_ID
@@ -92,7 +94,7 @@ class StandardHrsDriver @Inject constructor(
             throw DeviceConnectionException(DeviceReason.NOT_PAIRED, "蓝牙地址非法")
         }
 
-        val client = AndroidBleGattClient(context, bluetoothDevice)
+        val client = AndroidBleGattClient(context, bluetoothDevice, deadline)
         if (!client.connect()) {
             client.close()
             // ⚠ **连不上 ⇒ 「设备没在工作」**（不是「不是我的设备」）—— 见 [failureReasonOf]
@@ -145,7 +147,8 @@ class StandardHrsDriver @Inject constructor(
             if (!client.subscribe(MEASUREMENT_SPEC)) {
                 null
             } else {
-                withTimeoutOrNull(FIRST_FRAME_TIMEOUT_MS) { pending.await() }
+                // 审查修复：STD-3-03 / SPC-3-02 协议级截止时间改用自有守护定时线程（不用 withTimeout）
+                deadline.within(FIRST_FRAME_TIMEOUT_MS, "hrs-first-frame") { pending.await() }
             }
         } finally {
             pending.cancel()

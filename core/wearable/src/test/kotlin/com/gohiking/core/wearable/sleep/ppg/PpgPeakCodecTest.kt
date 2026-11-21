@@ -47,7 +47,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 3)
 
         assertNotNull(decoded)
-        assertEquals(listOf(100, 105, 112), decoded!!.values)
+        assertEquals(listOf(100, 105, 112), requireNotNull(decoded).values)
         // ⚠ 消耗 = 2（初值）+ 1 + 1 = 4
         assertEquals(4, decoded.consumedBytes)
         assertTrue(decoded.initialValueIncluded)
@@ -62,7 +62,7 @@ class PpgPeakCodecTest {
 
         assertNotNull(decoded)
         // ⚠ Codec-B：第一个值 = 初值 + 第一个增量 = 105
-        assertEquals(listOf(105, 112), decoded!!.values)
+        assertEquals(listOf(105, 112), requireNotNull(decoded).values)
         // ⚠ Codec-B 多走一步 ⇒ 消耗 = 2 + 1 + 1 = 4
         assertEquals(4, decoded.consumedBytes)
         assertTrue(!decoded.initialValueIncluded)
@@ -78,7 +78,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 2)
 
         assertNotNull(decoded)
-        assertEquals(listOf(500, 10), decoded!!.values)
+        assertEquals(listOf(500, 10), requireNotNull(decoded).values)
         // ⚠ 转义步 = 3 字节 ⇒ 消耗 = 2 + 3 = 5
         assertEquals(5, decoded.consumedBytes)
     }
@@ -91,7 +91,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodePeakTimeSegment(bytes, 0, 1)
 
         assertNotNull(decoded)
-        assertEquals(listOf(150), decoded!!.values)
+        assertEquals(listOf(150), requireNotNull(decoded).values)
         assertEquals(5, decoded.consumedBytes)
     }
 
@@ -103,8 +103,8 @@ class PpgPeakCodecTest {
         val absolute = PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 2)
         val relative = PpgPeakCodec.decodePeakTimeSegment(bytes, 0, 1)
 
-        assertEquals(listOf(100, 50), absolute!!.values)
-        assertEquals(listOf(150), relative!!.values)
+        assertEquals(listOf(100, 50), requireNotNull(absolute).values)
+        assertEquals(listOf(150), requireNotNull(relative).values)
     }
 
     // ------------------------------------------------------------------ ③ 初值差异
@@ -113,8 +113,8 @@ class PpgPeakCodecTest {
     fun `初值是否输出在解码结果里标出来`() {
         val bytes = byteArrayOf(7, 0, 1)
 
-        val amplitude = PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 2)!!
-        val peakTime = PpgPeakCodec.decodePeakTimeSegment(bytes, 0, 1)!!
+        val amplitude = requireNotNull(PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 2))
+        val peakTime = requireNotNull(PpgPeakCodec.decodePeakTimeSegment(bytes, 0, 1))
 
         // ⚠⚠ **这就是那个坑**：幅度段的初值**输出**，时刻段的初值**不输出**
         assertTrue(amplitude.initialValueIncluded)
@@ -133,7 +133,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeAmplitudeSegment(bytes, 0, 3)
 
         assertNotNull(decoded)
-        assertEquals(listOf(10, 15, 20), decoded!!.values)
+        assertEquals(listOf(10, 15, 20), requireNotNull(decoded).values)
         assertEquals(6, decoded.consumedBytes)
     }
 
@@ -145,7 +145,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeAmplitudeSegment(bytes, 3, 2)
 
         assertNotNull(decoded)
-        assertEquals(listOf(100, 105), decoded!!.values)
+        assertEquals(listOf(100, 105), requireNotNull(decoded).values)
         assertEquals(3, decoded.consumedBytes)
     }
 
@@ -158,7 +158,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeRawSegment(bytes, 0, 2)
 
         assertNotNull(decoded)
-        assertEquals(listOf(0x1234, 0xFFFF), decoded!!.values)
+        assertEquals(listOf(0x1234, 0xFFFF), requireNotNull(decoded).values)
         assertEquals(4, decoded.consumedBytes)
     }
 
@@ -209,7 +209,7 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodeAmplitudeSegment(encoded, 0, values.size)
 
         assertNotNull(decoded)
-        assertEquals(values, decoded!!.values)
+        assertEquals(values, requireNotNull(decoded).values)
     }
 
     @Test
@@ -220,6 +220,6 @@ class PpgPeakCodecTest {
         val decoded = PpgPeakCodec.decodePeakTimeSegment(encoded, 0, values.size)
 
         assertNotNull(decoded)
-        assertEquals(values, decoded!!.values)
+        assertEquals(values, requireNotNull(decoded).values)
     }
 }

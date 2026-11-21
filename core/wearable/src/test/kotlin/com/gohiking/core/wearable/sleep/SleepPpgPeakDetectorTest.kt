@@ -10,7 +10,20 @@ import java.util.Random
 /**
  * **PPG 峰检测 + HRV 提取**的单元测试（**纯 JVM** ⇒ 不需要设备）。
  *
- * ## ⭐ 这组测试要钉死什么
+ * ## ⚠⚠⚠ **本文件测的是「遗留路径」，**不是**生产契约**（审查修复：SPC-4-05）
+ *
+ * ⚠ **生产契约**在 **逐峰路径**（`sleep/ppg/` 的 [PpgPeakDecoder] / [PpgPeakMetrics]）：
+ *   - 【实证】厂商表的 PPG 载荷是**逐峰（心搏）列表**，**不是**等间隔波形
+ *     （PRD v1.66 **㉞** ①「我们现在拿到的不是采样点」/ PRD v1.67 **㉟** ②
+ *     「解压出来的不是『等间隔波形』，而是『逐峰（心搏）列表』(时刻, 幅度)
+ *     ⇒ ⇒ **不需要任何采样率配置**」）；
+ *   - ⇒ ⇒ **逐峰路径的单测**在 `sleep/ppg/PpgPeakDecoderTest.kt` / `PpgPeakMetricsTest.kt`。
+ *
+ * ⚠⚠ **连续波形 + 采样率**这条路径**只被诊断器引用**（[SleepStageDiagnostics] 的遗留参数
+ *   `ppgWaveforms`）⇒ ⇒ **生产上走不到** ⇒ ⇒ 把「采样率非法时返回空峰列表」之类
+ *   **钉成契约**是**范围蔓延** ⇒ ⇒ **本次已删除**（审查修复：SPC-4-05）。
+ *
+ * ## ⭐ 这组测试要钉死什么（**遗留路径的自检**，不是生产契约）
  *
  * | # | 钉死的点 | 反向验证（改了就会红） |
  * |---|---|---|
@@ -96,7 +109,7 @@ class SleepPpgPeakDetectorTest {
         // ⚠ 容差 = 10%（采样栅格量化 ⇒ 必然有毫秒级误差）
         assertTrue(
             "检出心率=${hrv.heartRateBpm}，应接近 60",
-            Math.abs(hrv.heartRateBpm!! - 60.0) <= 6.0,
+            Math.abs(requireNotNull(hrv.heartRateBpm) - 60.0) <= 6.0,
         )
         // ⚠ 60 秒 / 1 秒 = 60 拍（首拍在 0.31 s ⇒ 检出 59..60 个）
         assertTrue("检出峰数=${peaks.size}", peaks.size in 58..60)
@@ -116,7 +129,7 @@ class SleepPpgPeakDetectorTest {
             assertNotNull("心率 $target 未检出", hrv.heartRateBpm)
             assertTrue(
                 "检出心率=${hrv.heartRateBpm}，应接近 $target",
-                Math.abs(hrv.heartRateBpm!! - target) <= target * 0.1,
+                Math.abs(requireNotNull(hrv.heartRateBpm) - target) <= target * 0.1,
             )
         }
     }
@@ -182,12 +195,10 @@ class SleepPpgPeakDetectorTest {
         assertNotNull(full.heartRateBpm)
     }
 
-    @Test
-    fun `采样率非法时直接返回空峰列表`() {
-        val waveform = syntheticPpg(startEpochSeconds = 1_795_046_400L)
-        assertTrue(SleepPpgPeakDetector.detectPeaks(waveform, 0, params).isEmpty())
-        assertTrue(SleepPpgPeakDetector.detectPeaks(waveform, -25, params).isEmpty())
-    }
+    // ⚠⚠ **审查修复：SPC-4-05** —— 原来这里有一条「采样率非法时直接返回空峰列表」的用例，
+    //   ⇒ ⇒ 它把「**连续波形 + 采样率**」这条**遗留路径**钉成了契约
+    //   ⇒ ⇒ 但 PRD v1.67 **㉟** ② 明说「**不需要任何采样率配置**」⇒ ⇒ **该用例已删除**。
+    // ⚠ **逐峰路径**的对应契约在 `sleep/ppg/PpgPeakDecoderTest.kt` / `PpgPeakMetricsTest.kt`。
 
     // ------------------------------------------------------------------ ③ HRV 趋势
 
@@ -214,11 +225,11 @@ class SleepPpgPeakDetectorTest {
         // ⚠⚠ **趋势必须对**：波动大 ⇒ RMSSD / SDNN 都更大
         assertTrue(
             "抖动信号 RMSSD=${noisyHrv.rmssdMs} 应大于平稳信号 RMSSD=${steadyHrv.rmssdMs}",
-            noisyHrv.rmssdMs!! > steadyHrv.rmssdMs!!,
+            requireNotNull(noisyHrv.rmssdMs) > requireNotNull(steadyHrv.rmssdMs),
         )
         assertTrue(
             "抖动信号 SDNN=${noisyHrv.sdnnMs} 应大于平稳信号 SDNN=${steadyHrv.sdnnMs}",
-            noisyHrv.sdnnMs!! > steadyHrv.sdnnMs!!,
+            requireNotNull(noisyHrv.sdnnMs) > requireNotNull(steadyHrv.sdnnMs),
         )
     }
 

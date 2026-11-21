@@ -144,7 +144,7 @@ class HuaweiMaintenanceCapabilityProbeTest {
             request.copyOfRange(request.size - 8, request.size),
         )
         // ⚠ 回包解出了 service 10 的位图
-        assertEquals(3, report!!.groups[10])
+        assertEquals(3, requireNotNull(report).groups[10])
         assertEquals(true, report.caps["10.10"])
         // ⚠ **只问了一轮**（没走「无响应 ⇒ 改问官方那 26 个」的兜底）
         assertEquals(1, channel.requests.size)
@@ -165,7 +165,7 @@ class HuaweiMaintenanceCapabilityProbeTest {
 
         assertNotNull("连旧口径都拿不到了", report)
         // ⚠ **既有的 1 / 7 探针没被 service 10 弄坏**
-        assertEquals(30, report!!.groups[1])
+        assertEquals(30, requireNotNull(report).groups[1])
         assertEquals(27, report.groups[7])
         // ⚠ 而 service 10 的位图**压根没回来**（⇒ 不是「false」，是「没有」）
         assertFalse(report.groups.containsKey(10))

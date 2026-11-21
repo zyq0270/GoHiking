@@ -90,7 +90,7 @@ class HuaweiFileTransferTest {
         assertArrayEquals(hex("010f") + "sleep_state.bin".toByteArray(Charsets.UTF_8), payload)
         assertEquals(2 + 15, payload.size)
         // ⚠⚠ **TLV 自洽**：长度字段 == 值的字节数 ⇒ `HuaweiTlvCodec` 能直接解
-        val tlvs = HuaweiTlvCodec.parse(payload)!!
+        val tlvs = requireNotNull(HuaweiTlvCodec.parse(payload))
         assertEquals(1, tlvs.size)
         assertEquals(0x01, tlvs[0].tag)
         assertArrayEquals("sleep_state.bin".toByteArray(Charsets.UTF_8), tlvs[0].value)
@@ -260,7 +260,7 @@ class HuaweiFileTransferTest {
 
     @Test
     fun `0x0A02 的回包能解出传输参数`() {
-        val params = HuaweiFileTransfer.parseTransferParams(paramsResponse())!!
+        val params = requireNotNull(HuaweiFileTransfer.parseTransferParams(paramsResponse()))
 
         assertEquals("1.0", params.protocolVersion)
         assertEquals(true, params.resumeSupported)
@@ -274,26 +274,30 @@ class HuaweiFileTransferTest {
     @Test
     fun `最大申请大小为 0 时按官方的 732 算`() {
         // ⚠⚠ 官方 `muw.java:223-227`：`if (iC == 0) { this.y = 732; }`
-        val params = HuaweiFileTransfer.parseTransferParams(
-            HuaweiTlvCodec.build(
-                listOf(
-                    HuaweiTlv(0x01, "1.0".toByteArray(Charsets.UTF_8)),
-                    HuaweiTlv(0x04, hex("00000000")),
+        val params = requireNotNull(
+            HuaweiFileTransfer.parseTransferParams(
+                HuaweiTlvCodec.build(
+                    listOf(
+                        HuaweiTlv(0x01, "1.0".toByteArray(Charsets.UTF_8)),
+                        HuaweiTlv(0x04, hex("00000000")),
+                    ),
                 ),
             ),
-        )!!
+        )
 
         assertEquals(732, params.maxApplySize)
         // ⚠ **回包里根本没有这个 TLV**（读出来也是 0）⇒ 同样按 732
-        val missing = HuaweiFileTransfer.parseTransferParams(
-            HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, "1.0".toByteArray(Charsets.UTF_8)))),
-        )!!
+        val missing = requireNotNull(
+            HuaweiFileTransfer.parseTransferParams(
+                HuaweiTlvCodec.build(listOf(HuaweiTlv(0x01, "1.0".toByteArray(Charsets.UTF_8)))),
+            ),
+        )
         assertEquals(732, missing.maxApplySize)
     }
 
     @Test
     fun `0x0A03 的回包能解出总大小与 CRC`() {
-        val info = HuaweiFileTransfer.parseFileInfo(fileInfoResponse(size = 123456L, crc = 0x12345678L))!!
+        val info = requireNotNull(HuaweiFileTransfer.parseFileInfo(fileInfoResponse(size = 123456L, crc = 0x12345678L)))
 
         // ⭐ **size > 0 就是「表里有睡眠文件」的铁证**
         assertEquals(123456L, info.totalSize)
@@ -302,12 +306,12 @@ class HuaweiFileTransferTest {
 
     @Test
     fun `0x0A04 的 ack 能解出错误码与偏移`() {
-        val ack = HuaweiFileTransfer.parseBlockAck(hex("000186a000001000"))!!
+        val ack = requireNotNull(HuaweiFileTransfer.parseBlockAck(hex("000186a000001000")))
 
         assertEquals(100000, ack.errorCode)
         assertEquals(4096L, ack.applyOffset)
         // ⚠ 只有 4 字节 ⇒ 只有错误码（偏移没有）
-        val short = HuaweiFileTransfer.parseBlockAck(hex("000186a0"))!!
+        val short = requireNotNull(HuaweiFileTransfer.parseBlockAck(hex("000186a0")))
         assertEquals(100000, short.errorCode)
         assertNull(short.applyOffset)
     }
@@ -329,7 +333,7 @@ class HuaweiFileTransferTest {
 
     @Test
     fun `0x0A05 的分片能解出序号与数据`() {
-        val chunk = HuaweiFileTransfer.parseChunk(hex("03aabbcc"))!!
+        val chunk = requireNotNull(HuaweiFileTransfer.parseChunk(hex("03aabbcc")))
 
         assertEquals(3, chunk.index)
         assertArrayEquals(hex("aabbcc"), chunk.data)
@@ -342,27 +346,32 @@ class HuaweiFileTransferTest {
         // ⚠⚠ 官方 `nbs.java:306-315`：`index` 在**第 3 个字节**（前面有 2 个字节的头）
         //   ⇒ ⇒ **两种布局都得能解**（我们这层剥没剥帧头 ⇒ 靠真机日志定死）
         // ① 带头：`0a05` + index + 数据
-        val withHeader = HuaweiFileTransfer.parseChunk(hex("0a05") + hex("07") + hex("aabb"))!!
+        val withHeader = requireNotNull(HuaweiFileTransfer.parseChunk(hex("0a05") + hex("07") + hex("aabb")))
         assertEquals(7, withHeader.index)
         assertArrayEquals(hex("aabb"), withHeader.data)
         // ② 不带头：index + 数据
-        val withoutHeader = HuaweiFileTransfer.parseChunk(hex("07aabb"))!!
+        val withoutHeader = requireNotNull(HuaweiFileTransfer.parseChunk(hex("07aabb")))
         assertEquals(7, withoutHeader.index)
         assertArrayEquals(hex("aabb"), withoutHeader.data)
         // ⚠ **给了期望长度**时按长度交叉校验（`N + 1` = 不带头；`N + 3` = 带头）
         assertEquals(
             7,
-            HuaweiFileTransfer.parseChunk(hex("0a05") + hex("07") + hex("aabb"), expectedDataLength = 2)!!.index,
+            requireNotNull(
+                HuaweiFileTransfer.parseChunk(
+                    hex("0a05") + hex("07") + hex("aabb"),
+                    expectedDataLength = 2,
+                ),
+            ).index,
         )
         assertEquals(
             7,
-            HuaweiFileTransfer.parseChunk(hex("07aabb"), expectedDataLength = 2)!!.index,
+            requireNotNull(HuaweiFileTransfer.parseChunk(hex("07aabb"), expectedDataLength = 2)).index,
         )
         // ⚠⚠ **首字节看起来不像 index 也不能崩**（只解出「看着最像」的那份）
-        val weird = HuaweiFileTransfer.parseChunk(hex("ff00"))!!
+        val weird = requireNotNull(HuaweiFileTransfer.parseChunk(hex("ff00")))
         assertEquals(0xFF, weird.index)
         // ⚠ 只有一个字节 ⇒ 只有 index、没有数据 ⇒ **不崩**（官方 `nbs.java:308` 也认这种）
-        val onlyIndex = HuaweiFileTransfer.parseChunk(hex("0a"))!!
+        val onlyIndex = requireNotNull(HuaweiFileTransfer.parseChunk(hex("0a")))
         assertEquals(0x0A, onlyIndex.index)
         assertEquals(0, onlyIndex.data.size)
         // ⚠ 两个字节 ⇒ 判读不出来 ⇒ **不崩**（index + 1 字节数据）
@@ -537,18 +546,18 @@ class HuaweiFileTransferTest {
         // ⚠⚠ **0x0A05 的原始载荷必须打出来**（官方说 index 在第 3 个字节 ⇒ 靠日志定死）
         val chunkLine = capture.lines.firstOrNull { it.contains("rx cmd=0a05") }
         assertNotNull("缺少 0x0A05 的回包日志：" + capture.lines.toString(), chunkLine)
-        assertTrue(chunkLine!!.contains("raw="))
+        assertTrue(requireNotNull(chunkLine).contains("raw="))
         assertTrue(chunkLine.contains("idx="))
         assertTrue(chunkLine.contains("len="))
         // ⚠⚠ **0x0A02 的协议版本 + 「带不带 offset」一眼可核**
         val paramLine = capture.lines.firstOrNull { it.contains("rx cmd=0a02") }
         assertNotNull("缺少 0x0A02 的回包日志：" + capture.lines.toString(), paramLine)
-        assertTrue(paramLine!!.contains("proto=1.0"))
+        assertTrue(requireNotNull(paramLine).contains("proto=1.0"))
         assertTrue(paramLine.contains("带offset=true"))
         // ⚠ **0x0A04 的请求也要打出「带不带 offset」**
         val blockLine = capture.lines.firstOrNull { it.contains("tx cmd=0a04") }
         assertNotNull("缺少 0x0A04 的请求日志：" + capture.lines.toString(), blockLine)
-        assertTrue(blockLine!!.contains("带offset=true"))
+        assertTrue(requireNotNull(blockLine).contains("带offset=true"))
     }
 
     @Test
@@ -647,7 +656,7 @@ class HuaweiFileTransferTest {
         val result = session.fetchFileChunks(HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE)
 
         assertNotNull(result.outputPath)
-        val written = File(result.outputPath!!)
+        val written = File(requireNotNull(result.outputPath))
         assertTrue(written.exists())
         // ⚠⚠ **逐字节一致**（要跟官方 App 的 `CoreSleepLog/sleep_state.bin` 对拍）
         assertArrayEquals(fileBytes, written.readBytes())

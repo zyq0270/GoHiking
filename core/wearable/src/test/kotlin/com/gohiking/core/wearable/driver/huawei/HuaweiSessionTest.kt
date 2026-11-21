@@ -51,7 +51,17 @@ class HuaweiSessionTest {
         val session = session(UnknownCommandChannel())
 
         assertEquals("huawei-watch", session.vendorId)
-        assertEquals("huawei-watch", session.device.deviceId.let { session.vendorId })
+        // 审查修复：STD-2-13 —— 原断言
+        //   `assertEquals("huawei-watch", session.device.deviceId.let { session.vendorId })`
+        //   是**恒真断言**（右侧就是被断言的值本身）⇒ ⇒ 改成有意义的断言：
+        //   ① 会话的 vendorId **等于驱动的唯一口径常量**（不是某个字面量）；
+        //   ② 设备记录里的 vendorId 字段**是 null**（⇒ vendorId 由驱动给，不由设备记录带）。
+        assertEquals(
+            "vendorId 的唯一口径是驱动的常量",
+            HuaweiHealthDriver.VENDOR_ID,
+            session.vendorId,
+        )
+        assertNull("设备记录里没有 vendorId（由驱动提供）", session.device.vendorId)
     }
 
     @Test

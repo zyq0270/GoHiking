@@ -4,14 +4,12 @@ import com.gohiking.core.wearable.domain.BondedDeviceKind
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.DeviceReason
-import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.driver.bt.BondedDeviceMeta
 import com.gohiking.core.wearable.driver.bt.BondedDeviceSource
 import com.gohiking.core.wearable.driver.bt.BondedListing
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -228,8 +226,18 @@ class HealthDriverRegistryTest {
     @Test
     fun `双模设备两组都试`() = runTest {
         val order = mutableListOf<String>()
-        val gatt = StubDriver(vendorId = "g", transport = DeviceTransport.GATT, failure = DeviceReason.UNSUPPORTED, order = order)
-        val rfcomm = StubDriver(vendorId = "r", transport = DeviceTransport.RFCOMM, failure = DeviceReason.UNSUPPORTED, order = order)
+        val gatt = StubDriver(
+            vendorId = "g",
+            transport = DeviceTransport.GATT,
+            failure = DeviceReason.UNSUPPORTED,
+            order = order,
+        )
+        val rfcomm = StubDriver(
+            vendorId = "r",
+            transport = DeviceTransport.RFCOMM,
+            failure = DeviceReason.UNSUPPORTED,
+            order = order,
+        )
         val registry = registryOf(gatt, rfcomm, kind = BondedDeviceKind.DUAL)
 
         expectFailure { registry.connect(device(vendorId = null)) }
@@ -241,8 +249,18 @@ class HealthDriverRegistryTest {
     @Test
     fun `类型未知时两组都试`() = runTest {
         val order = mutableListOf<String>()
-        val gatt = StubDriver(vendorId = "g", transport = DeviceTransport.GATT, failure = DeviceReason.UNSUPPORTED, order = order)
-        val rfcomm = StubDriver(vendorId = "r", transport = DeviceTransport.RFCOMM, failure = DeviceReason.UNSUPPORTED, order = order)
+        val gatt = StubDriver(
+            vendorId = "g",
+            transport = DeviceTransport.GATT,
+            failure = DeviceReason.UNSUPPORTED,
+            order = order,
+        )
+        val rfcomm = StubDriver(
+            vendorId = "r",
+            transport = DeviceTransport.RFCOMM,
+            failure = DeviceReason.UNSUPPORTED,
+            order = order,
+        )
         val registry = registryOf(gatt, rfcomm, kind = BondedDeviceKind.UNKNOWN)
 
         expectFailure { registry.connect(device(vendorId = null)) }

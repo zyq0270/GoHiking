@@ -165,7 +165,7 @@ class HuaweiFileTransferFlowSwitchTest {
         val line = capture.lines.firstOrNull { it.contains("wearable.huawei.file 流程：") }
         assertNotNull("缺少流程日志：" + capture.lines.toString(), line)
         assertTrue(
-            "流程日志没写清开关状态：" + line!!,
+            "流程日志没写清开关状态：" + requireNotNull(line),
             line.contains("0x0A02 → 0x0A03 → 0x0A04 → 0x0A05 → 0x0A06（文件名命令=关）"),
         )
         // ⚠ **不发 `0x0A01`** ⇒ 连「tx cmd=0a01」都不该有

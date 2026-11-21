@@ -8,7 +8,6 @@ import com.gohiking.core.wearable.domain.SleepNight
 import com.gohiking.core.wearable.domain.SleepNights
 import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.driver.jring.JringHealthDriver
-import java.time.LocalDate
 import timber.log.Timber
 
 /**
@@ -138,30 +137,29 @@ class RingSleepAccumulator(
      * - ⇒ ⇒ 落库 / 展示 / 融合**一律**走 [accumulateNights]（**多夜**）；
      * - ⇒ ⇒ 本方法只留给「只要一个夜的视图」的场合（标定台 / 单测）。
      *
+     * ## ⚠⚠ **不产出空夜**（审查修复：SPC-3-07）
+     *
+     * - ⚠ **没有有效分钟 ⇒ 返回 `null`**（**没有「一夜」可言** ⇒ 不造一个空夜出来）
+     *   ⇒ 与 D-125 ②「**空夜直接丢弃**」/ PRD §6.11.7 ③「没有有效区间的夜不落库」一致；
+     * - ⚠ **为什么不能返回空夜**：空夜 = 往库里塞**永远读不出来的死行**
+     *   （区间读法 `nightsOverlapping` 永远命中不到它）⇒ ⇒ 界面读不到、库里占着行数；
+     * - ⚠ 之前这里会造一个「入睡 / 醒来为 null、总时长 0」的**空夜**（`EMPTY_LOCAL_DATE`
+     *   哨兵）⇒ ⇒ 那个哨兵**已删除**（**没有归属日可言** ⇒ 不该用一个假日期占位）。
+     *
      * @param frames 逐分钟帧（⚠ **可以乱序 / 可以有缺口** ⇒ 内部会排序并按缺口断开）。
      * @param deviceId 设备稳定 id（写进来源 wire 串；⚠ 可空 ⇒ 那段留空）。
      * @param sourceName 来源显示名快照（可空）。
-     * @param fallbackLocalDate **没有有效分钟**时的归属日（哨兵，见 [EMPTY_LOCAL_DATE]）。
-     * @return 一夜（⚠ **空输入 ⇒ 空夜**：入睡 / 醒来为 null、总时长 0）。
+     * @return 一夜；⚠ **没有有效分钟 ⇒ `null`**（⚠ **不产出空夜**）。
      */
     fun accumulate(
         frames: List<RingSleepFrame.Sleep>,
         deviceId: String? = null,
         sourceName: String? = null,
-        fallbackLocalDate: LocalDate = EMPTY_LOCAL_DATE,
-    ): SleepNight {
+    ): SleepNight? {
         val night = accumulateNights(frames, deviceId = deviceId, sourceName = sourceName).firstOrNull()
         if (night != null) return night
-        Timber.i(
-            "wearable.jring.sleep night day=%s 空夜（没有有效分钟）分段=0 总时长=0",
-            fallbackLocalDate,
-        )
-        return SleepNight.of(
-            localDate = fallbackLocalDate,
-            segments = emptyList(),
-            sourceId = sourceIdOf(deviceId),
-            sourceName = sourceName,
-        )
+        Timber.i("wearable.jring.sleep nights=0（没有有效分钟）⇒ 不产出空夜")
+        return null
     }
 
     /**
@@ -262,15 +260,6 @@ class RingSleepAccumulator(
         const val MAX_TZ_OFFSET_MINUTES: Int = 18 * 60
 
         // ⚠⚠ **刻意没有「默认时区偏移」**：时区一律必填注入（红线）⇒ ⇒ 不提供 UTC 兜底。
-
-        /**
-         * **空夜的归属日哨兵**（1970-01-01）。
-         *
-         * ⚠ **为什么需要它**：没有有效分钟 ⇒ **没有归属日**可言，但 [SleepNight.localDate]
-         * 不能为空 ⇒ ⇒ 用一个**一眼可辨的哨兵**（而不是偷偷用「今天」—— 那会让落库数据飘）。
-         * ⇒ ⇒ 调用方知道那天是哪天时，用 `accumulate(..., fallbackLocalDate = …)` 覆盖。
-         */
-        val EMPTY_LOCAL_DATE: LocalDate = LocalDate.ofEpochDay(0)
 
         /** 一分钟 = 60 秒。 */
         const val SECONDS_PER_MINUTE: Long = 60L

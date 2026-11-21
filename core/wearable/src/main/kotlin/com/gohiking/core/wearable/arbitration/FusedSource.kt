@@ -43,6 +43,31 @@ package com.gohiking.core.wearable.arbitration
  *   于是「汇总」会变成一条**不可翻译**的死文案 ⇒ 违反「来源名要本地化」。
  *   留空 ⇒ `toSampleSource()` 归一成 `sourceName = null` ⇒ 界面拿不到快照时
  *   **不显示那一行**（而不是显示一句生硬的英文）。
+ *
+ * ## ⚠⚠⚠ **融合身份与策略（待 DEV §9.3 登记）**（审查修复：STD-3-06）
+ *
+ * ⚠⚠ **本文件的融合源身份（[SourceKind.FUSED] + wire `FUSED|fused||median|max|min`）
+ * 与 [DefaultArbitrationRules] 的 `MAX_FUSE` / `MIN_FUSE` 策略**（连同
+ * [FusionMethod] 的取值口径）**尚未在 DEV §9.3 登记 D-nn**
+ * ⇒ ⇒ 违反 CONTRIBUTING §2 规则 3 ⇒ ⇒ **待登记**。
+ *
+ * | 决定 | 当前取值 | 来源 / 依据 | 性质 |
+ * |---|---|---|---|
+ * | 融合源类别 | [SourceKind.FUSED] | 所有者裁定 2026-11-19：「这个汇总值也算是来源的一种」 | 产品裁定 |
+ * | wire 厂商段 | `fused` | 同上（⚠ **不是**任何贡献源的厂商段） | 协议 |
+ * | wire 设备段 | 空（`null`） | 融合源**不是任何一台设备** | 协议 |
+ * | wire 通道段 = 方法名 | `median` / `max` / `min` | [FusionMethod.channel] | 协议 |
+ * | 中位数身份 `FUSED|fused||median` | [FusedSource.ID] / [REF] | ⚠ **已落库 ⇒ 一个字节都不许改** | 协议（冻结） |
+ * | 最大值身份 `FUSED|fused||max` | [FusedSource.MAX_ID] / [MAX_REF] | PRD v1.54 ①（所有者 2026-11-19 指示） | 协议 |
+ * | 最小值身份 `FUSED|fused||min` | [FusedSource.MIN_ID] / [MIN_REF] | PRD v1.54 ① | 协议 |
+ * | 三种融合方法 = **中位数 / 最大值 / 最小值** | [FusionMethod] | PRD v1.54 ① | 产品裁定 |
+ * | **绝不做算术平均**（G2） | [FusionMethod]（无 AVERAGE） | PRD §6.11.3 四条通用规则 ① | 红线 |
+ * | 融合**缺省关** | 缺省策略 = `FALLBACK`（⇒ 无 [FusionMethod]） | PRD §6.11.3 缺省规则表「融合 = 关」 | 红线 |
+ * | 融合**总闸** | [ArbitrationRule.fusionAllowed] | PRD v1.54 ① | 产品裁定 |
+ * | 融合值的来源身份 | 融合源（**不是**贡献源） | 所有者裁定 2026-11-19 | 产品裁定 |
+ *
+ * ⚠ **登记时要写清的**：① 上面每一项的**取值与依据**；② **中位数 wire 串已冻结**
+ * （老数据一个字都不能改）；③ 「**绝不做算术平均**」与「**缺省不融合**」两条红线。
  */
 object FusedSource {
 

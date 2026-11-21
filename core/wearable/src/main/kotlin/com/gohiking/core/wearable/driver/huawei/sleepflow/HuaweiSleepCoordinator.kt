@@ -6,11 +6,13 @@ import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepAdapter
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepData
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepState
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateParseResult
+import com.gohiking.core.wearable.sleep.SleepDataParseResult
 import com.gohiking.core.wearable.sleep.SleepDiagnosticsReport
 import com.gohiking.core.wearable.sleep.SleepStageCalibration
 import com.gohiking.core.wearable.sleep.SleepStageDiagnostics
+// 审查修复：STD-3-08 睡眠输入类型下沉到公共包（huawei 侧只消费公共定义 ⇒ 断开包级循环依赖）
+import com.gohiking.core.wearable.sleep.SleepStateParseResult
+import com.gohiking.core.wearable.sleep.ppg.PpgPayloadExtractor
 
 /**
  * **协调器的输入** —— 「表侧取到的原始字节 + 换算口径 + 来源」。
@@ -113,16 +115,37 @@ class HuaweiSleepOutcome(
  * - ⇒ ⇒ `SleepStageResolver` **本协调器不调用**（它会把区间切成**分钟网格**
  *   ⇒ ⇒ 落库的分段口径就变了 ⇒ ⇒ 与「区间级」既有口径冲突 ⇒ ⇒ 不动）。
  *
+ * ## ⭐⭐ **待所有者裁定**：落库口径 = 「**区间级**」还是「**分钟级**」？
+ * （⚠ **裁定之前 ⇒ 保持现状 ⇒ 零行为变化**）
+ *
+ * - ⚠⚠ **口径冲突（尚未裁定 ⇒ 本协调器保持现状）**：
+ *   - 表侧睡眠落库的**既有口径**是「**区间级**」（⇒ 一段在睡区间 = 一条落库分段）；
+ *   - ⚠ 而通用层新入口 `com.gohiking.core.wearable.sleep.SleepStageResolver.resolveStagedNights`
+ *     产出的是「**分钟网格级**」分段（⇒ 一夜被切成若干分钟格）⇒ ⇒ **两者不是同一口径**；
+ *   - ⇒ ⇒ **谁都不能自己拍板**（⚠ 分层纪律：通用层只把入口准备好 ⇒ 口径由所有者裁定）；
+ * - ⇒ ⇒ **裁定之前**：本协调器**不调用**该入口 ⇒ ⇒ 落库分段**仍是「区间级」**
+ *   ⇒ ⇒ **零行为变化**（⚠ 本文件**不改调用**）；
+ * - ⇒ ⇒ **裁定之后**再接线（⚠ 接线会**改落库分段粒度** ⇒ ⇒ 必须由所有者明确同意）。
+ *
  * ## ⚠ 诊断表用**未标定**的标定配置
  *
  * - `SleepStageCalibration.uncalibrated()` ⇒ `score` 列全是 `-`
  *   ⇒ ⇒ **表里那四列（体动 / 心率 / RMSSD / SDNN）才是标定用的**（标量要标定后才出来）。
+ *
+ * ## ⚠⚠ **诊断表的 PPG 峰来自 `sleep_data.bin` 本身**（审查修复：SPC-1-03）
+ *
+ * - `sleep_data.bin` 里 type = 2 的 TLV 就是 **PPG 载荷** ⇒ ⇒ 经
+ *   [PpgPayloadExtractor.extractPeaks] 解压 ⇒ ⇒ **RR 间期直接可得**
+ *   ⇒ ⇒ 诊断表的 **HR / RR / RMSSD / SDNN 四列不再是恒 `-`**；
+ * - ⚠⚠ **只回灌诊断数据** ⇒ ⇒ **不判定睡眠阶段**（阶段恒 `null` 的红线**不动**）。
  *
  * ## ⚠⚠ **不做多源融合**（融合留给以后）
  *
  * - 表侧只有「表」**一个源** ⇒ ⇒ 融合没有对象；
  * - ⇒ ⇒ `SleepNightMerger` **不在这里调用**（⇒ 融合后的夜是**另一个来源**
  *   ⇒ ⇒ 落库口径会变 ⇒ ⇒ 等戒指侧接上再统一收口）。
+ *
+ * @see com.gohiking.core.wearable.sleep.SleepStageResolver 通用层阶段自算入口（⚠ **本协调器暂不调用**）
  */
 object HuaweiSleepCoordinator {
 
@@ -159,13 +182,29 @@ object HuaweiSleepCoordinator {
             emptyList()
         }
         // ⚠ **诊断表要 `sleep_data.bin`**（体动 / 心率都在里面）⇒ 缺它 ⇒ 出不了表。
+        //
+        // ⚠⚠⚠ **审查修复：SPC-1-03** —— **PPG 峰必须喂进诊断表**
+        //
+        // ⚠ **旧口径**：`ppgWaveforms = emptyList()` 且**没传** `ppgPeaks`
+        //   ⇒ ⇒ 诊断表里的 **HR / RR / RMSSD / SDNN 四列恒为 `-`**
+        //   ⇒ ⇒ PRD v1.68 ㉟「PPG 解压已完全逆向 ⇒ RR 间期直接可得 ⇒ RMSSD 可算」
+        //   **在华为链路上从未生效**（原料到手了却没进表）。
+        //
+        // ⇒ ⇒ 现在把 `sleep_data.bin` 的原始字节经 [PpgPayloadExtractor.extractPeaks]
+        //   解出的**峰列表**传进去（**只回灌诊断数据** ⇒ ⚠ **不判定睡眠阶段**）。
         val diagnostics = if (state != null && data != null) {
             SleepStageDiagnostics.buildReport(
                 state = state,
                 data = data,
                 calibration = SleepStageCalibration.uncalibrated(),
-                ppgWaveforms = emptyList(),
+                ppgPeaks = request.dataBytes
+                    // ⚠ **绝不抛异常**（协调器的契约：脏数据不许把连接搞崩）
+                    ?.let { bytes ->
+                        runCatching { PpgPayloadExtractor.extractPeaks(bytes) }.getOrDefault(emptyList())
+                    }
+                    .orEmpty(),
                 tzOffsetMinutes = request.tzOffsetMinutes,
+                ppgWaveforms = emptyList(),
             )
         } else {
             null

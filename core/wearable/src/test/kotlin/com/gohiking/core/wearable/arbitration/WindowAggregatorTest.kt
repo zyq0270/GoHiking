@@ -46,10 +46,10 @@ class WindowAggregatorTest {
         assertEquals(t0, window.windowStartMs)
         assertEquals(t0 + 60_000L, window.windowEndMs)
         // ⚠ 均值 = (70 + 80) / 2
-        assertEquals(75.0, window.value!!, 1e-9)
+        assertEquals(75.0, requireNotNull(window.value), 1e-9)
         assertEquals(2, window.sampleCount)
-        assertEquals(70.0, window.min!!, 1e-9)
-        assertEquals(80.0, window.max!!, 1e-9)
+        assertEquals(70.0, requireNotNull(window.min), 1e-9)
+        assertEquals(80.0, requireNotNull(window.max), 1e-9)
     }
 
     @Test
@@ -74,9 +74,9 @@ class WindowAggregatorTest {
         aggregator.accept(MetricClass.HEART_RATE, "src", 75.0, at(20_000))
         val window = aggregator.accept(MetricClass.HEART_RATE, "src", 80.0, at(60_000)).single()
 
-        assertEquals(75.0, window.value!!, 1e-9)
-        assertEquals(60.0, window.min!!, 1e-9)
-        assertEquals(90.0, window.max!!, 1e-9)
+        assertEquals(75.0, requireNotNull(window.value), 1e-9)
+        assertEquals(60.0, requireNotNull(window.min), 1e-9)
+        assertEquals(90.0, requireNotNull(window.max), 1e-9)
     }
 
     @Test
@@ -88,7 +88,7 @@ class WindowAggregatorTest {
         aggregator.accept(MetricClass.STEPS, "src", 160.0, at(20_000))
         val window = aggregator.accept(MetricClass.STEPS, "src", 190.0, at(60_000)).single()
 
-        assertEquals(60.0, window.value!!, 1e-9) // 30 + 30
+        assertEquals(60.0, requireNotNull(window.value), 1e-9) // 30 + 30
         // ⚠ 累计值的「最高 / 最低」没有解释力 ⇒ 不给
         assertNull(window.min)
         assertNull(window.max)
@@ -103,9 +103,69 @@ class WindowAggregatorTest {
         val w2 = aggregator.accept(MetricClass.STEPS, "src", 160.0, at(120_000)).single()
 
         // 第一段的增量 = 0（**全链路第一条样本没有基线** ⇒ 无从得知）
-        assertEquals(0.0, w1.value!!, 1e-9)
+        assertEquals(0.0, requireNotNull(w1.value), 1e-9)
         // 第二段 = 160 - 130 = 30（基线来自上一窗口 ⇒ 跨窗口延续生效）
-        assertEquals(30.0, w2.value!!, 1e-9)
+        assertEquals(30.0, requireNotNull(w2.value), 1e-9)
+    }
+
+    // 审查修复：SPC-4-02 可累加量的窗口值必须取**增量之和**（不是累计值）
+    @Test
+    fun `SUM_DELTA 对活动距离与活动卡路里同样取增量之和`() {
+        // ⚠ 规格：PRD F-WEAR-46 ④ / F-WEAR-47 ③ —— 窗口值取**增量之和**（不是累计值）
+        //   ⇒ 累计值 1000 → 1300 → 1600 ⇒ 窗口值 = 300 + 300 = 600（**不是** 1600）
+        listOf(MetricClass.DISTANCE, MetricClass.CALORIES).forEach { metric ->
+            val aggregator = WindowAggregator()
+            aggregator.accept(metric, "src", 1_000.0, at(0))
+            aggregator.accept(metric, "src", 1_300.0, at(10_000))
+            aggregator.accept(metric, "src", 1_600.0, at(20_000))
+            val window = aggregator.accept(metric, "src", 1_900.0, at(60_000)).single()
+
+            assertEquals("$metric 的窗口值必须是增量之和", 600.0, requireNotNull(window.value), 1e-9)
+            // ⚠ 累计值的「最高 / 最低」没有解释力 ⇒ 不给
+            assertNull("$metric 不给最高", window.min)
+            assertNull("$metric 不给最低", window.max)
+        }
+    }
+
+    // 审查修复：STD-4-05 D-115 ⑨「部分聚合与定稿一致」
+    @Test
+    fun `部分聚合与定稿一致 同一窗口同一批样本`() {
+        val aggregator = WindowAggregator()
+        aggregator.accept(MetricClass.HEART_RATE, "src", 60.0, at(0))
+        aggregator.accept(MetricClass.HEART_RATE, "src", 90.0, at(10_000))
+        // ⚠ 窗口内的**最后一条**样本
+        aggregator.accept(MetricClass.HEART_RATE, "src", 80.0, at(20_000))
+        val partial = requireNotNull(aggregator.currentWindow(MetricClass.HEART_RATE, "src"))
+
+        // ⚠ 下一个窗口的样本到来 ⇒ 上一窗口定稿
+        val finalized = aggregator.accept(MetricClass.HEART_RATE, "src", 70.0, at(60_000)).single()
+
+        assertEquals(
+            "同一窗口：部分聚合值必须与定稿值相等",
+            requireNotNull(finalized.value),
+            requireNotNull(partial.value),
+            1e-9,
+        )
+        assertEquals("同一窗口：样本数相等", partial.sampleCount, finalized.sampleCount)
+        assertEquals("同一窗口：起点相等", partial.windowStartMs, finalized.windowStartMs)
+        assertEquals("同一窗口：终点相等", partial.windowEndMs, finalized.windowEndMs)
+    }
+
+    @Test
+    fun `部分聚合与定稿一致 可累加量也相等`() {
+        val aggregator = WindowAggregator()
+        aggregator.accept(MetricClass.STEPS, "src", 100.0, at(0))
+        aggregator.accept(MetricClass.STEPS, "src", 130.0, at(10_000))
+        val partial = requireNotNull(aggregator.currentWindow(MetricClass.STEPS, "src"))
+
+        val finalized = aggregator.accept(MetricClass.STEPS, "src", 160.0, at(60_000)).single()
+
+        assertEquals(
+            "同一窗口：增量之和相等",
+            requireNotNull(finalized.value),
+            requireNotNull(partial.value),
+            1e-9,
+        )
     }
 
     @Test
@@ -116,7 +176,7 @@ class WindowAggregatorTest {
         val window = aggregator.accept(MetricClass.BATTERY, "src", 70.0, at(60_000)).single()
 
         // ⚠ 被定稿的是**前一个**窗口 ⇒ 取的是 75（不是下一个窗口的 70）
-        assertEquals(75.0, window.value!!, 1e-9)
+        assertEquals(75.0, requireNotNull(window.value), 1e-9)
         assertEquals(2, window.sampleCount)
     }
 
@@ -126,7 +186,7 @@ class WindowAggregatorTest {
         val out = aggregator.accept(MetricClass.SLEEP, "src", 42.0, at(0))
 
         assertEquals(1, out.size)
-        assertEquals(42.0, out.single().value!!, 1e-9)
+        assertEquals(42.0, requireNotNull(out.single().value), 1e-9)
         assertEquals(1, out.single().sampleCount)
     }
 
@@ -159,12 +219,12 @@ class WindowAggregatorTest {
         aggregator.accept(MetricClass.HEART_RATE, "srcA", 70.0, at(0))
         aggregator.accept(MetricClass.HEART_RATE, "srcB", 90.0, at(0))
 
-        val a = aggregator.currentWindow(MetricClass.HEART_RATE, "srcA")!!
-        val b = aggregator.currentWindow(MetricClass.HEART_RATE, "srcB")!!
+        val a = requireNotNull(aggregator.currentWindow(MetricClass.HEART_RATE, "srcA"))
+        val b = requireNotNull(aggregator.currentWindow(MetricClass.HEART_RATE, "srcB"))
 
         // ⚠ 绝不跨源平均（PRD F-WEAR-27）
-        assertEquals(70.0, a.value!!, 1e-9)
-        assertEquals(90.0, b.value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(a.value), 1e-9)
+        assertEquals(90.0, requireNotNull(b.value), 1e-9)
     }
 
     // ------------------------------------------------------------------ 设置
@@ -174,7 +234,10 @@ class WindowAggregatorTest {
         val settings = GranularitySettings()
 
         assertEquals(Granularity.ONE_MINUTE, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.SPORT))
-        assertEquals(Granularity.THIRTY_MINUTES, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
+        assertEquals(
+            Granularity.THIRTY_MINUTES,
+            settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT),
+        )
         assertEquals(Granularity.ONE_MINUTE, settings.granularityOf(MetricClass.STEPS, GranularityScenario.SPORT))
         assertEquals(Granularity.THIRTY_MINUTES, settings.granularityOf(MetricClass.STEPS, GranularityScenario.AMBIENT))
         // ⚠ 慢变量两套都细（它不涨存储成本）
@@ -186,14 +249,20 @@ class WindowAggregatorTest {
         var settings = GranularitySettings()
         settings = settings.withOverride(MetricClass.HEART_RATE, GranularityScenario.AMBIENT, Granularity.ONE_MINUTE)
 
-        assertEquals(Granularity.ONE_MINUTE, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
+        assertEquals(
+            Granularity.ONE_MINUTE,
+            settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT),
+        )
         assertTrue(settings.isOverridden(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
         // ⚠ 另一场景不受影响
         assertEquals(Granularity.ONE_MINUTE, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.SPORT))
         assertTrue(!settings.isOverridden(MetricClass.HEART_RATE, GranularityScenario.SPORT))
 
         settings = settings.reset(MetricClass.HEART_RATE, GranularityScenario.AMBIENT)
-        assertEquals(Granularity.THIRTY_MINUTES, settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
+        assertEquals(
+            Granularity.THIRTY_MINUTES,
+            settings.granularityOf(MetricClass.HEART_RATE, GranularityScenario.AMBIENT),
+        )
         assertTrue(!settings.isOverridden(MetricClass.HEART_RATE, GranularityScenario.AMBIENT))
     }
 
@@ -209,8 +278,8 @@ class WindowAggregatorTest {
         aggregator.accept(MetricClass.HEART_RATE, "src", 70.0, at(0))
         // ⚠ 30 秒后仍在同一个 30 分钟窗口里 ⇒ 不定稿
         assertTrue(aggregator.accept(MetricClass.HEART_RATE, "src", 80.0, at(30_000)).isEmpty())
-        val window = aggregator.currentWindow(MetricClass.HEART_RATE, "src")!!
-        assertEquals(75.0, window.value!!, 1e-9)
+        val window = requireNotNull(aggregator.currentWindow(MetricClass.HEART_RATE, "src"))
+        assertEquals(75.0, requireNotNull(window.value), 1e-9)
         assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, window.windowEndMs)
     }
 

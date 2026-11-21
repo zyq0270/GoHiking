@@ -2,11 +2,7 @@ package com.gohiking.core.wearable.sleep
 
 import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.domain.SleepStageCoverage
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepAccRecord
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepDataParseResult
-import com.gohiking.core.wearable.driver.huawei.sleep.SleepStateSegment
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +20,9 @@ import org.junit.Test
  * | 5 | **区间外的分钟不产特征** | 区间外也产 ⇒ 红 |
  * | 6 | **确定性**（同输入两次结果相同） | 用了集合迭代顺序 ⇒ 红 |
  * | 7 | **标定后能产出阶段** | 分档断了 ⇒ 红 |
+ * | 8 | ⚠ **分夜 = 时间连通分量**（不再按本地日期分组） | 改回按日期分组 ⇒ 红 |
+ * | 9 | ⚠ **空夜不产出**（D-125 ②） | 又造一个空夜 ⇒ 红 |
+ * | 10 | ⚠ **生产入口**（[SleepStageResolver.resolveStagedNights]）能打出阶段 | 入口没接线 ⇒ 红 |
  */
 class SleepStageResolverTest {
 
@@ -169,8 +168,12 @@ class SleepStageResolverTest {
     }
 
     @Test
-    fun `按本地日期分组能把不同日期的区间拆成两夜`() {
-        val resolutions = SleepStageResolver.resolveByLocalDate(
+    fun `中间有空档的两段分成两夜`() {
+        // ⚠⚠ **审查修复：STD-4-04 / SPC-4-06** —— 原来的 `resolveByLocalDate` API **已删除**
+        //   （它把「按本地日期分组 = 分夜」钉成了契约 ⇒ 与 DEV §9.3 **D-125** ②③ 矛盾：
+        //   **一个连通分量 = 一夜** ⇒ 跨午夜的一夜**不许**被切成两夜）。
+        // ⇒ ⇒ 现在改用**连通分量**口径（生产入口 [SleepStageResolver.resolveStagedNights]）。
+        val nights = SleepStageResolver.resolveStagedNights(
             segments = listOf(
                 segment(utc2310Local, utc2310Local + 1800),
                 segment(utc1630Local, utc1630Local + 1800),
@@ -181,9 +184,29 @@ class SleepStageResolverTest {
             sourceId = sourceId,
         )
 
-        assertEquals(2, resolutions.size)
-        assertEquals("2026-11-19", resolutions[0].night.localDate.toString())
-        assertEquals("2026-11-20", resolutions[1].night.localDate.toString())
+        // ⚠ 两段之间**有空档** ⇒ ⇒ 两个连通分量 ⇒ ⇒ 两夜（⚠ 这是**有意的**）
+        assertEquals(2, nights.size)
+        assertEquals("2026-11-19", nights[0].localDate.toString())
+        assertEquals("2026-11-20", nights[1].localDate.toString())
+    }
+
+    @Test
+    fun `跨午夜但连续的一段只算一夜`() {
+        // ⚠⚠ **反向验证点**：改回「按本地日期分组」⇒ 这里会被切成两夜 ⇒ **本用例必红**
+        //   （23:10 → 次日 00:30 **本地** ⇒ 跨了午夜，但**时间上连续** ⇒ 同一夜）
+        val nights = SleepStageResolver.resolveStagedNights(
+            segments = listOf(
+                segment(utc2310Local, utc2310Local + 1800),
+                segment(utc2310Local + 1800, utc2310Local + 3600),
+            ),
+            data = emptyData(),
+            calibration = SleepStageCalibration.uncalibrated(),
+            tzOffsetMinutes = tzPlus8,
+            sourceId = sourceId,
+        )
+
+        assertEquals("时间连通 ⇒ 只有一夜", 1, nights.size)
+        assertEquals("2026-11-19", nights.single().localDate.toString())
     }
 
     // ------------------------------------------------------------------ ③ 特征与段
@@ -289,8 +312,11 @@ class SleepStageResolverTest {
     }
 
     @Test
-    fun `没有区间时产出一夜但没有分段`() {
-        val resolution = SleepStageResolver.resolveNight(
+    fun `没有区间时不产出夜`() {
+        // ⚠⚠ **审查修复：SPC-4-09** —— 原用例断言「没有区间时**产出一夜**但没有分段」
+        //   ⇒ ⇒ 与「**空夜一律丢弃**」（DEV §9.3 **D-125** ② / PRD §6.11.7 ③）**方向相反**
+        //   ⇒ ⇒ 改写为「**空夜不产出**」：生产入口对空输入返回**空列表**。
+        val nights = SleepStageResolver.resolveStagedNights(
             segments = emptyList(),
             data = emptyData(),
             calibration = SleepStageCalibration.uncalibrated(),
@@ -298,10 +324,43 @@ class SleepStageResolverTest {
             sourceId = sourceId,
         )
 
-        assertTrue(resolution.night.segments.isEmpty())
-        assertTrue(resolution.features.isEmpty())
-        assertNull(resolution.night.fallAsleepAtMs)
-        assertNull(resolution.night.wakeUpAtMs)
-        assertEquals(SleepStageCoverage.NONE, resolution.night.stageCoverage)
+        assertTrue("没有区间 ⇒ 不产出任何夜", nights.isEmpty())
+    }
+
+    // ------------------------------------------------------------------ ⑥ 生产入口
+
+    @Test
+    fun `生产入口能给一夜打上阶段`() {
+        // ⚠⚠ **审查修复：SPC-3-01** —— 阶段自算链路**接上线**（此前**零生产调用方**）
+        //   ⇒ ⇒ 表侧睡眠不再永远 `stage = null`。
+        val nights = SleepStageResolver.resolveStagedNights(
+            segments = listOf(segment(utc2310Local, utc2310Local + 180)),
+            data = emptyData(),
+            calibration = calibrated(),
+            tzOffsetMinutes = tzPlus8,
+            sourceId = sourceId,
+        )
+
+        assertEquals(1, nights.size)
+        val night = nights.single()
+        assertTrue(night.segments.isNotEmpty())
+        assertEquals(SleepStageCoverage.FULL, night.stageCoverage)
+        // ⚠⚠ **永不产 REM**
+        assertTrue(night.segments.none { it.stage == SleepStage.REM })
+    }
+
+    @Test
+    fun `生产入口在未标定时阶段恒为空`() {
+        val nights = SleepStageResolver.resolveStagedNights(
+            segments = listOf(segment(utc2310Local, utc2310Local + 180)),
+            data = emptyData(),
+            calibration = SleepStageCalibration.uncalibrated(),
+            tzOffsetMinutes = tzPlus8,
+            sourceId = sourceId,
+        )
+
+        assertEquals(1, nights.size)
+        assertTrue(nights.single().segments.all { it.stage == null })
+        assertEquals(SleepStageCoverage.NONE, nights.single().stageCoverage)
     }
 }

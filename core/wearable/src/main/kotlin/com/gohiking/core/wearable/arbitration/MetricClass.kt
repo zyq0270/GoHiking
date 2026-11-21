@@ -1,13 +1,17 @@
 package com.gohiking.core.wearable.arbitration
 
 /**
- * 仲裁层的**数据类**（data-arbitration-design.md §2）。
+ * 仲裁层的**数据类**（PRD §6.11.3「数据类与候选源」+ DEV §9.3 **D-99** ①）。
  *
  * ⭐ **与 `com.gohiking.core.wearable.domain.HealthCapability` 是两件事，不复用、不修改**：
  * - 本枚举回答「**这个量归哪条仲裁规则**」（仲裁层）；
  * - `HealthCapability` 回答「**这台设备声称能报什么**」（驱动层）。
  *
  * 复用同一枚举会造出两份同名口径，违反 D-37「一个指标、一个公式、一个口径」的精神。
+ *
+ * ⚠ **出处订正**（审查修复：STD-3-07）：原注释写的「`data-arbitration-design.md` §2」
+ *   **不在本仓库** ⇒ 引用不可追溯 ⇒ 现在指向仓库内真实存在的出处：
+ *   **PRD §6.11.3**（数据类与候选源 / 缺省规则表）+ **DEV §9.3 D-99**（落地登记）。
  */
 enum class MetricClass {
     /** 心率。 */
