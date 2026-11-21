@@ -292,7 +292,9 @@ class TripDetailViewModel(
             }?.let { trip = it }
         }
         val t = trip ?: return
-        val end = t.endTime ?: points.maxOfOrNull { it.timestamp } ?: t.startTime
+        // ⚠ 审查修复：STD-4-03 —— `endTime` 非空 ⇒ 原来的 `?:` 两段是**不可达的死代码**
+        //   （detekt UnreachableCode）⇒ 简化。
+        val end = t.endTime
         // M：photosForTrip 裸调用，MediaStore 异常会直接打到全局 handler
         val photos = runCatching {
             mediaRepository.photosForTrip(

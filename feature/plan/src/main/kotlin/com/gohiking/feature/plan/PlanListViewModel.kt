@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.lifecycle.ViewModel
@@ -41,7 +42,7 @@ class PlanListViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** F-PLAN-42：重命名 */
-    fun rename(id: String, name: String) {
+    fun rename(id: String, name: String): Unit {
         viewModelScope.launch {
             val w = plannedRouteDao.withLegs(id) ?: return@launch
             if (name.isNotBlank()) {
@@ -51,7 +52,7 @@ class PlanListViewModel(
     }
 
     /** F-PLAN-42：删除（legs/waypoints 级联） */
-    fun delete(id: String) {
+    fun delete(id: String): Unit {
         viewModelScope.launch { plannedRouteDao.deleteById(id) }
     }
 
@@ -60,7 +61,7 @@ class PlanListViewModel(
      * DAO 只读：route+legs 走现有 @Transaction saveWithLegs，waypoints 走现有 insertWaypoints；
      * 新 legId 映射保证途经点重挂到副本段。名称后缀由 UI 传入本地化文案（plan_copy_suffix）。
      */
-    fun duplicate(id: String, copySuffix: String) {
+    fun duplicate(id: String, copySuffix: String): Unit {
         viewModelScope.launch {
             val w = plannedRouteDao.withLegs(id) ?: return@launch
             val srcLegs = w.legs

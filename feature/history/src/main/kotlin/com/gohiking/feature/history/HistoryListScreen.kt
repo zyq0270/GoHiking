@@ -190,10 +190,14 @@ private fun HistoryListContent(
                 .padding(horizontal = 12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                SummaryCell(stringResource(CoreR.string.hist_stat_count), state.summary.count.toString(), Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_distance), state.summary.totalDistanceText, Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_duration), state.summary.totalDurationText, Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_climb), state.summary.totalAscentText, Modifier.weight(1f))
+                SummaryCell(stringResource(CoreR.string.hist_stat_count), state.summary.count.toString(),
+                    Modifier.weight(1f))
+                SummaryCell(stringResource(CoreR.string.rec_stat_distance), state.summary.totalDistanceText,
+                    Modifier.weight(1f))
+                SummaryCell(stringResource(CoreR.string.rec_stat_duration), state.summary.totalDurationText,
+                    Modifier.weight(1f))
+                SummaryCell(stringResource(CoreR.string.rec_stat_climb), state.summary.totalAscentText,
+                    Modifier.weight(1f))
             }
         }
 
@@ -355,7 +359,8 @@ private fun HistoryListContent(
                         val isSelected = item.trip.id in state.selectedIds
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+                            color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else
+                                MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -388,7 +393,8 @@ private fun HistoryListContent(
                                                 Icons.Filled.RadioButtonUnchecked
                                             },
                                             contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                             modifier = Modifier.size(26.dp),
                                         )
                                     }

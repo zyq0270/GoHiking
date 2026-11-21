@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.compose.foundation.BorderStroke
@@ -99,7 +100,7 @@ fun PlanScreen(
     elevationRepository: ElevationRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val appContext = LocalContext.current.applicationContext
     val viewModel: PlanViewModel = viewModel(
         factory = viewModelFactory {
@@ -123,7 +124,7 @@ private fun PlanContent(
     viewModel: PlanViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -234,7 +235,7 @@ private fun PlanContent(
             aMap.setOnMarkerDragListener(object : AMap.OnMarkerDragListener {
                 override fun onMarkerDragStart(marker: Marker) = Unit
                 override fun onMarkerDrag(marker: Marker) = Unit
-                override fun onMarkerDragEnd(marker: Marker) {
+                override fun onMarkerDragEnd(marker: Marker): Unit {
                     markerTargets[marker]?.let { viewModel.onPointMoved(it, marker.position) }
                     waypointMarkers[marker]?.let { viewModel.onWaypointMoved(it, marker.position) }
                 }
@@ -261,7 +262,7 @@ private fun PlanContent(
             aMap.setOnMarkerDragListener(object : AMap.OnMarkerDragListener {
                 override fun onMarkerDragStart(marker: Marker) = Unit
                 override fun onMarkerDrag(marker: Marker) = Unit
-                override fun onMarkerDragEnd(marker: Marker) {
+                override fun onMarkerDragEnd(marker: Marker): Unit {
                     markerTargets[marker]?.let { viewModel.onPointMoved(it, marker.position) }
                 }
             })
@@ -675,7 +676,10 @@ private fun PlanContent(
                             }
                         }
                         if (state.manualSnapping) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
@@ -777,7 +781,11 @@ private fun PlanContent(
                     Button(
                         onClick = {
                             viewModel.chooseCandidate(
-                                if (state.chosenIndex >= 0) state.chosenIndex else state.highlightIndex.coerceAtLeast(0),
+                                if (state.chosenIndex >= 0) {
+                                    state.chosenIndex
+                                } else {
+                                    state.highlightIndex.coerceAtLeast(0)
+                                },
                             )
                         },
                         enabled = !state.planning && state.chosenRouteId == null,
@@ -1083,7 +1091,7 @@ private fun CandidateCard(
     onSelect: () -> Unit,
     onSave: () -> Unit,
     onClick: () -> Unit,
-) {
+): Unit {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1256,7 +1264,7 @@ private fun SegButton(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))

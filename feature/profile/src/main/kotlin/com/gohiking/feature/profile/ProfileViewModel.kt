@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.profile
 
 import androidx.lifecycle.ViewModel
@@ -68,7 +69,7 @@ class ProfileViewModel(
     }
 
     /** 改昵称（F-PROF-01）：写入本机 DataStore，界面即时生效 */
-    fun setNickname(value: String) {
+    fun setNickname(value: String): Unit {
         viewModelScope.launch {
             settingsRepository.setProfileNickname(value)
         }

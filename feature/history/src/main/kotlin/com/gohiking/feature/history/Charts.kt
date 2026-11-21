@@ -142,7 +142,8 @@ fun PaceChartCard(kmSplits: List<KmSplit>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ChartCard(title: String, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun ChartCard(title: String, modifier: Modifier = Modifier, content: @Composable
+    androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Surface(
         tonalElevation = 2.dp,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),

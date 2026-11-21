@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.compose.foundation.Canvas
@@ -85,7 +86,7 @@ fun PlanListScreen(
     onStartWithPlan: (String) -> Unit = {}, // F-PLAN-47：按此计划去走（app 层启动记录并关联该计划）
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
-) {
+): Unit {
     // L-06：导入的线路缺 name 时库里存的是中性哨兵值，这里替换成本地化文案
     val unnamedRoute = stringResource(CoreR.string.plan_unnamed_route)
     val copySuffix = stringResource(CoreR.string.plan_copy_suffix)
@@ -489,7 +490,7 @@ private fun RouteThumb(
     outbound: List<LatLngValue>,
     ret: List<LatLngValue>,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -504,7 +505,7 @@ private fun RouteThumb(
             pad = pad,
         )
         val stroke = 2.5.dp.toPx()
-        fun drawLine(pts: List<NormPoint>, color: Color, dashed: Boolean) {
+        fun drawLine(pts: List<NormPoint>, color: Color, dashed: Boolean): Unit {
             if (pts.size < 2) return
             val path = Path().apply {
                 moveTo(pts[0].x, pts[0].y)
@@ -526,7 +527,7 @@ private fun RouteThumb(
 
 /** P-07 难度标签（原型 tag.g/tag.o：绿底深绿字 / 橙底深橙字）。 */
 @Composable
-private fun DifficultyTag(diff: String) {
+private fun DifficultyTag(diff: String): Unit {
     val (bg, fg, label) = when (diff) {
         "EASY", "MODERATE" -> Triple(
             MaterialTheme.colorScheme.tertiaryContainer,

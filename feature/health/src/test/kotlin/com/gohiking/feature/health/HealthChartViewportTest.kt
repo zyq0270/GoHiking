@@ -62,7 +62,7 @@ class HealthChartViewportTest {
     private val halfHourMs: Long = 30 * 60 * 1000L
 
     /** **一格 = 32dp**（= Vico 的默认 `pointSpacing`）。 */
-    private val pointSpacingDp: Float = VICO_POINT_SPACING_DP
+    private val pointSpacingDp: Float = HealthCanvasDefaults.VICO_POINT_SPACING_DP
 
     /** **一屏多宽**（dp）—— 真机屏宽减去图表左右留白（≈ 320dp）。 */
     private val viewportWidthDp: Float = 320f
@@ -286,8 +286,8 @@ class HealthChartViewportTest {
     @Test
     fun `右边留的安全余量很小 曲线照样铺满整宽`() {
         // ⚠ 余量必须**很小** ⇒ 留太多 ⇒ 曲线右边空一截 ⇒ 用户会说「没铺满」
-        assertEquals("余量只有 4dp", 4f, CHART_RIGHT_INSET_DP, 0f)
-        assertTrue("余量远小于屏宽", CHART_RIGHT_INSET_DP < viewportWidthDp / 20f)
+        assertEquals("余量只有 4dp", 4f, HealthCanvasDefaults.CHART_RIGHT_INSET_DP, 0f)
+        assertTrue("余量远小于屏宽", HealthCanvasDefaults.CHART_RIGHT_INSET_DP < viewportWidthDp / 20f)
     }
 
     @Test

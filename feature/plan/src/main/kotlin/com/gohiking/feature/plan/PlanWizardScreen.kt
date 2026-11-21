@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.compose.foundation.BorderStroke
@@ -98,7 +99,7 @@ fun PlanWizardScreen(
     onBack: () -> Unit,
     onSaved: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val viewModel: PlanWizardViewModel = viewModel(
@@ -304,7 +305,7 @@ fun PlanWizardScreen(
         aMap.setOnMarkerDragListener(object : AMap.OnMarkerDragListener {
             override fun onMarkerDragStart(marker: Marker) = Unit
             override fun onMarkerDrag(marker: Marker) = Unit
-            override fun onMarkerDragEnd(marker: Marker) {
+            override fun onMarkerDragEnd(marker: Marker): Unit {
                 when (markerTarget.value[marker]) {
                     SelectTarget.START -> viewModel.pickStart(PlanPoint(null, marker.position))
                     SelectTarget.END -> viewModel.pickEnd(PlanPoint(null, marker.position))
@@ -388,7 +389,8 @@ fun PlanWizardScreen(
             )
             if (state.savedRouteId == null) {
                 TextButton(onClick = {
-                    viewModel.completeCheck()?.let { missing -> viewModel.setStep(missing) } ?: viewModel.setStep(WizardStep.SAVE)
+                    viewModel.completeCheck()?.let { missing -> viewModel.setStep(missing) }
+                        ?: viewModel.setStep(WizardStep.SAVE)
                 }) {
                     Text(stringResource(CoreR.string.wizard_finish), fontWeight = FontWeight.SemiBold)
                 }
@@ -453,7 +455,11 @@ fun PlanWizardScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = Color.White)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                        )
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(CoreR.string.plan_planning), color = Color.White, fontSize = 12.sp)
                     }
@@ -507,7 +513,11 @@ fun PlanWizardScreen(
                         onSearchInput = viewModel::onSearchInput,
                         onPick = viewModel::pickSuggestion,
                         onUseCurrent = viewModel::useCurrentLocation,
-                        extraAction = if (state.start != null) stringResource(CoreR.string.wizard_same_as_start) else null,
+                        extraAction = if (state.start != null) {
+                            stringResource(CoreR.string.wizard_same_as_start)
+                        } else {
+                            null
+                        },
                         onExtra = { viewModel.copyStartToEnd() },
                     )
 
@@ -579,14 +589,20 @@ private fun PointPickPanel(
     onUseCurrent: () -> Unit,
     extraAction: String?,
     onExtra: (() -> Unit)? = null,
-) {
+): Unit {
     Column {
         Text(
-            text = stringResource(if (step == WizardStep.START) CoreR.string.plan_target_start else CoreR.string.plan_target_end) +
-                " · " + (
-                    selected?.let { p ->
-                        p.name ?: String.format(java.util.Locale.ROOT, "%.5f, %.5f", p.latLng.latitude, p.latLng.longitude)
-                    } ?: stringResource(CoreR.string.plan_point_unset)
+            text = stringResource(
+                if (step == WizardStep.START) CoreR.string.plan_target_start else CoreR.string.plan_target_end,
+            ) + " · " + (
+                selected?.let { p ->
+                    p.name ?: String.format(
+                        java.util.Locale.ROOT,
+                        "%.5f, %.5f",
+                        p.latLng.latitude,
+                        p.latLng.longitude,
+                    )
+                } ?: stringResource(CoreR.string.plan_point_unset)
                 ),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
@@ -632,7 +648,12 @@ private fun PointPickPanel(
                         Column(Modifier.weight(1f)) {
                             Text(s.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                             if (s.district.isNotBlank()) {
-                                Text(s.district, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    s.district,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -661,7 +682,7 @@ private fun PointPickPanel(
 
 /** 步骤③ 面板：智能（chips）/ 手动（吸附-直线 + n/50 + 撤销/清空）+ 完成 */
 @Composable
-private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
+private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel): Unit {
     Column {
         if (state.outboundStale) {
             Text(
@@ -797,7 +818,7 @@ private fun OutboundPanel(state: WizardUiState, viewModel: PlanWizardViewModel) 
 
 /** 步骤④ 面板：原路返回 / 智能 / 手动 / 单程 */
 @Composable
-private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
+private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel): Unit {
     Column {
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -845,7 +866,11 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                 ) {
                     Text(
                         stringResource(
-                            if (state.returnCandidates.isEmpty()) CoreR.string.wizard_plan_now else CoreR.string.plan_replan,
+                            if (state.returnCandidates.isEmpty()) {
+                                CoreR.string.wizard_plan_now
+                            } else {
+                                CoreR.string.plan_replan
+                            },
                         ),
                     )
                 }
@@ -865,7 +890,13 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(
+                                        if (chosen) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                    )
                                     .clickable { viewModel.chooseReturnCandidate(i) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -873,7 +904,11 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
                                     text = candidateLabelOf(i),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    color = if (chosen) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                 )
                                 Text(
                                     text = Formatters.distanceText(state.returnCandidates[i].path.distanceM.toDouble()),
@@ -920,9 +955,14 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    if (state.returnMode == WizardReturnMode.SMART) viewModel.finishReturnSmart() else viewModel.finishReturn()
+                    if (state.returnMode == WizardReturnMode.SMART) {
+                        viewModel.finishReturnSmart()
+                    } else {
+                        viewModel.finishReturn()
+                    }
                 },
-                enabled = !state.planning && (state.returnMode != WizardReturnMode.SMART || state.returnCandidates.isNotEmpty()),
+                enabled = !state.planning &&
+                    (state.returnMode != WizardReturnMode.SMART || state.returnCandidates.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(CoreR.string.wizard_finish_return))
@@ -933,7 +973,7 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel) {
 
 /** 步骤⑤ 面板：命名 + 备注 + 汇总 + 保存 */
 @Composable
-private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSaved: () -> Unit) {
+private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSaved: () -> Unit): Unit {
     if (state.savedRouteId != null) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -1058,10 +1098,14 @@ private fun CandidateCompareCard(
     highlighted: Boolean,
     dimmed: Boolean,
     onClick: () -> Unit,
-) {
+): Unit {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
         border = if (highlighted) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .width(168.dp)
@@ -1074,7 +1118,11 @@ private fun CandidateCompareCard(
                     text = label,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    color = if (highlighted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                 )
@@ -1103,12 +1151,17 @@ private fun CandidateCompareCard(
 }
 
 @Composable
-private fun CandidateStatRow(label: String, value: String) {
+private fun CandidateStatRow(label: String, value: String): Unit {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
         Text(value, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }
@@ -1124,12 +1177,17 @@ private fun candidateDifficultyText(d: Difficulty?): String = when (d) {
 
 /** 第⑤步汇总 kv 行（标签走资源，值为真实估算或「—」）。 */
 @Composable
-private fun SummaryRow(label: String, value: String) {
+private fun SummaryRow(label: String, value: String): Unit {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
         Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import android.app.Application
@@ -16,7 +17,7 @@ import timber.log.Timber
 @HiltAndroidApp
 class GhApplication : Application() {
 
-    override fun onCreate() {
+    override fun onCreate(): Unit {
         super.onCreate()
         if (BuildConfig.DEBUG) {
             Timber.plant(GhTimberTree())

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.media
 
 import android.Manifest
@@ -135,7 +136,7 @@ fun PhotoMapScreen(
     mediaRepository: MediaRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val appContext = LocalContext.current.applicationContext
     val viewModel: PhotoMapViewModel = viewModel(
         factory = viewModelFactory {
@@ -234,7 +235,7 @@ fun PhotoMapScreen(
     var viewerIndex by remember { mutableStateOf(0) }
     val sheetState = rememberModalBottomSheetState()
 
-    fun rebuildCluster(zoom: Float) {
+    fun rebuildCluster(zoom: Float): Unit {
         val photos = state.photos ?: return
         val cellPx = with(density) { 60.dp.toPx() } // DEV §4.6：必须密度换算（审阅 D8）
         // ⚠ **聚类带上限**（2026-11-10 真机崩溃修复）：固定 60dp 网格在照片多的时候会散成
@@ -290,14 +291,19 @@ fun PhotoMapScreen(
                     var lastTarget: LatLng? = null
                     map.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
                         override fun onCameraChange(position: CameraPosition?) = Unit
-                        override fun onCameraChangeFinish(position: CameraPosition?) {
+                        override fun onCameraChangeFinish(position: CameraPosition?): Unit {
                             val zoom = position?.zoom ?: return
                             val target = position.target
                             // N-10：原条件「zoom 相同即 return」使**平移**地图后 marker 不刷新，
                             // 用户只能靠缩放逼出渲染。这里补充位移判定（约 1m 以上算移动）。
-                            val moved = target != null && lastTarget != null &&
-                                (abs(target.latitude - lastTarget!!.latitude) > 1e-5 ||
-                                    abs(target.longitude - lastTarget!!.longitude) > 1e-5)
+                            // 取局部 val 让空安全可智能转换（lastTarget 是闭包捕获的 var，不能直接 smart cast）。
+                            val prevTarget = lastTarget
+                            val moved = if (target != null && prevTarget != null) {
+                                abs(target.latitude - prevTarget.latitude) > 1e-5 ||
+                                    abs(target.longitude - prevTarget.longitude) > 1e-5
+                            } else {
+                                false
+                            }
                             if (!zoom.isNaN() && zoom == lastZoom && !moved) return
                             lastZoom = zoom
                             lastTarget = target
@@ -557,7 +563,7 @@ private fun renderMarkers(
     clusters: List<MediaClusterer.Cluster>,
     density: Float,
     context: android.content.Context,
-) {
+): Unit {
     map.clear()
     clusters.forEachIndexed { index, c ->
         val marker = map.addMarker(
@@ -582,7 +588,7 @@ private fun ClusterSheet(
     regeoClient: AmapSearchClient,
     onOpenViewer: (Int) -> Unit,
     onLocate: (MediaIndexEntity) -> Unit,
-) {
+): Unit {
     val title = if (cluster.items.size == 1) {
         stringResource(CoreR.string.photo_map_single)
     } else {
@@ -673,7 +679,7 @@ private fun MediaViewerDialog(
     photos: List<MediaIndexEntity>,
     initialIndex: Int,
     onDismiss: () -> Unit,
-) {
+): Unit {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),

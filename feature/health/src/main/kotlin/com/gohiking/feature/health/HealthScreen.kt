@@ -1,6 +1,5 @@
 package com.gohiking.feature.health
 
-import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,6 +77,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import timber.log.Timber
+import kotlin.math.max
 
 /**
  * 健康页（页面 `P-25` / 需求 `F-WEAR-36`，底部主导航第 5 个 Tab）。
@@ -105,7 +106,7 @@ import java.util.Locale
 fun HealthScreen(
     extraBottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val repository = rememberHealthRepository()
     // Hilt 不可用（Preview / 非 App 环境）⇒ 说明「暂不可用」，不崩、也不假装「一切正常但没数据」
     if (repository == null) {
@@ -132,7 +133,7 @@ private fun HealthContent(
     viewModel: HealthViewModel,
     extraBottomPadding: Dp,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val state by viewModel.state.collectAsStateWithLifecycle()
     // ⚠ **手动刷新中**（下拉指示器；PRD `F-WEAR-49` ③）
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
@@ -170,8 +171,13 @@ private fun HealthContent(
 
     val days = state.days
     // ⚠ 页数用**lambda** ⇒ 天数变化（又拉回新的一天）时页数跟着变
-    val pagerState = rememberPagerState { days.size }
+    // ⚠⚠ 审查修复：SPC-5-01：一天数据都没有时**也要有页**
+    //   ⇒ 页数**至少 1**（那一页 = 「今天」的**空**分组 ⇒ 指标全集照常列出来）
+    val pagerState = rememberPagerState { max(days.size, 1) }
     val pagerScope = rememberCoroutineScope()
+    // ⚠⚠ 审查修复：SPC-5-01 「空的今天」分组（⚠ 一天数据都没有时用）
+    //   ⇒ PRD §6.11.6 ① / D-109 ②：没有数据的项默认收起（折叠行……**不是不列**）
+    val emptyTodayGroup = remember { HealthDayGroup(day = LocalDate.now(), samples = emptyMap()) }
 
     Column(
         modifier = modifier
@@ -192,36 +198,24 @@ private fun HealthContent(
             )
         }
 
-        if (days.isEmpty()) {
-            // 一天数据都没有 ⇒ 给一个**不吓人**的降级说明，而不是画一屏「—」
-            // ⚠⚠ **这一支也要能下拉刷新**（PRD `F-WEAR-49` ①）
-            //   ⇒ 「一项数据都没有」恰恰是**最想刷新**的时候
-            //   ⚠ 下拉手势需要**一个可滚动容器**当嵌套滚动的起点 ⇒ 这里给一个纵向滚动容器。
-            HealthPullToRefresh(
+        // ⚠⚠ 审查修复：SPC-5-01 「一天数据都没有」不再另开一支
+        //   ⇒ 改为「**照样有页**」（那一页 = 「今天」的**空**分组）
+        //   ⇒ ⇒ **指标全集照常列出来**（无数据的项 ⇒ 折叠行，展开逐项写「无数据」）
+        //   ⇒ ⚠ 铁律：**不列**才是违例（PRD §6.11.6 ① / D-109 ②「不是不列」）。
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.weight(1f),
+        ) { page ->
+            DayPage(
+                group = days.getOrNull(page) ?: emptyTodayGroup,
+                display = display,
+                // ⚠⚠ **「当前选中日期」就是这一页的日期** ⇒ 睡眠按它取那一夜
+                //   （⚠ 不猜、不另存一份「选中日期」状态 ⇒ 页面与数据天然对齐）。
+                sleepFor = viewModel::sleepFor,
+                contentPadding = PaddingValues(bottom = 12.dp),
                 refreshing = refreshing,
                 onRefresh = { viewModel.refresh() },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    EmptyCurrentCard(modifier = Modifier.padding(horizontal = 18.dp))
-                }
-            }
-        } else {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f),
-            ) { page ->
-                DayPage(
-                    group = days[page],
-                    display = display,
-                    // ⚠⚠ **「当前选中日期」就是这一页的日期** ⇒ 睡眠按它取那一夜
-                    //   （⚠ 不猜、不另存一份「选中日期」状态 ⇒ 页面与数据天然对齐）。
-                    sleepFor = viewModel::sleepFor,
-                    contentPadding = PaddingValues(bottom = 12.dp),
-                    refreshing = refreshing,
-                    onRefresh = { viewModel.refresh() },
-                )
-            }
+            )
         }
     }
 }
@@ -248,7 +242,7 @@ private fun HealthPullToRefresh(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
-) {
+): Unit {
     val pullState = rememberPullToRefreshState()
     val refreshingLabel = stringResource(CoreR.string.wear_health_refreshing)
     PullToRefreshBox(
@@ -278,16 +272,16 @@ private fun HealthPullToRefresh(
 private fun HealthHeader(
     state: HealthUiState,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     Column(modifier = modifier) {
         Text(
-            text = stringResource(R.string.health_title),
+            text = stringResource(CoreR.string.health_title),
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = stringResource(R.string.health_metrics_title),
+            text = stringResource(CoreR.string.health_metrics_title),
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -320,7 +314,7 @@ private fun DateSelector(
     currentPage: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -363,16 +357,16 @@ private fun DateSelector(
 private fun dayLabelOf(day: LocalDate): String {
     val today = LocalDate.now()
     return when (ChronoUnit.DAYS.between(day, today)) {
-        0L -> stringResource(R.string.health_day_today)
-        1L -> stringResource(R.string.health_day_yesterday)
-        else -> stringResource(R.string.health_day_date, day.monthValue, day.dayOfMonth)
+        0L -> stringResource(CoreR.string.health_day_today)
+        1L -> stringResource(CoreR.string.health_day_yesterday)
+        else -> stringResource(CoreR.string.health_day_date, day.monthValue, day.dayOfMonth)
     }
 }
 
 /** 日期的**读屏文案**（完整日期，不用「今天/昨天」这种相对说法）。 */
 @Composable
 private fun dayLabelSpokenOf(day: LocalDate): String =
-    stringResource(R.string.health_day_date, day.monthValue, day.dayOfMonth)
+    stringResource(CoreR.string.health_day_date, day.monthValue, day.dayOfMonth)
 
 /**
  * **某一天**的页面内容（该天的指标 + 该天的曲线 + 无数据折叠）。
@@ -397,7 +391,7 @@ private fun DayPage(
     contentPadding: PaddingValues,
     refreshing: Boolean,
     onRefresh: () -> Unit,
-) {
+): Unit {
     // ⚠ 每项的**测量时刻**用「该天的最后一条」⇒ 历史页显示的是那天测的时刻，不是今天的
     //   ⚠ `measuredAtText` 是 @Composable ⇒ **不能**写在 `let` 里（lambda 不是组合上下文）
     val heartRateAtMs = group.lastSampleOf(HealthCapability.HEART_RATE)?.measuredAtMs
@@ -410,7 +404,7 @@ private fun DayPage(
     //   健康页有**页级图例**（颜色 → 来源名）标识数据来源 ⇒ 指标行不再写「来源：xxx」。
     //   ⚠⚠ 逐项来源**本来就不准确**（一个指标当天可能有**多个来源**的行
     //   ⇒ **一行一个来源名描述不了那张图** ⇒ 图例才是准确的）。
-    //   ⇒ 这里**不再**按指标去解析来源（[sourceOfDayValue] 在健康页 UI 上已无调用点）。
+    //   ⇒ 这里**不再**按指标去解析来源（⚠ 审查修复：SPC-5-04 已删掉那份旁路口径）。
     //   ⚠⚠⚠ **「测于 HH:mm」必须保留** —— 那是**测量时刻**（不是来源）
     //   ⇒ 用户才知道「心率 73」是**什么时候**测的（按需查询型设备取到的可能是历史读数）。
     val dayDisplay = display.copy(
@@ -428,8 +422,8 @@ private fun DayPage(
     // ⚠⚠ **指标行的值 = 时长文案**（「8 小时 49 分钟」）
     //   ⇒ ⚠ **复用组件里那一份**（[sleepDurationTextOf] ⇒ 全仓一个口径，不另写一套）
     //   ⇒ ⚠ 量词取资源（⚠ 不硬编码中文 ⇒ 切语言自动跟着变）
-    val sleepHoursLabel = stringResource(R.string.health_sleep_unit_hours)
-    val sleepMinutesLabel = stringResource(R.string.health_sleep_unit_minutes)
+    val sleepHoursLabel = stringResource(CoreR.string.health_sleep_unit_hours)
+    val sleepMinutesLabel = stringResource(CoreR.string.health_sleep_unit_minutes)
     val sleepDurationText = sleepModel?.totalSleepDurationMs?.let {
         sleepDurationTextOf(it, sleepHoursLabel, sleepMinutesLabel)
     }
@@ -438,7 +432,7 @@ private fun DayPage(
     }
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。
-    //   ⚠ 缺测处断线（value = null ⇒ Vico 不连线）；有值的点少于 [MIN_CHART_POINTS] ⇒ 不画线。
+    //   ⚠ 缺测处断线（value = null ⇒ Vico 不连线）；有值的点少于 [HealthChartDefaults.MIN_CHART_POINTS] ⇒ 不画线。
     //   ⚠⚠ **画不画曲线由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ ⇒ [chartDrawDecisionOf]）：
     //     「一条线至少要有 2 个点才画得出来」⇒ 首屏「库里还没读到」（回退到稀疏分钟样本
     //     ⇒ 每段只有 1 个点）⇒ **不画** ⇒ 也不留空白的大图框。
@@ -448,7 +442,7 @@ private fun DayPage(
                 // ⚠ **步长 = 该指标的生效颗粒度**（从落库行自带的窗口长度推导 ⇒ **与落库同一份口径**）
                 //   ⚠ **不能写死 1 分钟**：库里落的是 30 分钟窗口的聚合行 ⇒ 1 分钟网格上每个窗口行
                 //     都被 29 个 null 隔开 ⇒ 连不成线 ⇒ 用户看着就是「没图」（见 [chartStepMsOf]）。
-                val stepMs = chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS
+                val stepMs = chartStepMsOf(samples) ?: HealthChartDefaults.FALLBACK_CHART_STEP_MS
                 // ⚠⚠ **按指标分口径**（PRD `F-WEAR-44` ⑨⑩）：
                 //   - **可累加类**（步数 / 活动距离 / 活动卡路里）⇒ **当天累计**（最后一点 = 当天合计）；
                 //   - **率值类**（心率 / 血氧）⇒ **窗口均值曲线**（不累计）。
@@ -470,7 +464,7 @@ private fun DayPage(
         group.samples.mapNotNull { (capability, samples) ->
             capability.toMetricClass()?.let { metric ->
                 // ⚠ **步长 = 该指标的生效颗粒度**（与落库同一份口径 ⇒ 见 [chartStepMsOf]）
-                val stepMs = chartStepMsOf(samples) ?: FALLBACK_CHART_STEP_MS
+                val stepMs = chartStepMsOf(samples) ?: HealthChartDefaults.FALLBACK_CHART_STEP_MS
                 metric to buildChartSourceLines(
                     samples = samples,
                     metric = metric,
@@ -488,7 +482,7 @@ private fun DayPage(
         chartLinesByMetric.mapValues { (_, lines) -> chartModelDomainOf(lines) }
     }
     // ⚠⚠ **一屏多宽**（dp）—— 只用来**估算**「一屏能看几格」
-    //   ⚠ 屏幕宽 - 图表的左右留白（[CHART_HORIZONTAL_PADDING_DP]）⇒ **近似值**
+    //   ⚠ 屏幕宽 - 图表的左右留白（[HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP]）⇒ **近似值**
     //   ⇒ 诊断日志里会标「屏宽dp=…」⇒ 真机上能自己核对
     //   ⚠ `LocalConfiguration.current` 是 @Composable 读 ⇒ **不能**放进 `remember { }` 里
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -501,6 +495,7 @@ private fun DayPage(
     //   ⚠⚠⚠ **再追加「模型域 + 一屏看几格」**（2026-11-19 真机症状：「一屏看不全」）
     //     ⇒ 既有字段**一个字都不改** ⇒ 只在行尾**追加**
     //   ⚠ **别打太频繁**：曲线在 [remember] 里按 `group` **内容**缓存 ⇒ 内容不变就不重算、不重打。
+    //   ⚠ 审查修复：STD-5-02 / STD-5-12 日志走 Timber（⚠ tag 由 GhTimberTree 归一成「外层类名」）
     LaunchedEffect(chartBundles, chartModelDomains) {
         chartBundles.values.forEach { bundle ->
             // ⚠ **带上日期**：健康页能左右滑动切天 ⇒ 不带日期就分不清是哪一天算的
@@ -510,15 +505,18 @@ private fun DayPage(
                     chartViewportOf(modelDomain, viewportWidthDp.toFloat()),
                 )
             }.orEmpty()
-            Log.d(CHART_LOG_TAG, "日=${group.day} ${bundle.diagnosticLine()}$modelSuffix")
+            Timber.d("日=${group.day} ${bundle.diagnosticLine()}$modelSuffix")
         }
     }
     // ⚠⚠ **全页一个图例**（PRD `F-WEAR-44` ⑫③）：该页所有指标出现过的来源
     //   ⇒ ⚠⚠ **按「设备级」去重**（所有者 2026-11-19 真机截图：同名条目挤成一团）
     //     ⇒ 手表的心率 / 血氧 / 步数 / 距离是 4 个 channel ⇒ **归并成一条**
     //   ⇒ 颜色与各图**完全一致**（同一套下标算法 ⇒ 同一台设备跨指标同色）。
-    val legendLines = remember(chartLinesByMetric) {
-        chartLegendLinesOf(chartLinesByMetric.values.flatten())
+    // ⚠⚠ 审查修复：SPC-5-08 图例条目 = **当天该页读到的所有行**里出现过的不同 sourceId
+    //   ⇒ ⚠ 此前取「**画得出线的**」来源 ⇒ **只有单点、没有连线的来源不出现**
+    //   ⇒ ⚠ 窄于 F-WEAR-44 ⑫③ ⇒ 现在改成**从所有行**推导（见 [chartLegendLinesOfRows]）。
+    val legendLines = remember(group) {
+        chartLegendLinesOfRows(group.samples.values.flatten())
     }
     // ⚠⚠⚠ **页级颜色分配**（所有者 2026-11-19 真机反馈：「手表」与「汇总」**同色** ⇒ 分不出来）
     //   ⚠⚠ **必须在「该页出现的来源集合」上统一算**（⚠ **不是各指标各算各的**
@@ -626,8 +624,8 @@ private fun DayPage(
                                 colors = sleepColors,
                                 // ⚠ 左右留白用**同一个常量** ⇒ 与其它图左右对齐
                                 modifier = Modifier.padding(
-                                    start = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
-                                    end = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                    start = (HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                    end = (HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP / 2).dp,
                                     bottom = 8.dp,
                                 ),
                             )
@@ -635,7 +633,7 @@ private fun DayPage(
                     } else {
                         // ⚠ **该天的曲线**：只画这一天的点（所有者：图表只显示所选日期的数据）
                         //   ⚠⚠ **画不画由纯逻辑判据决定**（PRD `F-WEAR-44` ⑪ 规则 A / B ⇒ [chartDrawDecisionOf]）：
-                        //     ① 有值的点少于 [MIN_CHART_POINTS] ⇒ 不画；
+                        //     ① 有值的点少于 [HealthChartDefaults.MIN_CHART_POINTS] ⇒ 不画；
                         //     ② ⚠ **一段都没有达到 2 个点** ⇒ Vico 画不出线 ⇒ **不画**
                         //        （首屏「库里还没读到」时就是这个形态 ⇒ 回退的分钟样本碎成一片单点段）；
                         //     ③ 不画 ⇒ **整个图表 item 都不进列表** ⇒ 界面上不留空白的大图框（规则 C）。
@@ -658,8 +656,8 @@ private fun DayPage(
                                     palette = palette,
                                     // ⚠ 左右留白用**同一个常量** ⇒ 诊断日志里的「屏宽dp」估得准
                                     modifier = Modifier.padding(
-                                        start = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
-                                        end = (CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                        start = (HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP / 2).dp,
+                                        end = (HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP / 2).dp,
                                         bottom = 8.dp,
                                     ),
                                 )
@@ -706,7 +704,7 @@ private fun measuredAtText(atMs: Long): String {
     val timeText = TIME_FORMAT.format(
         Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()),
     )
-    return stringResource(R.string.health_measured_at, timeText)
+    return stringResource(CoreR.string.health_measured_at, timeText)
 }
 
 /**
@@ -717,7 +715,7 @@ private fun measuredAtText(atMs: Long): String {
  * ⇒ 用一句说明把「为什么空」讲清楚，而不是让人以为 App 坏了。
  */
 @Composable
-private fun EmptyCurrentCard(modifier: Modifier = Modifier) {
+private fun EmptyCurrentCard(modifier: Modifier = Modifier): Unit {
     Surface(
         tonalElevation = 2.dp,
         shape = RoundedCornerShape(12.dp),
@@ -725,13 +723,13 @@ private fun EmptyCurrentCard(modifier: Modifier = Modifier) {
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
-                text = stringResource(R.string.health_empty_title),
+                text = stringResource(CoreR.string.health_empty_title),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = stringResource(R.string.health_empty_hint),
+                text = stringResource(CoreR.string.health_empty_hint),
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -747,7 +745,7 @@ private fun EmptyCurrentCard(modifier: Modifier = Modifier) {
 
 /** Hilt 不可用（Preview / 非 App 环境）时的降级页：说明「暂不可用」，不画假指标。 */
 @Composable
-private fun HealthUnavailable(modifier: Modifier = Modifier) {
+private fun HealthUnavailable(modifier: Modifier = Modifier): Unit {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -756,43 +754,18 @@ private fun HealthUnavailable(modifier: Modifier = Modifier) {
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         Text(
-            text = stringResource(R.string.health_title),
+            text = stringResource(CoreR.string.health_title),
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = stringResource(R.string.health_unavailable),
+            text = stringResource(CoreR.string.health_unavailable),
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
-/**
- * 曲线的**时间步长**（毫秒）= **1 分钟**（分钟块的原始粒度）。
- *
- * ⚠ 等「按颗粒度落库」（`F-WEAR-40` / `F-WEAR-42`）接上后，曲线改读**聚合行**
- * ⇒ 步长自动跟随用户在「数据仲裁」页设的颗粒度 ⇒ 这个常量就退役了。
- */
-/**
- * **曲线步长的兜底值**（毫秒 = 1 分钟）。
- *
- * ⚠ **只用于「没有窗口信息」的样本**（老版本落下的原始行 / 实时缓冲里的原始样本）
- *   —— 它们本身就是分钟级 ⇒ 1 分钟网格才对得上。
- *
- * ⚠⚠ **不能把它当成通用步长**：库里落的是**聚合行**（默认 **30 分钟**窗口）
- *   ⇒ 用 1 分钟网格会把每个窗口行孤立成单点 ⇒ 连不成线（用户看着就是「没图」）
- *   ⇒ 实际步长走 [chartStepMsOf]（**从落库行自带的窗口长度推导** ⇒ 与落库同一份口径）。
- */
-private const val FALLBACK_CHART_STEP_MS: Long = 60_000L
-
 /** 「最近采集时间」的格式：时:分（数字中立格式，M4 i18n 校对）。 */
 private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
-
-/**
- * **曲线诊断日志的 tag**（真机 logcat 一眼看出「为什么没线」）。
- *
- * ⚠ 独立成一个 tag（不是类名）⇒ 真机上 `adb logcat -s wearable.health.chart` 就能只看这几行。
- */
-private const val CHART_LOG_TAG: String = "wearable.health.chart"

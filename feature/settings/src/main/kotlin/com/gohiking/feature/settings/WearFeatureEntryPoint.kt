@@ -4,9 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
+import com.gohiking.core.data.repository.WearDeviceDetailRepository
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.wearable.driver.bt.BluetoothLinkTracker
-import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoHub
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -17,6 +17,10 @@ import dagger.hilt.components.SingletonComponent
  *
  * `app/` 是别人的写域 ⇒ 健康设备契约由本模块自己用 `@EntryPoint` 取**接口**，
  * 取不到时返回 null（调用方优雅降级：隐藏「健康设备」入口，其余设置照常）。
+ *
+ * ⚠ 审查修复：STD-7-03 —— 此前这里还暴露了**华为专有**的 `HuaweiDeviceInfoHub`
+ *   ⇒ feature 层直接依赖了**厂商私有实现**（违反 DEV §2.1）⇒ 现在只暴露**厂商中立**的
+ *   [WearDeviceDetailRepository]（实现留在 `:core:data`）。
  */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
@@ -27,21 +31,22 @@ interface WearFeatureEntryPoint {
     /**
      * **系统蓝牙链路状态跟踪器**（设备列表分「已连接 / 离线」用）。
      *
-     * ⚠ 它是**系统事实层**（`:core:wearable` 的 `driver/bt/`），不是业务契约 ——
+     * ⚠ 它是**系统事实层**（`:core:wearable` 的 `driver/bt/`，**厂商中立**），不是业务契约 ——
      * 但放在同一入口里取，界面侧就只有一个取契约的地方。
      */
     fun bluetoothLinkTracker(): BluetoothLinkTracker
 
     /**
-     * **华为设备信息台**（型号 / 固件版本 / 序列号 / 已验证的能力）。
+     * **设备详情**（型号 / 固件版本 / 设备标识 / 已验证与声称的能力）—— **厂商中立**。
      *
-     * ⚠ **为什么需要它**（2026-11-19 真机验收第 4 条）：
-     *   驱动侧已经算出了这些（`0x0107` 的响应也解析了），但**跨模块契约里没有位置放它们**
-     *   ⇒ 界面拿不到 ⇒ 设备详情页的「型号 / 固件 / 标识 / 可用指标」全是空的。
+     * ⚠ **为什么不再是华为专有的实现类**（审查修复：STD-7-03 / SPC-7-12）：
+     *   - 厂商私有实现**不得**被 feature 直接依赖（DEV §2.1）；
+     *   - 且设备详情页必须**型号无关**（PRD §6.11「接入层厂商中立…App 侧只认能力，不认品牌」）
+     *     ⇒ 换厂商 / 戒指驱动时该页不能恒为空。
      *
-     * ⚠ 它是**桥**：只镜像驱动已经算出来的东西，**不新增任何判断**。
+     * ⚠ **拿不到就显示「未读取到」**（**不编造**型号 / 固件 / 标识）。
      */
-    fun huaweiDeviceInfoHub(): HuaweiDeviceInfoHub
+    fun wearDeviceDetailRepository(): WearDeviceDetailRepository
 }
 
 /** 设置页要用的契约。 */
@@ -49,8 +54,8 @@ internal data class WearFeature(
     val health: HealthRepository,
     val settings: SettingsRepository,
     val linkTracker: BluetoothLinkTracker,
-    /** 华为设备信息台（**可空** = 拿不到 ⇒ 界面按「未读取到」显示）。 */
-    val deviceInfoHub: HuaweiDeviceInfoHub?,
+    /** 设备详情（**可空** = 拿不到 ⇒ 界面按「未读取到」显示）。 */
+    val deviceDetail: WearDeviceDetailRepository?,
 )
 
 /** 取健康设备契约；Hilt 不可用时返回 null。 */
@@ -67,7 +72,7 @@ internal fun rememberWearFeature(): WearFeature? {
                 health = ep.healthRepository(),
                 settings = ep.settingsRepository(),
                 linkTracker = ep.bluetoothLinkTracker(),
-                deviceInfoHub = runCatching { ep.huaweiDeviceInfoHub() }.getOrNull(),
+                deviceDetail = runCatching { ep.wearDeviceDetailRepository() }.getOrNull(),
             )
         }.getOrNull()
     }

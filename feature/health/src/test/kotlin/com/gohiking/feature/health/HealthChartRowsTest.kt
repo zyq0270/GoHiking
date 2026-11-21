@@ -126,7 +126,7 @@ class HealthChartRowsTest {
     @Test
     fun `只有一个窗口行时曲线点不够三条 这是数据不足不是代码缺陷`() {
         // ⚠⚠ 真机实测：11-19 步数只有 11:00 一个窗口有数据
-        //   ⇒ 点数 < MIN_CHART_POINTS ⇒ **不画曲线**（两个点连成线没有意义，反而误导）
+        //   ⇒ 点数 < HealthChartDefaults.MIN_CHART_POINTS ⇒ **不画曲线**（两个点连成线没有意义，反而误导）
         //   ⇒ 这是**数据不足**，不是取数 / 画图的缺陷。
         val samples = listOf(windowRow(t0, 300.0))
 
@@ -136,7 +136,7 @@ class HealthChartRowsTest {
         assertEquals(1, series.size)
         assertTrue(
             "点不够 ⇒ 界面不画曲线（数据不足，不是代码缺陷）",
-            series.count { it.value != null } < MIN_CHART_POINTS,
+            series.count { it.value != null } < HealthChartDefaults.MIN_CHART_POINTS,
         )
     }
 

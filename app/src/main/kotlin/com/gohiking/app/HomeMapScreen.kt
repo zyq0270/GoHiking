@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import android.Manifest
@@ -187,7 +188,7 @@ fun MapVerifyScreen(
     bottomInset: Dp = 0.dp, // Tab 模式：底部 tabbar 高度（homebar/chip 抬升）
     /** PRD 6.7 地图类型落库回调（普通/卫星）；默认空实现，不破坏既有调用点 */
     onMapTypeChange: (String) -> Unit = {},
-) {
+): Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -247,7 +248,7 @@ fun MapVerifyScreen(
             PackageManager.PERMISSION_GRANTED
 
     /** 跳到本应用的系统设置页（用户改「大致 → 精确」只能在那里改） */
-    fun openAppSettings() {
+    fun openAppSettings(): Unit {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
         }
@@ -257,7 +258,7 @@ fun MapVerifyScreen(
 
     var showPermissionHint by remember { mutableStateOf(false) }
 
-    fun log(text: String) {
+    fun log(text: String): Unit {
         lastEvent = text
     }
 
@@ -296,7 +297,12 @@ fun MapVerifyScreen(
             }
             map.setOnPOIClickListener { poi ->
                 lastPoiAtMs = System.currentTimeMillis()
-                log(context.getString(CoreR.string.map_test_log_poi, poi.name ?: context.getString(CoreR.string.plan_poi_unnamed)))
+                log(
+                    context.getString(
+                        CoreR.string.map_test_log_poi,
+                        poi.name ?: context.getString(CoreR.string.plan_poi_unnamed),
+                    ),
+                )
                 if (lastMapClickAtMs > 0 && kotlin.math.abs(lastPoiAtMs - lastMapClickAtMs) < 600) {
                     log(context.getString(CoreR.string.map_test_log_both))
                 }
@@ -381,7 +387,7 @@ fun MapVerifyScreen(
     // 蓝点图层随页面存亡（已授权才开；记录页覆盖首页时自动随 dispose 关闭，定位让给会话）
     // 需求 1：启动即自动定位——蓝点常显 + 持续缓存最新位置 + 首个定位自动居中一次（随时知道人在哪）
     var fixCacheJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun startFixCache() {
+    fun startFixCache(): Unit {
         if (fixCacheJob?.isActive == true) return
         fixCacheJob = scope.launch {
             runCatching { locationProvider.start(1000) }
@@ -396,13 +402,13 @@ fun MapVerifyScreen(
             }
         }
     }
-    fun stopFixCache() {
+    fun stopFixCache(): Unit {
         fixCacheJob?.cancel()
         fixCacheJob = null
         runCatching { locationProvider.stop() }
     }
     /** 开蓝点 + 开始缓存定位（定位权限就绪后统一走这一处） */
-    fun enableMyLocation() {
+    fun enableMyLocation(): Unit {
         runCatching { mapView.map.isMyLocationEnabled = true }
             .onFailure { Timber.w(it, "isMyLocationEnabled 失败") }
         myLocOn = true
@@ -433,7 +439,7 @@ fun MapVerifyScreen(
     var pendingPlanId by rememberSaveable { mutableStateOf<String?>(null) } // null = 随意记录
     var pendingStartName by rememberSaveable { mutableStateOf("") }
 
-    fun doStart() {
+    fun doStart(): Unit {
         session.start(pendingStartName.trim(), plannedRouteId = pendingPlanId) // 空名 → stop() 日期时间命名（F-REC-08）
         pendingPlanId = null
         pendingStartName = ""
@@ -481,7 +487,7 @@ fun MapVerifyScreen(
         }
     }
 
-    fun launchStart(planId: String?, name: String) {
+    fun launchStart(planId: String?, name: String): Unit {
         pendingPlanId = planId
         pendingStartName = name
         if (locationGranted()) {
@@ -530,7 +536,11 @@ fun MapVerifyScreen(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            MapButton(icon = Icons.Filled.Image, contentDescriptionRes = CoreR.string.photo_map_title, onClick = onOpenPhotoMap)
+            MapButton(
+                icon = Icons.Filled.Image,
+                contentDescriptionRes = CoreR.string.photo_map_title,
+                onClick = onOpenPhotoMap,
+            )
         }
 
         // ---- P-02 右侧：图层 / 放大 / 定位 ----
@@ -614,7 +624,11 @@ fun MapVerifyScreen(
                                 CameraUpdateFactory.newLatLngZoom(LatLng(fix.lat, fix.lng), 15f),
                             )
                         } else {
-                            Toast.makeText(context, context.getString(CoreR.string.home_locate_failed), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                context.getString(CoreR.string.home_locate_failed),
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     }
                 }
@@ -796,7 +810,10 @@ fun MapVerifyScreen(
                                 subtitle = Formatters.distanceText(plan.route.totalDistanceM),
                                 badge = when {
                                     plan.route.id == defaultPlanId -> stringResource(CoreR.string.rec_start_nearest)
-                                    dist != null -> stringResource(CoreR.string.rec_start_distance, Formatters.distanceText(dist.toDouble()))
+                                    dist != null -> stringResource(
+                                        CoreR.string.rec_start_distance,
+                                        Formatters.distanceText(dist.toDouble()),
+                                    )
                                     else -> null
                                 },
                                 selected = selectedPlanId == plan.route.id,

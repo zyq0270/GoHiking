@@ -7,15 +7,14 @@ import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.HealthResult
 import com.gohiking.core.data.repository.HealthSnapshot
+import com.gohiking.core.data.repository.WearDeviceDetail
+import com.gohiking.core.data.repository.WearDeviceDetailRepository
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthDevice
 import com.gohiking.core.wearable.domain.HealthSample
-import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfo
-import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoHub
-import com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,16 +32,20 @@ import kotlinx.coroutines.launch
  * 健康设备页 / 设备详情页共用的一份设备状态（WEARABLE §9.2 / §9.4）。
  *
  * 状态**只有这一份**：三屏看的是同一个连接会话（BLE 单连接，§7.3）。
+ *
+ * ⚠ 审查修复：STD-7-03 / SPC-7-12 —— 本 ViewModel **不再依赖厂商私有实现**
+ *   （此前直接 import `com.gohiking.core.wearable.driver.huawei.HuaweiDeviceInfoHub`）
+ *   ⇒ 改为依赖**厂商中立**的 [WearDeviceDetailRepository]（实现留在 `:core:data`）。
  */
 class WearDevicesViewModel(
     private val health: HealthRepository,
     val settings: SettingsRepository,
     /**
-     * **华为设备信息台**（型号 / 固件版本 / 序列号 / 已验证的能力）。
+     * **设备详情**（型号 / 固件版本 / 序列号 / 已验证的能力）—— **厂商中立**的契约。
      *
      * ⚠ **可空** = 拿不到（老版本 App / Hilt 没装好）⇒ 界面按「未读取到」显示，**不崩**。
      */
-    private val deviceInfoHub: HuaweiDeviceInfoHub? = null,
+    private val deviceDetailRepository: WearDeviceDetailRepository? = null,
 ) : ViewModel() {
 
     val connection: StateFlow<HealthConnection> = health.connection
@@ -77,22 +81,16 @@ class WearDevicesViewModel(
     val knownDevices: StateFlow<Map<String, HealthDevice>> = _knownDevices.asStateFlow()
 
     /**
-     * **设备信息台上的内容**（华为：`0x0107` 解析出来的型号 / 固件 / 序列号 + 已验证的能力）。
+     * **这台（已登记的）设备的详情**（型号 / 固件 / 标识 / 已验证与声称的能力）。
      *
-     * ⚠ **可空实现** ⇒ 拿不到时是一份**空状态**（界面按「未读取到」显示）。
-     */
-    val deviceInfoState: StateFlow<HuaweiDeviceInfoState> =
-        deviceInfoHub?.state ?: MutableStateFlow(HuaweiDeviceInfoState())
-
-    /**
-     * **这台（已登记的）设备的 `0x0107` 信息**。
+     * ⚠ **厂商中立**（审查修复：STD-7-03 / SPC-7-12）：内容只来自**驱动实际报告出来的**东西
+     *   ⇒ 换厂商 / 没连上时，型号 / 固件 / 标识就是 **null** ⇒ 界面显示「未读取到」
+     *   ⇒ **绝不编一个型号出来**。
      *
-     * ⚠ **设备 id 对得上才用** ⇒ 换设备 / 解绑后不会显示上一台设备的信息。
-     * ⚠ **null = 没读到**（表息屏 / 没连上）⇒ 界面显示「未读取到」，**绝不编一个型号出来**。
+     * ⚠ **可空实现** ⇒ 拿不到时是一份**空状态**。
      */
-    val deviceInfo: StateFlow<HuaweiDeviceInfo?> = combine(boundDevice, deviceInfoState) { bound, info ->
-        if (bound != null && info.deviceId == bound.deviceId) info.info else null
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val deviceDetail: StateFlow<WearDeviceDetail> = deviceDetailRepository?.detail
+        ?: MutableStateFlow(WearDeviceDetail())
 
     /**
      * **这台设备「可用指标」**（见 [resolveAvailableCapabilities]）。
@@ -100,12 +98,12 @@ class WearDevicesViewModel(
      * ⚠ 三个来源取并集：契约层发布的 + 驱动会话验证过的 + 这次真收到过样本的。
      */
     val availableCapabilities: StateFlow<List<HealthCapability>> =
-        combine(boundDevice, knownDevices, history, deviceInfoState) { bound, known, samples, info ->
-            val mine = if (bound != null && info.deviceId == bound.deviceId) info else null
+        combine(boundDevice, knownDevices, history, deviceDetail) { bound, known, samples, detail ->
+            val declared = bound?.capabilities.orEmpty() +
+                bound?.let { known[it.deviceId]?.capabilities }.orEmpty()
             resolveAvailableCapabilities(
-                declared = bound?.capabilities.orEmpty() +
-                    bound?.let { known[it.deviceId]?.capabilities }.orEmpty(),
-                verified = mine?.verifiedCapabilities.orEmpty(),
+                declared = declared,
+                verified = detail.verifiedCapabilities,
                 observed = samples.keys,
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -117,9 +115,9 @@ class WearDevicesViewModel(
      *   （那里面只放**验证过**的 ⇒ 绝不谎报能力，PRD 红线）。
      */
     val claimedCapabilities: StateFlow<Set<HealthCapability>> =
-        combine(boundDevice, deviceInfoState) { bound, info ->
-            if (bound != null && info.deviceId == bound.deviceId) info.claimedCapabilities else emptySet()
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        deviceDetail
+            .map { it.claimedCapabilities }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     /** 解绑完成（一次性事件，不重放）。 */
     private val _unbindDone = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -137,7 +135,7 @@ class WearDevicesViewModel(
      * 进入设备详情页时**按需连一次**（P-23 要显示实时心率 / 血氧 / 电量，F-WEAR-04）。
      *
      * ⚠ **离屏不断连**：离开详情页不调用 `disconnect()` —— 记录进行中时记录页与详情页
-     * 共享同一个会话（BLE 单连接，WEARABLE §7.3），断掉会让记录期采集中断。
+     *   共享同一个会话（BLE 单连接，WEARABLE §7.3），断掉会让记录期采集中断。
      * ⚠ 「采集健康数据」关闭时**不连**（F-WEAR-12：关掉就不连设备）。
      */
     fun connectIfNeeded() {

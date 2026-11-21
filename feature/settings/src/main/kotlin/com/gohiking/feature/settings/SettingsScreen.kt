@@ -117,7 +117,7 @@ fun SettingsScreen(
         viewModel(
             key = "wear_devices",
             factory = viewModelFactory {
-                initializer { WearDevicesViewModel(f.health, f.settings, f.deviceInfoHub) }
+                initializer { WearDevicesViewModel(f.health, f.settings, f.deviceDetail) }
             },
         )
     }

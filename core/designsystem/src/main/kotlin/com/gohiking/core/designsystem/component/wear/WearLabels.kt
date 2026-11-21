@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.arbitration.toMetricClass
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
 import com.gohiking.core.wearable.domain.HealthCapability
@@ -91,21 +92,17 @@ fun HealthCapability.labelRes(): Int = when (this) {
     HealthCapability.UNKNOWN -> CoreR.string.wear_metric_placeholder
 }
 
-/** 健康能力的单位（**null = 无单位**；单位不在 core 写死，§9.0.2 第 9 条）。 */
+/**
+ * 健康能力的单位（**null = 无单位**；单位不在 core 写死，§9.0.2 第 9 条）。
+ *
+ * ⚠⚠ **审查修复：SPC-7-11 —— 单位映射只保留一份**（PRD `F-WEAR-36` ⑤「单位只能取资源里那一份」）。
+ * ⇒ 本函数**委托**给 [MetricClass.unitRes]（指标全集那一侧的**唯一实现**）
+ *   ⇒ 两边不可能对不上（此前是两份 `when` ⇒ 值会漂移）。
+ * ⚠ 能力 → 指标类的映射用仲裁层的 [toMetricClass]（**唯一出处**）；
+ *   `UNKNOWN` 没有对应指标类 ⇒ **无单位**（不猜）。
+ */
 @StringRes
-fun HealthCapability.unitRes(): Int? = when (this) {
-    HealthCapability.HEART_RATE -> CoreR.string.wear_unit_bpm
-    HealthCapability.SPO2 -> CoreR.string.wear_unit_percent
-    HealthCapability.BATTERY -> CoreR.string.wear_unit_percent
-    HealthCapability.TEMPERATURE -> CoreR.string.wear_unit_celsius
-    HealthCapability.STEPS -> CoreR.string.wear_unit_steps
-    HealthCapability.DISTANCE -> CoreR.string.wear_unit_meters
-    HealthCapability.CALORIES -> CoreR.string.wear_unit_kcal
-    HealthCapability.DEVICE_INFO -> null
-    HealthCapability.SLEEP -> null
-    HealthCapability.STRESS -> null
-    HealthCapability.UNKNOWN -> null
-}
+fun HealthCapability.unitRes(): Int? = toMetricClass()?.unitRes()
 
 /** 能力的单位文案（无单位的能力给空串）。 */
 @Composable

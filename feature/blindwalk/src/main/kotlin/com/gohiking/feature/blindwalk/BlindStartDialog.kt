@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import androidx.compose.foundation.layout.Arrangement
@@ -104,14 +105,14 @@ fun BlindStartDialog(
     onDismiss: () -> Unit,
     /** 把本次对话框的档位/方式回传（F-BLIND-27 接线契约）；默认空实现，向后兼容 */
     onSelection: (BlindSelection) -> Unit = {},
-) {
+): Unit {
     val scope = rememberCoroutineScope()
     var tier by remember { mutableStateOf(BlindDistanceTier.ofDistance(defaultDistanceM)) }
     var mode by remember { mutableStateOf(defaultMode) }
     var phase by remember { mutableStateOf(BlindStartPhase.IDLE) }
     var failureMessage by remember { mutableStateOf<String?>(null) }
 
-    fun launch() {
+    fun launch(): Unit {
         if (phase == BlindStartPhase.LOCATING || phase == BlindStartPhase.GENERATING) return
         phase = BlindStartPhase.LOCATING
         failureMessage = null

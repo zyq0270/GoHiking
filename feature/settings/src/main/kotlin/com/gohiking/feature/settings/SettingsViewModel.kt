@@ -219,7 +219,8 @@ class SettingsViewModel(
                     key = "alert_altitude_interval",
                     titleRes = R.string.set_alert_altitude_interval,
                     value = s.alertAltitudeIntervalM,
-                    min = if (hasBarometer) AppSettings.ALTITUDE_INTERVAL_RANGE.first else AppSettings.ALTITUDE_INTERVAL_MIN_NO_BAROMETER,
+                    min = if (hasBarometer) AppSettings.ALTITUDE_INTERVAL_RANGE.first else
+                        AppSettings.ALTITUDE_INTERVAL_MIN_NO_BAROMETER,
                     max = AppSettings.ALTITUDE_INTERVAL_RANGE.last,
                     step = AppSettings.ALTITUDE_INTERVAL_STEP,
                     suffixRes = R.string.set_unit_m,
@@ -264,7 +265,8 @@ class SettingsViewModel(
                 SettingItemUi.Select(
                     key = "unit_pace_display",
                     titleRes = R.string.set_unit_pace_display,
-                    options = listOf(OptionUi("pace", R.string.set_unit_pace), OptionUi("speed", R.string.set_unit_speed)),
+                    options = listOf(OptionUi("pace", R.string.set_unit_pace), OptionUi("speed",
+                        R.string.set_unit_speed)),
                     selected = s.unitPaceDisplay,
                 ),
             ),
@@ -276,7 +278,8 @@ class SettingsViewModel(
                 SettingItemUi.Select(
                     key = "map_type",
                     titleRes = R.string.set_map_type,
-                    options = listOf(OptionUi("normal", R.string.set_map_normal), OptionUi("satellite", R.string.set_map_satellite)),
+                    options = listOf(OptionUi("normal", R.string.set_map_normal), OptionUi("satellite",
+                        R.string.set_map_satellite)),
                     selected = s.mapType,
                 ),
                 SettingItemUi.Select(
@@ -299,7 +302,8 @@ class SettingsViewModel(
                 SettingItemUi.Select(
                     key = "io_export_crs",
                     titleRes = R.string.set_io_export_crs,
-                    options = listOf(OptionUi("GCJ-02", R.string.set_crs_gcj), OptionUi("WGS-84", R.string.set_crs_wgs)),
+                    options = listOf(OptionUi("GCJ-02", R.string.set_crs_gcj), OptionUi("WGS-84",
+                        R.string.set_crs_wgs)),
                     selected = s.ioExportCrs,
                 ),
                 SettingItemUi.Switch("io_gpx", R.string.set_io_gpx, "GPX" in s.ioExtraFormats), // F-IO-04

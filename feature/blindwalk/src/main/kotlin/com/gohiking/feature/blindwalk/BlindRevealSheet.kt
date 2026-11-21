@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import androidx.compose.foundation.layout.Arrangement
@@ -92,7 +93,7 @@ fun BlindRevealSheet(
     /** 起点坐标（GCJ-02） */
     startLat: Double? = null,
     startLng: Double? = null,
-) {
+): Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -157,7 +158,11 @@ fun BlindRevealSheet(
             }
 
             // 本次统计（2×2：距离 / 运动时长 / 爬升 / 均配速 —— F-BLIND-11）
-            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)) {
                     Row {
                         RevealStat(
@@ -249,9 +254,15 @@ fun BlindRevealSheet(
 }
 
 @Composable
-private fun RevealStat(label: String, value: String, modifier: Modifier = Modifier) {
+private fun RevealStat(label: String, value: String, modifier: Modifier = Modifier): Unit {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        Text(
+            value,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
         Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -263,7 +274,7 @@ private fun RevealMiniMap(
     targetLng: Double,
     walkedPath: List<LatLngValue>,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val target = LatLng(targetLat, targetLng)

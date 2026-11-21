@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import android.Manifest
@@ -132,7 +133,7 @@ class MainActivity : ComponentActivity() {
     private val sharedImportUris = mutableStateListOf<Uri>()
 
     /** F-I18N-11：语言在 Activity 重建（重启）时经 attachBaseContext 生效 */
-    override fun attachBaseContext(newBase: android.content.Context) {
+    override fun attachBaseContext(newBase: android.content.Context): Unit {
         val lang = readLanguageBlocking(newBase)
         super.attachBaseContext(
             if (lang == AppSettings.LANGUAGE_SYSTEM) {
@@ -147,7 +148,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?): Unit {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // 冷启动：仅首次创建时处理 SEND intent（旋转等重建 savedInstanceState != null 不重复导入）
@@ -204,13 +205,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 热启动（已在前台）收到新的 ACTION_SEND */
-    override fun onNewIntent(intent: Intent) {
+    override fun onNewIntent(intent: Intent): Unit {
         super.onNewIntent(intent)
         setIntent(intent)
         collectSharedUris(intent)
     }
 
-    private fun collectSharedUris(intent: Intent?) {
+    private fun collectSharedUris(intent: Intent?): Unit {
         if (intent == null || intent.action != Intent.ACTION_SEND) return
         val found = linkedSetOf<Uri>()
         @Suppress("DEPRECATION")
@@ -243,7 +244,7 @@ private fun Root(
     sharedImportUris: List<Uri>,
     onConsumeSharedUris: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val nav = remember { AppNavState() }
@@ -426,7 +427,7 @@ private fun Root(
         null
     }
 
-    fun startBlindWith(target: BlindTarget) {
+    fun startBlindWith(target: BlindTarget): Unit {
         session.start(name = "", plannedRouteId = null, blindContext = BlindContext.from(target))
         showBlindWalk = true
         pendingServiceStart = true
@@ -481,7 +482,7 @@ private fun Root(
         }.toTypedArray()
     }
 
-    fun startRecordingWithPlan(routeId: String) {
+    fun startRecordingWithPlan(routeId: String): Unit {
         session.start(name = "", plannedRouteId = routeId)
         nav.clear()
         pendingServiceStart = true
@@ -500,7 +501,7 @@ private fun Root(
         }
     }
 
-    fun onStartWithPlan(routeId: String) {
+    fun onStartWithPlan(routeId: String): Unit {
         if (locationGranted()) {
             startRecordingWithPlan(routeId)
         } else {
@@ -542,7 +543,7 @@ private fun Root(
 
     // ---- 返回分发：记录中退到后台，其余走显式子页栈 ----
     var lastBackPressAtMs by remember { mutableStateOf(0L) }
-    fun goBack() {
+    fun goBack(): Unit {
         if (nav.pop()) return
         if (nav.currentTab != "map") {
             nav.setTab("map")

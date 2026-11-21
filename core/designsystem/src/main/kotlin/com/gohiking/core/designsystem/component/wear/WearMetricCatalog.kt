@@ -20,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import com.gohiking.core.data.arbitration.PhoneHealthSources
+import com.gohiking.core.model.AltitudeSource
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.DataSourceId
 import com.gohiking.core.wearable.arbitration.FusedSource
@@ -31,7 +33,7 @@ import com.gohiking.core.wearable.arbitration.SourceKind
  *
  * ## 为什么清单本身不在这里
  *
- * ⚠ **「有哪些指标」只有一份口径** = 仲裁层的 [MetricClass]（13 项，已实现）。
+ * ⚠ **「有哪些指标」只有一份口径** = 仲裁层的 [MetricClass]（**15 项**，已实现）。
  * 本文件**不另写一份清单**，只给每个指标补上「界面怎么显示」的元数据：
  * 显示名 / 单位 / 图标 / 分类。
  * ⇒ 想知道界面会列出哪些指标，遍历 `MetricClass.entries` 即可（顺序 = 声明顺序 = PRD 表格顺序）。
@@ -52,7 +54,7 @@ import com.gohiking.core.wearable.arbitration.SourceKind
 /**
  * 指标分类（PRD §6.11.6 指标全集表的类别）。
  *
- * 只用于**分节标题**（让 13 项指标在长列表里可扫读），不改变指标的顺序。
+ * 只用于**分节标题**（让 15 项指标在长列表里可扫读），不改变指标的顺序。
  */
 enum class WearMetricGroup {
     /** 生理量：心率 / 血氧 / 体温 / 压力。 */
@@ -135,6 +137,10 @@ fun MetricClass.labelRes(): Int = when (this) {
  * ⚠ **只在「调用方给的是裸数值」时用这个**：海拔 / 爬升 / 配速 / 速度的取值走
  * `Formatters`（它按设置里的公制 / 英制切换拼单位，海拔会变成 ft）⇒ 这几项的单位
  * **已经在数值里**了，调用方应传 `unit = null`，否则会重复拼单位。
+ *
+ * ⚠⚠ **单位映射的唯一实现**（审查修复：SPC-7-11，PRD `F-WEAR-36` ⑤
+ * 「单位**只能取资源里那一份**」）：
+ * ⇒ 能力侧（[HealthCapability.unitRes]）**委托**给本函数 ⇒ 两边不可能漂移。
  */
 @StringRes
 fun MetricClass.unitRes(): Int? = when (this) {
@@ -180,25 +186,61 @@ fun MetricClass.metricIcon(): ImageVector = when (this) {
  * 手机传感器链的**通道标识**（= 仲裁层 `DataSourceId.channel` 的取值）。
  *
  * ⚠ 与仲裁层 `DataSourceRef.channel` 同口径（"barometer" / "step-counter" / "gps" …）。
- * ⚠ **wire 协议值**：必须与 `core/data` 的 `PhoneHealthSources.CHANNEL_*` 同值
- * （那边是数据层拼来源标识的地方；`PhoneHealthSources.VENDOR_ID` = "phone" 同理）。
+ * ⚠⚠ **审查修复：SPC-7-15 —— 值不再在本文件里抄一遍**：
+ *   **权威出处是 `core:data` 的 [PhoneHealthSources]**（数据层拼来源标识的地方）
+ *   ⇒ 这里**直接引用**它（`const val` ⇒ 编译期内联 ⇒ 运行期零依赖）
+ *   ⇒ **值漂移不可能发生**（DEV §1.1 / D-37「一份口径」）。
  * ⚠ **设备侧**的通道不用这里 —— 用仲裁层的 `MetricClass.deviceChannel`（唯一出处）。
  */
 object WearPhoneChannel {
     /** 手机气压计。 */
-    const val BAROMETER = "barometer"
+    const val BAROMETER: String = PhoneHealthSources.CHANNEL_BAROMETER
 
     /** 手机计步器。 */
-    const val STEP_COUNTER = "step-counter"
+    const val STEP_COUNTER: String = PhoneHealthSources.CHANNEL_STEP_COUNTER
 
     /** 手机 GPS。 */
-    const val GPS = "gps"
+    const val GPS: String = PhoneHealthSources.CHANNEL_GPS
 
-    /** 手机心率传感器（少数机型 / 第三方 App 链路）。 */
-    const val HEART_RATE = "heart-rate"
+    /**
+     * 手机心率传感器（少数机型 / 第三方 App 链路）。
+     *
+     * ⚠ `core:data` 的 [PhoneHealthSources] **没有**这一条（手机心率链没有进仲裁）⇒
+     *   这里**自成一档**（**不是**第二份拷贝 —— 它在对侧根本不存在）。
+     */
+    const val HEART_RATE: String = "heart-rate"
 
-    /** 手动录入（步数等由用户手填的量）。 */
-    const val MANUAL = "manual"
+    /**
+     * 手动录入（步数等由用户手填的量）。
+     *
+     * ⚠ 同上：手机侧**没有**「手动」这条传感器链 ⇒ 自成一档。
+     * ⚠ **别**把它与 `core:location` 的 `StepWire.MANUAL`（行程 `stepSource` 列的值）混为一谈：
+     *   那是**行程列**的 wire 值，这里是**来源通道**的 channel 段。
+     */
+    const val MANUAL: String = "manual"
+}
+
+/**
+ * **海拔来源**（wire 枚举）→ 手机侧的**来源通道**。
+ *
+ * ## 为什么归口在这里（审查修复：STD-7-08 / STD-7-10）
+ *
+ * ⚠ 此前记录页**按「本机有没有气压计」猜**来源名（⇒ **来源名可能说谎**，违反 CONTRIBUTING §2.6
+ *   「数据不编造」），记录详情页则**另抄一份** `"BAROMETER_FUSED"` 字面量（⇒ DEV §1.1）。
+ * ⇒ 现在**一处口径**：两边都把**真实来源**（[AltitudeSource]）过这个函数 ⇒ 结果必然一致。
+ *
+ * | 海拔来源（wire） | 含义 | 手机侧通道 |
+ * |---|---|---|
+ * | [AltitudeSource.BAROMETER_FUSED] | 气压计 + GPS 融合 | 「本机气压计」 |
+ * | [AltitudeSource.GPS_ONLY] | 纯 GPS 估算 | 「本机 GPS」 |
+ * | [AltitudeSource.MANUAL_CALIBRATED] | GPS 基准 + **用户手动校准**的偏移 | 「本机 GPS」（基准是 GPS） |
+ *
+ * ⚠ **手动校准**这一档的基准**仍是 GPS**（校准只是加了一个偏移量）⇒ 通道记 GPS
+ *   —— 与记录详情页（F-WEAR-25 落库的 `altitudeSource`）**同一口径**。
+ */
+fun altitudeSourceChannel(source: AltitudeSource): String = when (source) {
+    AltitudeSource.BAROMETER_FUSED -> WearPhoneChannel.BAROMETER
+    AltitudeSource.GPS_ONLY, AltitudeSource.MANUAL_CALIBRATED -> WearPhoneChannel.GPS
 }
 
 /**
@@ -207,13 +249,15 @@ object WearPhoneChannel {
  * 走仲裁层的 [DataSourceId] 拼装（`KIND|vendorId|deviceId|channel`）⇒
  * 与落库 / 导出用的 `sourceId` **同一个口径**，UI 显示的名字能对上数据层存的那一列。
  *
- * ⚠ `vendorId` = "phone" = `core/data` 的 `PhoneHealthSources.VENDOR_ID`（wire 协议，同值）。
+ * ⚠ `vendorId` = [PhoneHealthSources.VENDOR_ID]（**权威出处**，不再抄一份）。
  */
 fun wearPhoneSourceId(channel: String): String =
-    DataSourceId(kind = SourceKind.PHONE_SENSOR, vendorId = PHONE_VENDOR_ID, deviceId = null, channel = channel).wire
-
-/** 手机侧的厂商标识（wire 协议；与 `PhoneHealthSources.VENDOR_ID` 同值）。 */
-private const val PHONE_VENDOR_ID = "phone"
+    DataSourceId(
+        kind = SourceKind.PHONE_SENSOR,
+        vendorId = PhoneHealthSources.VENDOR_ID,
+        deviceId = null,
+        channel = channel,
+    ).wire
 
 /**
  * **手机传感器链 → 本地化显示名**的唯一映射表。

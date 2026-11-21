@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.compose.foundation.background
@@ -91,7 +92,7 @@ fun PlanDetailScreen(
     onStartWithPlan: (String) -> Unit = {}, // F-PLAN-47：按此计划去走（app 层启动记录并关联该计划）
     currentLatLng: LatLng? = null, // F-PLAN-45：当前定位（app 层传入；null 时不判偏航）
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val viewModel: PlanDetailViewModel = viewModel(
@@ -225,7 +226,7 @@ fun PlanDetailScreen(
         aMap.setOnMarkerDragListener(object : AMap.OnMarkerDragListener {
             override fun onMarkerDragStart(marker: Marker) = Unit
             override fun onMarkerDrag(marker: Marker) = Unit
-            override fun onMarkerDragEnd(marker: Marker) {
+            override fun onMarkerDragEnd(marker: Marker): Unit {
                 markerTargets[marker]?.let { target ->
                     if (target == SelectTarget.START) viewModel.moveStart(marker.position)
                     else viewModel.moveEnd(marker.position)
@@ -512,12 +513,17 @@ fun PlanDetailScreen(
 
 /** 段概要 kv 行（标签走资源，值为真实估算或「—」）。 */
 @Composable
-private fun DetailSummaryRow(label: String, value: String) {
+private fun DetailSummaryRow(label: String, value: String): Unit {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
         Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }

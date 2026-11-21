@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import android.content.Intent
@@ -109,7 +110,7 @@ internal fun rememberIoOverlays(
     var pendingBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingShareTrip by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    fun ioRun(block: suspend () -> Unit) {
+    fun ioRun(block: suspend () -> Unit): Unit {
         ioJob = scope.launch {
             ioBusy = true
             ioErrorMsg = null
@@ -131,7 +132,7 @@ internal fun rememberIoOverlays(
     }
 
     /** 导入确认：先还原媒体，再把 restoredMedia 传给事务化 executeImport（F-IO-10） */
-    fun runImport(files: List<ParsedFile>) {
+    fun runImport(files: List<ParsedFile>): Unit {
         ioRun {
             val restored = ioRepository.restoreMedia(
                 pendingImportSources,
@@ -152,7 +153,7 @@ internal fun rememberIoOverlays(
     }
 
     /** 读取 UI 冲突策略 + 落地预览（importDocs 与 ACTION_SEND 共用） */
-    suspend fun stageImport(sources: List<Pair<String, ByteArray>>, parsed: IoRepository.ImportSources) {
+    suspend fun stageImport(sources: List<Pair<String, ByteArray>>, parsed: IoRepository.ImportSources): Unit {
         importPolicy = runCatching {
             ConflictPolicy.valueOf(settingsRepository.settings.first().ioImportConflictPolicy.uppercase())
         }.getOrDefault(ConflictPolicy.SKIP)
@@ -163,7 +164,7 @@ internal fun rememberIoOverlays(
     }
 
     /** F-IO-23：从其他 App 分享进来的 Uri（冷/热启动各一次，消费后清空，不重复导入） */
-    fun onSharedUris(uris: List<Uri>) {
+    fun onSharedUris(uris: List<Uri>): Unit {
         ioRun {
             val parsed = ioRepository.parseSharedUris(resolver, uris)
             // restoreMedia 需要原始 zip 字节：SAF Uri 通常仍可读，读不到就跳过媒体还原（不崩溃）
@@ -189,7 +190,12 @@ internal fun rememberIoOverlays(
             val n = ioRepository.exportAllTrips(crs, generator, onTotal = { total ->
                 ioProgress = ImportEngine.Progress(0, total)
             }) { fileName, content ->
-                val docUri = android.provider.DocumentsContract.createDocument(resolver, treeUri, "application/json", fileName)
+                val docUri = android.provider.DocumentsContract.createDocument(
+                    resolver,
+                    treeUri,
+                    "application/json",
+                    fileName,
+                )
                     ?: userError(CoreR.string.io_error_create_file, fileName)
                 resolver.openOutputStream(docUri)?.use { content(it) }
                 done++
@@ -316,7 +322,12 @@ internal fun rememberIoOverlays(
                 generator = generator,
                 onTotal = { total -> ioProgress = ImportEngine.Progress(0, total) },
             ) { fileName, content ->
-                val docUri = android.provider.DocumentsContract.createDocument(resolver, treeUri, "application/json", fileName)
+                val docUri = android.provider.DocumentsContract.createDocument(
+                    resolver,
+                    treeUri,
+                    "application/json",
+                    fileName,
+                )
                     ?: userError(CoreR.string.io_error_create_file, fileName)
                 resolver.openOutputStream(docUri)?.use { content(it) }
                 done++
@@ -453,7 +464,9 @@ internal fun rememberIoOverlays(
                 title = { Text(stringResource(CoreR.string.io_done_title)) },
                 text = { Text(stringResource(CoreR.string.io_done, n)) },
                 confirmButton = {
-                    TextButton(onClick = { ioDoneMsg = null }) { Text(stringResource(CoreR.string.common_action_confirm)) }
+                    TextButton(onClick = { ioDoneMsg = null }) {
+                        Text(stringResource(CoreR.string.common_action_confirm))
+                    }
                 },
             )
         }

@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import com.gohiking.core.common.format.DistanceUnit
@@ -19,13 +20,13 @@ import org.junit.Test
 class BlindWalkRulesTest {
 
     @Before
-    fun setUp() {
+    fun setUp(): Unit {
         // 直线副行格式化走 DisplayUnitProvider，统一从公制起测
         DisplayUnitProvider.resetToMetric()
     }
 
     @After
-    fun tearDown() {
+    fun tearDown(): Unit {
         DisplayUnitProvider.resetToMetric()
     }
 

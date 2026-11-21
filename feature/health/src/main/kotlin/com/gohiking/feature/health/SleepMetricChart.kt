@@ -55,7 +55,7 @@ fun SleepMetricChart(
     model: SleepDayUiModel?,
     colors: SleepStageColors,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val segments = remember(model) { model?.segments.orEmpty() }
     val normalized = remember(segments) { sleepSegmentsNormalized(segments) }
     // ⚠⚠ **图例列哪几档 = 纯逻辑**（⚠ 没有阶段 ⇒ **一档都不列** ⇒ 「不可得」文案也不出现）
@@ -77,7 +77,7 @@ fun SleepMetricChart(
             val coverage = sleepStageCoverageOf(normalized)
             // ⚠⚠ **「未提供阶段」紧跟图**（⚠ 它解释的是**图里那些中性色的块** ⇒ 挨着才说得通）
             if (coverage != SleepStageCoverage.FULL) {
-                Spacer(Modifier.height(SLEEP_NOTE_GAP_DP.dp))
+                Spacer(Modifier.height(SleepMetricChartDefaults.SLEEP_NOTE_GAP_DP.dp))
                 SleepStageNote(
                     partial = coverage == SleepStageCoverage.PARTIAL,
                     colors = colors,
@@ -87,7 +87,7 @@ fun SleepMetricChart(
                 // ⚠⚠ **有阶段 ⇒ 四色图例**（⚠ 与健康页既有图例同一套规格）
                 //   ⇒ ⚠ **不可得的档置灰 + 标「不可得」**
                 //   ⇒ ⚠⚠ **只有 REM 会被置灰**（⚠ 三档永远上色 ⇒ 那一晚没有 ⇒ 图上就没有那一层）
-                Spacer(Modifier.height(SLEEP_LEGEND_GAP_DP.dp))
+                Spacer(Modifier.height(SleepMetricChartDefaults.SLEEP_LEGEND_GAP_DP.dp))
                 SleepStageLegend(
                     colors = colors,
                     stages = legendStages,
@@ -95,15 +95,10 @@ fun SleepMetricChart(
                 )
                 // ⚠⚠⚠ **「阶段为本机自算」紧跟图例**（⚠ 它解释的是**图例里那些颜色**）
                 //   ⇒ ⇒ 避免用户把阶段误认成官方 App 的数据
-                Spacer(Modifier.height(SLEEP_NOTE_GAP_DP.dp))
+                Spacer(Modifier.height(SleepMetricChartDefaults.SLEEP_NOTE_GAP_DP.dp))
                 SleepStagesComputedNote()
             }
         }
     }
 }
 
-/** 时间轴与图例之间的间距（dp）。 */
-const val SLEEP_LEGEND_GAP_DP: Int = 8
-
-/** 说明与图 / 图例之间的间距（dp）。 */
-const val SLEEP_NOTE_GAP_DP: Int = 6

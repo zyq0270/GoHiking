@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import androidx.compose.runtime.getValue
@@ -38,18 +39,18 @@ class AppNavState {
     val current: AppPage? get() = stack.lastOrNull()
 
     /** 点底部 Tab：切 Tab 并清空子页栈（用户明确要回主页面） */
-    fun selectTab(tab: String) {
+    fun selectTab(tab: String): Unit {
         currentTab = tab
         stack.clear()
     }
 
     /** 只改 Tab、不动栈（如向导保存后 pop 回 plan Tab） */
-    fun setTab(tab: String) {
+    fun setTab(tab: String): Unit {
         currentTab = tab
     }
 
     /** 压入子页；重复压同一帧直接忽略，避免连点产生两帧 */
-    fun push(page: AppPage) {
+    fun push(page: AppPage): Unit {
         if (stack.lastOrNull() != page) stack += page
     }
 
@@ -60,7 +61,7 @@ class AppNavState {
         return true
     }
 
-    fun clear() {
+    fun clear(): Unit {
         stack.clear()
     }
 }

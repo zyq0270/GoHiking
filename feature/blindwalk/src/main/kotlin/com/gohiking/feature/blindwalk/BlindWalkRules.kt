@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import com.gohiking.core.common.format.Formatters
@@ -95,7 +96,7 @@ enum class CompassRenderMode {
  * - `ABSOLUTE_BEARING` → [CompassRenderMode.ABSOLUTE_BEARING]（绝对方位角 + 文字）；
  * - `RELATIVE_HEADING` → 正常 [CompassRenderMode.RELATIVE_ARROW]；但罗盘尚未产出相对角
  *   （`relativeBearingDeg == null`，例如刚进页面还没拿到 heading）时安全降级为绝对方位角，
- *   避免对 null 做 `!!` 或凭空编造角度。
+ *   避免对 null 做强制解包或凭空编造角度。
  */
 fun compassRenderMode(
     availability: CompassAvailability,

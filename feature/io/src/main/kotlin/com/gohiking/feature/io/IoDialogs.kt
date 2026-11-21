@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.io
 
 import androidx.compose.foundation.clickable
@@ -48,7 +49,7 @@ fun IoProgressDialog(
     done: Int,
     total: Int,
     onCancel: () -> Unit,
-) {
+): Unit {
     AlertDialog(
         onDismissRequest = { /* 进度中不允许点外框关闭，走取消按钮 */ },
         title = { Text(title) },
@@ -83,7 +84,7 @@ fun ExportResultDialog(
     onDismiss: () -> Unit,
     includeGpx: Boolean = false,
     includeMedia: Boolean = false,
-) {
+): Unit {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreR.string.io_done_title)) },
@@ -116,7 +117,7 @@ fun ImportPreviewDialog(
     onDismiss: () -> Unit,
     includeGpx: Boolean = false,
     includeMedia: Boolean = false,
-) {
+): Unit {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreR.string.io_import_preview_title)) },
@@ -261,7 +262,7 @@ fun ImportReportDialog(
     onDismiss: () -> Unit,
     includeGpx: Boolean = false,
     includeMedia: Boolean = false,
-) {
+): Unit {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(CoreR.string.io_report_title)) },
@@ -318,7 +319,7 @@ fun ImportReportDialog(
  * 无标签时不渲染任何内容（与空 Row 相比不影响布局）。
  */
 @Composable
-private fun ContentNoteLine(includeGpx: Boolean, includeMedia: Boolean) {
+private fun ContentNoteLine(includeGpx: Boolean, includeMedia: Boolean): Unit {
     val flags = IoContentNote.flags(includeGpx, includeMedia)
     if (flags.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

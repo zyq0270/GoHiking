@@ -87,7 +87,7 @@ class HealthChartColorAssignmentTest {
     fun `页级分配后 手表与汇总拿到不同的颜色下标`() {
         val assignments = chartColorAssignmentsOf(
             colorKeys = listOf(watchKey, fusedKey),
-            paletteSize = WEAR_CHART_PALETTE_SIZE,
+            paletteSize = HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
         )
 
         // ⚠⚠⚠ **同页内两个来源不许同色**（真机反馈：分不出来）
@@ -99,11 +99,11 @@ class HealthChartColorAssignmentTest {
         // ⚠ 下标必须在调色板范围内（⚠ 越界 ⇒ 取色时崩溃 / 串色）
         assertTrue(
             "手表的下标越界",
-            assignments.getValue(watchKey) in 0 until WEAR_CHART_PALETTE_SIZE,
+            assignments.getValue(watchKey) in 0 until HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
         )
         assertTrue(
             "汇总的下标越界",
-            assignments.getValue(fusedKey) in 0 until WEAR_CHART_PALETTE_SIZE,
+            assignments.getValue(fusedKey) in 0 until HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
         )
     }
 
@@ -111,7 +111,7 @@ class HealthChartColorAssignmentTest {
     fun `避撞规则钉死 哈希小的保留原槽 另一个顺延到下一个空槽`() {
         val assignments = chartColorAssignmentsOf(
             colorKeys = listOf(watchKey, fusedKey),
-            paletteSize = WEAR_CHART_PALETTE_SIZE,
+            paletteSize = HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
         )
 
         // ⚠⚠ **手表哈希更小** ⇒ 它**保留自己的基础槽**（第 3 格）
@@ -122,8 +122,8 @@ class HealthChartColorAssignmentTest {
 
     @Test
     fun `确定性 同一组输入两次调用结果逐位一致`() {
-        val first = chartColorAssignmentsOf(sixKeys, WEAR_CHART_PALETTE_SIZE)
-        val second = chartColorAssignmentsOf(sixKeys, WEAR_CHART_PALETTE_SIZE)
+        val first = chartColorAssignmentsOf(sixKeys, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
+        val second = chartColorAssignmentsOf(sixKeys, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
 
         // ⚠⚠ **必须完全一致**（⇒ 跨天 / 跨页 / 重组 ⇒ 颜色不变 ⇒ 用户不用重新记颜色）
         assertEquals("两次调用必须逐位一致", first, second)
@@ -131,8 +131,8 @@ class HealthChartColorAssignmentTest {
 
     @Test
     fun `与输入顺序无关 同一组来源永远同一份分配`() {
-        val forward = chartColorAssignmentsOf(sixKeys, WEAR_CHART_PALETTE_SIZE)
-        val backward = chartColorAssignmentsOf(sixKeys.reversed(), WEAR_CHART_PALETTE_SIZE)
+        val forward = chartColorAssignmentsOf(sixKeys, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
+        val backward = chartColorAssignmentsOf(sixKeys.reversed(), HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
 
         // ⚠⚠ **集合语义**（内部按哈希排序 ⇒ 顺序无关）
         assertEquals("顺序打乱结果必须一样", forward, backward)
@@ -140,7 +140,7 @@ class HealthChartColorAssignmentTest {
 
     @Test
     fun `同一页内所有来源互不同色`() {
-        val assignments = chartColorAssignmentsOf(sixKeys, WEAR_CHART_PALETTE_SIZE)
+        val assignments = chartColorAssignmentsOf(sixKeys, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
 
         // ⚠⚠⚠ **6 个来源 + 6 种颜色 ⇒ 一个都不能撞**
         assertEquals("来源数", sixKeys.size, assignments.size)
@@ -151,25 +151,25 @@ class HealthChartColorAssignmentTest {
         )
         // ⚠ 而且**每个下标都在调色板范围内**
         assignments.forEach { (key, index) ->
-            assertTrue("$key 的下标越界", index in 0 until WEAR_CHART_PALETTE_SIZE)
+            assertTrue("$key 的下标越界", index in 0 until HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
         }
     }
 
     @Test
     fun `调色板是6色 且槽位角色数与之一致`() {
         // ⚠⚠ **调色板从 4 色加到 6 色**（⇒ 撞车概率从 1/4 降到 1/6；⚠ 再配合避撞 ⇒ 不再同色）
-        assertEquals("图表调色板 = 6 色", 6, WEAR_CHART_PALETTE_SIZE)
+        assertEquals("图表调色板 = 6 色", 6, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
         // ⚠⚠ **槽位角色数必须与调色板长度一致**（⚠ 角色多一个 ⇒ 分配表的下标会越界 ⇒ 取色串色）
         assertEquals(
             "槽位角色数必须 = 调色板长度（角色表与色板要同步改）",
-            WEAR_CHART_PALETTE_SIZE,
+            HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
             ChartColorSlot.entries.size,
         )
     }
 
     @Test
     fun `没有冲突时 保持自己的哈希槽 跨天跨页稳定`() {
-        val solo = chartColorAssignmentsOf(listOf(watchKey), WEAR_CHART_PALETTE_SIZE)
+        val solo = chartColorAssignmentsOf(listOf(watchKey), HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
 
         // ⚠⚠ **单个来源** ⇒ 必须就是它自己的哈希槽（⇒ 不因为「今天多了一个来源」就乱跳）
         assertEquals("单个来源 = 哈希槽", chartColorIndexOf(watchKey, 6), solo[watchKey])
@@ -179,14 +179,14 @@ class HealthChartColorAssignmentTest {
     fun `页级分配表优先于哈希下标 表里没有才回退`() {
         val assignments = chartColorAssignmentsOf(
             colorKeys = listOf(watchKey, fusedKey),
-            paletteSize = WEAR_CHART_PALETTE_SIZE,
+            paletteSize = HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
         )
 
         // ⚠ 表里有 ⇒ **用表里的**（⇒ 图例与图表必然一致）
         assertEquals(
             "表里有 ⇒ 用表里的",
             assignments[watchKey],
-            chartColorIndexFor(watchSourceId, assignments, WEAR_CHART_PALETTE_SIZE),
+            chartColorIndexFor(watchSourceId, assignments, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE),
         )
         // ⚠⚠ **同一台设备的另一个 channel ⇒ 同一个颜色**（跨指标同色不许被破坏）
         assertEquals(
@@ -195,7 +195,7 @@ class HealthChartColorAssignmentTest {
             chartColorIndexFor(
                 "WEARABLE|huawei-watch|HUAWEI WATCH GT 3 Pro-02D|steps",
                 assignments,
-                WEAR_CHART_PALETTE_SIZE,
+                HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE,
             ),
         )
         // ⚠ 表里没有 ⇒ **回退到哈希下标**（⚠ 不崩、也不串色）
@@ -210,8 +210,8 @@ class HealthChartColorAssignmentTest {
     fun `来源多于调色板长度时 仍然是确定的`() {
         val many = (0 until 10).map { "WEARABLE|vendor|device$it" }
 
-        val first = chartColorAssignmentsOf(many, WEAR_CHART_PALETTE_SIZE)
-        val second = chartColorAssignmentsOf(many, WEAR_CHART_PALETTE_SIZE)
+        val first = chartColorAssignmentsOf(many, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
+        val second = chartColorAssignmentsOf(many, HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE)
 
         // ⚠⚠ **颜色不够分时**（⚠ 现实中不会发生 ⇒ 但绝不能崩、也不能每次刷新都换颜色）
         assertEquals("来源多于颜色数时也必须确定", first, second)
@@ -226,7 +226,7 @@ class HealthChartColorAssignmentTest {
         )
         assertTrue(
             "空来源集合 ⇒ 空表",
-            chartColorAssignmentsOf(emptyList(), WEAR_CHART_PALETTE_SIZE).isEmpty(),
+            chartColorAssignmentsOf(emptyList(), HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE).isEmpty(),
         )
     }
 }

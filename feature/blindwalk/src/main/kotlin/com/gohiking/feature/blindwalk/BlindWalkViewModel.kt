@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import androidx.lifecycle.ViewModel
@@ -192,7 +193,7 @@ class BlindWalkViewModel(
     }
 
     /** 换场清空：扁平轨迹与分段轨迹一起清（否则会画出上一场的路） */
-    private fun resetWalkedPath() {
+    private fun resetWalkedPath(): Unit {
         _walkedPath.value = emptyList()
         _walkedPathSegments.value = emptyList()
         segmentPoints.clear()
@@ -209,7 +210,7 @@ class BlindWalkViewModel(
      * 发布策略：只把**最后一段**重新冻结成不可变列表，前面的段沿用旧快照 ——
      * 段已经封段就不会再变，没必要每秒全量拷贝一遍（长走时点位可达数千）。
      */
-    private fun appendToSegment(segmentIndex: Int, point: LatLngValue) {
+    private fun appendToSegment(segmentIndex: Int, point: LatLngValue): Unit {
         if (segmentPoints.isEmpty() || segmentIndex > accumulatedSegment) {
             // 新的一段（暂停一次后 resume → segmentIndex +1）
             accumulatedSegment = segmentIndex
@@ -228,7 +229,7 @@ class BlindWalkViewModel(
         _walkedPathSegments.value = snapshot
     }
 
-    private fun recompute(s: SessionState, settings: AppSettings) {
+    private fun recompute(s: SessionState, settings: AppSettings): Unit {
         val active = s as? SessionState.Active
         val blind = active?.blindContext
         val routeAvailable = blind != null && blind.pathPoints.size >= 2
@@ -338,7 +339,7 @@ class BlindWalkViewModel(
      * 揭晓地点名：目标自带 POI 名优先；否则逆地理解析。
      * 解析失败返回 null → UI 显示「未知地点（坐标）」（A-7：不得留空）。
      */
-    private fun resolvePlaceName(blind: BlindContext?) {
+    private fun resolvePlaceName(blind: BlindContext?): Unit {
         viewModelScope.launch {
             val label = blind?.targetLabel
             if (!label.isNullOrBlank()) {
@@ -357,13 +358,13 @@ class BlindWalkViewModel(
     }
 
     /** 暂停 / 继续 */
-    fun onTogglePause() {
+    fun onTogglePause(): Unit {
         val s = session.state.value as? SessionState.Active ?: return
         if (s.isRecording) session.pause() else session.resume()
     }
 
     /** 语音开关（写设置项，RecordingSession 侧即时生效） */
-    fun onToggleVoice() {
+    fun onToggleVoice(): Unit {
         val next = !_state.value.voiceEnabled
         viewModelScope.launch { settingsRepository.setBlindVoiceEnabled(next) }
     }
@@ -378,7 +379,7 @@ class BlindWalkViewModel(
     suspend fun save(draft: TripDraft): Boolean = session.save(draft)
 
     /** 换场：清空逐场历史，让「走不到」判定与揭晓地点名都从头开始 */
-    private fun resetUnreachableTracking() {
+    private fun resetUnreachableTracking(): Unit {
         bestStraightM = null
         offRouteStreakMs = 0L
         lastRecomputeMs = 0L
@@ -386,7 +387,7 @@ class BlindWalkViewModel(
     }
 
     /** 入口对话框把本次选择写进来（app 层接线用；未接线时 recompute 会从 blindContext 兜底推导） */
-    fun setSelection(selection: BlindSelection) {
+    fun setSelection(selection: BlindSelection): Unit {
         _currentSelection.value = selection
     }
 
@@ -394,7 +395,7 @@ class BlindWalkViewModel(
      * 用户已处理「走不到」对话框（点「换目标」或「结束」）：收起告警并重置判定历史。
      * **不自动结束、不自动换目标** —— 具体动作由 UI 回调执行，本方法只负责不再重复弹。
      */
-    fun dismissUnreachable() {
+    fun dismissUnreachable(): Unit {
         unreachableHandled = true
         bestStraightM = null
         offRouteStreakMs = 0L

@@ -164,8 +164,10 @@ class HealthChartDeviceColorTest {
         assertEquals("minX = 模型自己的 minX", 10.0, provider.getMinX(10.0, 20.0, store), 0.0)
         assertEquals("maxX = 模型自己的 maxX", 20.0, provider.getMaxX(10.0, 20.0, store), 0.0)
         // ⚠⚠ 换一组模型范围 ⇒ 依然原样透传（⇒ 横轴跟着数据走）
-        assertEquals("minX 跟着数据走", 1_700_000_000_000.0, provider.getMinX(1_700_000_000_000.0, 1_700_000_600_000.0, store), 0.0)
-        assertEquals("maxX 跟着数据走", 1_700_000_600_000.0, provider.getMaxX(1_700_000_000_000.0, 1_700_000_600_000.0, store), 0.0)
+        assertEquals("minX 跟着数据走", 1_700_000_000_000.0, provider.getMinX(1_700_000_000_000.0, 1_700_000_600_000.0,
+            store), 0.0)
+        assertEquals("maxX 跟着数据走", 1_700_000_600_000.0, provider.getMaxX(1_700_000_000_000.0, 1_700_000_600_000.0,
+            store), 0.0)
         // ⚠ **域的两端**不许再被当成固定值（否则又回到「铺满整天」）
         assertNotEquals("不许等于域的左端", 1_000.0, provider.getMinX(10.0, 20.0, store), 0.0)
         assertNotEquals("不许等于域的右端", 2_000.0, provider.getMaxX(10.0, 20.0, store), 0.0)

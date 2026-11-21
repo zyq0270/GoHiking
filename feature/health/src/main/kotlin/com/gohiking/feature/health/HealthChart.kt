@@ -77,7 +77,7 @@ fun chartStepMsOf(samples: List<HealthSample>): Long? {
  * ⇒ **两种粒度混进同一张图** ⇒ 每个步长格里「取最后一条」取到的是**分钟级的原始值**
  *   （不是窗口值）⇒ **与落库口径不一致**（界面上的数 ≠ 库里的数）；
  * ⇒ 且派生量当天往往**只有一两个窗口行**（真机实测：11-19 步数只有 11:00 一个窗口有数据）
- *   ⇒ 混进几十条原始行也**凑不满 3 个点**（[MIN_CHART_POINTS]）⇒ **画不出曲线**。
+ *   ⇒ 混进几十条原始行也**凑不满 3 个点**（[HealthChartDefaults.MIN_CHART_POINTS]）⇒ **画不出曲线**。
  *
  * ## 新口径
  *
@@ -185,8 +185,8 @@ data class HealthChartBundle(
      */
     val singlePointSegmentCount: Int get() = segments.count { it.size == 1 }
 
-    /** **画得出线的段数**（每段 ≥ [MIN_LINE_POINTS] 个点）。 */
-    val drawableSegmentCount: Int get() = segments.count { it.size >= MIN_LINE_POINTS }
+    /** **画得出线的段数**（每段 ≥ [HealthChartDefaults.MIN_LINE_POINTS] 个点）。 */
+    val drawableSegmentCount: Int get() = segments.count { it.size >= HealthChartDefaults.MIN_LINE_POINTS }
 
     /**
      * **诊断行**（真机 logcat）。
@@ -232,7 +232,7 @@ enum class ChartDrawDecision {
     /** ⚠ 当天**一个有效点都没有**（没数据）。 */
     NO_DATA,
 
-    /** ⚠ 有值的点**太少**（< [MIN_CHART_POINTS]）⇒ 两三个点连成线没有意义，反而误导。 */
+    /** ⚠ 有值的点**太少**（< [HealthChartDefaults.MIN_CHART_POINTS]）⇒ 两三个点连成线没有意义，反而误导。 */
     TOO_FEW_POINTS,
 
     /**
@@ -256,7 +256,7 @@ enum class ChartDrawDecision {
  *
  * ## ⚠ 判据放在**纯逻辑层**（可 JVM 单测），**不许**塞进 Composable 里临时算
  *
- * - **规则 A**：**至少有一段达到 [MIN_LINE_POINTS]（2）个点**才画得出来
+ * - **规则 A**：**至少有一段达到 [HealthChartDefaults.MIN_LINE_POINTS]（2）个点**才画得出来
  *   ⇒ 一段都没有 ⇒ **不画**（宁可空白，也不给一个画不出东西的空图框）；
  * - **规则 B**：首屏「库里还没读到」（`窗口行=0`）且原始行 / 实时缓冲行
  *   **凑不出任何 2 点段** ⇒ **不画**（等库读到、第二次渲染再画）。
@@ -269,7 +269,7 @@ enum class ChartDrawDecision {
  */
 fun chartDrawDecisionOf(bundle: HealthChartBundle): ChartDrawDecision {
     if (bundle.valuePointCount == 0) return ChartDrawDecision.NO_DATA
-    if (bundle.valuePointCount < MIN_CHART_POINTS) return ChartDrawDecision.TOO_FEW_POINTS
+    if (bundle.valuePointCount < HealthChartDefaults.MIN_CHART_POINTS) return ChartDrawDecision.TOO_FEW_POINTS
     // ⚠⚠ 规则 A：**一段都没有达到 2 个点** ⇒ Vico 画不出任何线 ⇒ 不画曲线
     if (bundle.drawableSegmentCount == 0) {
         // ⚠ 规则 B：区分「库里还没读到」（窗口行=0）与「有窗口行但全是单点段」
@@ -446,68 +446,6 @@ data class HealthChartSeries(
 )
 
 /**
- * **把点序列变成「喂给 Vico 的线段列表」**（纯逻辑 ⇒ 可 JVM 单测）。
- *
- * ## ⚠⚠⚠ 为什么必须是「**一个** `lineSeries { }` 里放**多条** `series(...)`」
- *
- * ⚠⚠ **Vico 2.1.4 的硬约束**（2026-11-19 `javap` 实测，字节码级证据）：
- *
- * 1. `lineSeries { … }` 是 `CartesianChartModelProducer.Transaction` 的**扩展函数**
- *    （`LineCartesianLayerModelKt.lineSeries(Transaction, Function1<BuilderScope, Unit>)`）
- *    ⇒ **每调用一次**就往事务里 `add` 一个 `LineCartesianLayerModel.Partial`
- *    ⇒ **每段 = 一个「图层模型」**（`CartesianChartModel.models` 里多一项）；
- * 2. `CartesianChart.forEachWithLayer` / `consume` 给**每个图层**分配**恰好一个**图层模型
- *    （`models.filterIsInstance<LineCartesianLayerModel>().firstOrNull()` 后 `models.remove(model)`）
- *    ⇒ **图层只有 1 个时，只有 `models[0]` 会被画**，其余**全部被静默丢掉**；
- * 3. 反过来，`LineCartesianLayerModel.BuilderScope.series(x, y)` 是**追加**语义
- *    （`series += …`）⇒ **同一个 `lineSeries { }` 里调多次 `series(...)`**
- *    = **同一个图层里的多条线**（`LineCartesianLayer.drawInternal` 逐条 `model.series` 画）。
- *
- * ⇒ ⇒ **正确写法**：**一个** `lineSeries { }` + **每段一次** `series(...)`。
- *
- * ## ⚠⚠ 旧写法为什么会让真机「横轴塌成一条平线」（2026-11-19 真机症状）
- *
- * 旧写法是「**每段一个** `lineSeries { }`」⇒ 段落变成了**多个图层模型**
- * ⇒ 而图表只有 `rememberLineCartesianLayer()` **一个图层** ⇒ **只画第一段**：
- * - **横轴**：范围只来自第一段 ⇒ 整天的数据被压成第一段那一小段时间（甚至只剩一个时刻）；
- * - **曲线**：只画第一段的一两个点 ⇒ 看起来就是「贴着顶的一条平线」；
- * - **派生量**（步数 / 活动距离 / 活动卡路里）：第一段往往**只有一个点**（11:00）
- *   ⇒ 横轴上**只剩「11:00」一个刻度**。
- *
- * @param points 该指标那天的点（缺测处 `value == null`）。
- * @return 每段一条线（时间升序；没有有效点 ⇒ 空列表）。
- *
- * ⚠⚠ **这里含「只有 1 个点的段」**（它**画不出线**）⇒ **喂给 Vico 要用
- *   [drawableChartSeriesOf]**（把它们滤掉）。
- */
-fun chartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
-    points.splitAtGaps().map { segment ->
-        HealthChartSeries(
-            xs = segment.map { it.timestampMs.toDouble() },
-            // ⚠ [splitAtGaps] 保证段内**没有 null**（缺测已被切走）⇒ 这里只是防御性兜底
-            ys = segment.map { it.value ?: 0.0 },
-        )
-    }
-
-/**
- * **喂给 Vico 的线段**（= **每段至少 [MIN_LINE_POINTS] 个点**的那些；PRD `F-WEAR-44` ⑪）。
- *
- * ## ⚠⚠ 为什么单点段必须在**喂给 Vico 之前**丢掉
- *
- * - ⚠ **一个点画不出线**（Vico 2.1.4）⇒ 留着只是白喂；
- * - ⚠⚠ **它还会把 x 轴范围撑开** —— `CartesianLayerModel.getMinX/getMaxX` 取**所有序列**
- *   ⇒ 一个孤零零的单点段落在时间轴的两端 ⇒ 横轴被拉得很大、真正的线被压成一小截。
- *
- * ⇒ ⇒ **只把 ≥ [MIN_LINE_POINTS] 个点的段喂给 Vico**。
- * ⚠ **不许**顺手把 ≥2 点的段的首尾点也删掉（那会改曲线的起止时刻 ⇒ **改数据**）。
- *
- * @param points 该指标那天的点（缺测处 `value == null`）。
- * @return 能画出来的线段（时间升序；一段都画不出来 ⇒ 空列表）。
- */
-fun drawableChartSeriesOf(points: List<HealthChartPoint>): List<HealthChartSeries> =
-    chartSeriesOf(points).filter { it.xs.size >= MIN_LINE_POINTS }
-
-/**
  * 合并「**数据库里的历史**」与「**本次会话的实时缓冲**」。
  *
  * ## ⚠ 为什么要去重
@@ -583,25 +521,3 @@ private fun mergeAt(byTime: MutableMap<Long, HealthSample>, sample: HealthSample
  * 取某个时刻的**本地日期**（判跨天用；见 [toLocalDate]）。
  */
 
-/**
- * 曲线最少点数（少于它不画曲线 —— 两三个点连成线没有意义，反而误导）。
- *
- * ⚠ 与记录详情「健康数据」区块的 `MIN_CHART_POINTS` 同口径。
- */
-const val MIN_CHART_POINTS: Int = 3
-
-/**
- * **一条线至少要有几个点才画得出来**（= 2；PRD `F-WEAR-44` ⑪ 规则 A）。
- *
- * ## ⚠⚠ 为什么需要它（Vico 2.1.4 的硬事实）
- *
- * ⚠ **Vico 一个点画不出线** —— 一条只有 1 个点的 `series()` 不构成线段 ⇒ 屏幕上什么也没有。
- * ⇒ ⇒ **只有 1 个点的段在喂给 Vico 之前就要丢掉**（[drawableChartSeriesOf]）。
- * ⇒ ⇒ 且**一段都没达到 2 个点时 ⇒ 整个曲线不画**（[chartDrawDecisionOf]）
- *   ⇒ 宁可空白，**也不给一个画不出东西的空图框**。
- *
- * ⚠ 与 [MIN_CHART_POINTS]（= 3）是**两件事**：
- * - [MIN_CHART_POINTS] = 「**总共**有几个有值的点」⇒ 太少 ⇒ 线没有意义；
- * - 本常量 = 「**每一段**至少几个点」⇒ 太少 ⇒ **画不出来**（物理上画不出线）。
- */
-const val MIN_LINE_POINTS: Int = 2

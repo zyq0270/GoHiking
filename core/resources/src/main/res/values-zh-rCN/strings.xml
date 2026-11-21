@@ -775,7 +775,6 @@
     <string name="wear_pair_unbind_open_app">去 %1$s 解绑</string>
     <string name="wear_pair_unbind_app_missing">手机上没有安装 %1$s（%2$s）—— 解绑要在它里面完成，请先安装后再试。</string>
     <string name="wear_pair_unbind_retry">重试连接</string>
-    <string name="wear_pair_unbind_cooldown">设备刚失败过：约 %1$d 秒后可重新尝试（这期间点重试只会沿用上次的结果，不会真的重新连接设备）。</string>
     <string name="wear_pair_back_to_list">返回设备列表</string>
     <string name="wear_device_unnamed">这台设备</string>
     <!-- 设备详情（§9.4） -->
@@ -789,8 +788,6 @@
          的隐私组里；功能尚未实现（后台采集需前台服务）⇒ 恒定置灰。 -->
     <string name="wear_ambient_collect_title">常态采集</string>
     <string name="wear_ambient_collect_disabled">常态采集尚未启用（后台采集需前台服务）。记录过程中的健康数据不受影响；设备支持相应指标后，会自动出现在「健康」页。</string>
-    <string name="wear_capability_none_title">这台设备没有可用的健康指标</string>
-    <string name="wear_capability_none_desc">它能连上，但没有能读懂的健康数据。</string>
     <string name="wear_capability_unknown_title">还不知道这台设备支持哪些指标</string>
     <string name="wear_capability_unknown_desc">连上这台设备一次，就能读到它支持哪些健康指标。</string>
     <!-- ⚠ 已连上、但一条都没读到（表息屏）⇒ 告诉用户下一步做什么，而不是说「没有指标」 -->
@@ -922,4 +919,33 @@
          ⚠ 「设备没回数据」那一支**复用** wear_wakeup_notice（设备详情页同一口径）⇒ 不造第二份说法。 -->
     <string name="wear_health_refreshing">正在刷新</string>
     <string name="wear_health_refresh_failed">刷新失败，下拉再试一次</string>
+
+    <!-- 健康页（P-25 / F-WEAR-36）的中文文案。
+         ⚠ 全部文案集中在 core:resources（CONTRIBUTING §2 规则 7 / PRD §9.7.2）
+           ⇒ 中英两份键集合由 checkStringKeys 门禁强制对齐（F-I18N-09）。
+         ⚠ 审查修复：STD-5-01 / SPC-5-10 文案归口（原先自建在 feature/health 的 res/values*）。 -->
+    <string name="health_title">健康</string>
+    <string name="health_metrics_title">指标全集</string>
+    <string name="health_current_title">当前数据</string>
+    <string name="health_pending_title">其它指标</string>
+    <string name="health_empty_title">还没有采到数据</string>
+    <string name="health_empty_hint">连接设备后，采集到的数据会显示在这里</string>
+    <string name="health_measured_at">测于 %1$s</string>
+    <string name="health_day_today">今天</string>
+    <string name="health_day_yesterday">昨天</string>
+    <string name="health_day_date">%1$d月%2$d日</string>
+    <string name="health_unavailable">健康数据暂不可用</string>
+    <string name="health_sleep_unit_hours">小时</string>
+    <string name="health_sleep_unit_minutes">分钟</string>
+    <string name="health_sleep_fall_asleep">入睡 %1$s</string>
+    <string name="health_sleep_wake_up">醒来 %1$s</string>
+    <string name="health_sleep_stage_deep">深睡</string>
+    <string name="health_sleep_stage_light">浅睡</string>
+    <string name="health_sleep_stage_rem">快速眼动</string>
+    <string name="health_sleep_stage_awake">清醒</string>
+    <string name="health_sleep_stage_unavailable_suffix">（不可得）</string>
+    <string name="health_sleep_stage_locally_computed">阶段为本机自算</string>
+    <string name="health_sleep_stage_note_none">未提供阶段</string>
+    <string name="health_sleep_stage_note_partial">部分时段未提供阶段</string>
+    <string name="health_sleep_empty_hint">设备同步后会显示当晚的睡眠记录</string>
 </resources>

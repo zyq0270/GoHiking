@@ -11,7 +11,7 @@ import com.gohiking.core.wearable.domain.HealthSample
  * > **按原来的数据来源画图表就行**，**都可以叫汇总**。」
  *
  * ⇒ 此前「当天合计」与「累计曲线」都只算「**生效来源**」（= 当天**最新一条**窗口行的来源；
- *   见 [effectiveSourceIdOf] / [windowDeltasOfEffective]）
+ *   ⚠ 审查修复：SPC-5-04 已把那份旁路口径连同单测一并删掉）
  * ⇒ ⇒ **用户把步数策略从「取中位数」改成「取最大值」后，当天上午那些「手表来源」的行被整个丢掉**
  *   ⇒ 合计变小（真机：步数 **58** 而不是 **116**）⇒ ⇒ **这不对**。
  *
@@ -87,7 +87,7 @@ data class SelectedWindowRow(
  *
  * ⚠ 浮点加法**不满足结合律** ⇒ **求和顺序必须钉死**
  * ⇒ ⇒ 输出按 (`atMs`, `windowStartMs`) 升序 ⇒ 「当天合计」与「累计曲线末点」**逐位相等**。
- * ⚠ 与旧的 [windowDeltasOf]（按 `measuredAtMs ?: receivedAtMs` 升序）**同序**
+ * ⚠ 与旧的「窗口增量序列」（按 `measuredAtMs ?: receivedAtMs` 升序）**同序**
  * ⇒ ⇒ **单来源时逐位不变**（**零行为变化**）。
  *
  * @param samples 该天该指标的样本（任意顺序；⚠ **列表顺序 = 落库顺序**是「最新落库」的判据）。

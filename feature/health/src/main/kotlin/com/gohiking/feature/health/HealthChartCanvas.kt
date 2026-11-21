@@ -99,7 +99,7 @@ data class HealthChartSourcePoint(
  *
  * @property sourceId 来源标识（⚠ **数据层身份**；颜色按它折出的**设备级 key** 算 ⇒ 见 [chartSourceColorKeyOf]）。
  * @property sourceName 来源名（图例用；⚠ 图例上的**显示名**走 [wearSourceLabel]）。
- * @property series 该来源的各段（每段 ≥ [MIN_LINE_POINTS] 个点）。
+ * @property series 该来源的各段（每段 ≥ [HealthChartDefaults.MIN_LINE_POINTS] 个点）。
  */
 data class HealthChartSourceLine(
     val sourceId: String,
@@ -204,7 +204,7 @@ fun chartSourcePointsOf(
  *
  * > 「**已经落盘的数据直接读取就行啊**，**按原来的数据来源画图表就行**，**都可以叫汇总**。」
  *
- * ⇒ ⇒ 此前本函数只算「**生效来源**」那批行（见 [effectiveSourceIdOf]）
+ * ⇒ ⇒ 此前本函数只算「**生效来源**」那批行（⚠ **该口径已随 SPC-5-04 删除**）
  *   ⇒ ⇒ 用户把步数策略从「取中位数」改成「取最大值」后，**上午那些手表来源的行被整个丢掉**
  *   ⇒ ⇒ 曲线末点对不上「当天合计」（真机：合计 58 而不是 116）⇒ ⇒ **界面自相矛盾**。
  * ⇒ ⇒ **改口径**：参与的行 = **每个窗口选一行** ⇒ 上午的旧来源行**照常计入**
@@ -323,7 +323,7 @@ private fun gridOf(
  *
  * ⚠⚠ **问题**：
  * - ⚠ **一个点画不出线**（Vico 2.1.4 的硬事实）⇒ **单点段照旧要丢**
- *   （[MIN_LINE_POINTS] 的全局语义**一个字都不许改** ⇒ 一个点画不出线）；
+ *   （[HealthChartDefaults.MIN_LINE_POINTS] 的全局语义**一个字都不许改** ⇒ 一个点画不出线）；
  * - ⚠⚠ 但 PRD `F-WEAR-44` ⑰ 的典型用法就是「**换策略**」⇒ **新来源只覆盖换策略之后的那几个窗口**
  *   ⇒ 若新来源当天**只有 1 个窗口** ⇒ 它**整段消失**（图上无、**图例里也无**）
  *   ⇒ ⇒ 若它拥有**最后一个窗口** ⇒ **可见曲线末点 ≠ 当天合计** ⇒ 界面自相矛盾。
@@ -341,7 +341,7 @@ private fun gridOf(
  * ⚠ **豁免的范围**（不许放宽）：
  * - ⚠ **只认「整段只贡献 1 个点」的来源** ⇒ 贡献多个点、但彼此孤立的来源
  *   ⇒ 那些单点段**照旧被丢**（Vico 画不出线 ⇒ 没有别的办法）；
- * - ⚠ **别的来源的单点段一律照丢**（⇒ [MIN_LINE_POINTS] 的语义**没被改松**）；
+ * - ⚠ **别的来源的单点段一律照丢**（⇒ [HealthChartDefaults.MIN_LINE_POINTS] 的语义**没被改松**）；
  * - ⚠ **率值类不开这个豁免**（心率 / 血氧**没有「当天合计」**这个数 ⇒ 不需要
  *   ⇒ 也不该把一个画不出来的来源塞进图例）⇒ 只有**累计口径**才开（见 [buildChartSourceLines]）。
  *
@@ -368,7 +368,7 @@ fun chartSourceLinesOf(
     //   ⚠ 两个条件**都要**：
     //   ① 它拥有「全局最后一个非空点」（⇒ 豁免它 ⇒ 末点 = 合计）；
     //   ② 它**只贡献这 1 个点**（⇒ 「只贡献 1 个窗口的来源」才豁免
-    //      ⇒ 贡献多个点但彼此孤立的来源**照旧被丢** ⇒ [MIN_LINE_POINTS] 的语义**没被改松**）。
+    //      ⇒ 贡献多个点但彼此孤立的来源**照旧被丢** ⇒ [HealthChartDefaults.MIN_LINE_POINTS] 的语义**没被改松**）。
     val exemptSourceId = lastNonNull
         ?.sourceId
         ?.takeIf { sourceId ->
@@ -399,13 +399,19 @@ fun chartSourceLinesOf(
         //   ⚠⚠⚠ **唯一的例外** = 「只贡献 1 个点」的末位来源（见 KDoc 的 M1 豁免）
         //     ⇒ 保留它那个单点段 ⇒ 图例里能列出它、曲线末点 = 当天合计
         val series = runs.filter { run ->
-            run.size >= MIN_LINE_POINTS ||
+            run.size >= HealthChartDefaults.MIN_LINE_POINTS ||
                 (exemptSourceId != null && sourceId == exemptSourceId && run.size == 1)
         }.map { run ->
+            // ⚠⚠ **审查修复：STD-5-11 缺测绝不画成 0**（红线：数据不编造）
+            //   ⇒ **段内**的点按「有值」成对取出（x 与 y **同时**取 ⇒ 不会错位）
+            //   ⇒ ⚠ 缺测点**直接不出现**（它已被上面的切段剔掉 ⇒ 这里只是兜底）
+            //   ⇒ ⚠ **绝不用 0 冒充缺测**（那等于编一个数上去）。
+            val valued = run.mapNotNull { point ->
+                point.value?.let { value -> point.timestampMs.toDouble() to value }
+            }
             HealthChartSeries(
-                xs = run.map { it.timestampMs.toDouble() },
-                // ⚠ 段内**没有 null**（缺测已被切走）⇒ 这里只是防御性兜底
-                ys = run.map { it.value ?: 0.0 },
+                xs = valued.map { it.first },
+                ys = valued.map { it.second },
             )
         }
         if (series.isEmpty()) return@forEach
@@ -791,61 +797,6 @@ private class ChartDataRangeProvider(
 // ————————————————————————————————————————————————————————————————————————————
 
 /**
- * **Vico 2.1.4 的「点间距」**（= **一个 x「格」**占多少 dp）。
- *
- * ## ⚠⚠ `javap` 实测（`compose-2.1.4.aar` → `LineCartesianLayerKt.rememberLineCartesianLayer`）
- *
- * 默认值 = **32.0f**（dp）⇒ ⇒ **一格至少占 32dp**。
- *
- * ## ⚠⚠ 为什么「一格 32dp」决定「一屏看不看得全」（2026-11-19 真机症状的根因）
- *
- * Vico 2.x 的横轴**不是**「按域拉伸」，而是「**一格一格铺**」：
- *
- * - **一格** = `xStep` = **所有点 x 差分的最大公约数**（`CartesianLayerModelKt.getXDeltaGcd`）；
- * - **内容宽** = `格数 × 一格的宽`（`CartesianLayerDimensions$DefaultImpls.getScalableContentWidth`）；
- * - **缩放**只能**乘**这一格的宽（`MutableCartesianLayerDimensionsKt.scale`）。
- *
- * ⇒ ⇒ **格数越多 ⇒ 内容越宽 ⇒ 越容易超出屏幕**
- * ⇒ ⇒ 而超出的那部分**只能靠滑动**才看得到（= 所有者说的「还是需要滑动显示后面的时间内容」）。
- */
-const val VICO_POINT_SPACING_DP: Float = 32f
-
-/**
- * **Vico 2.1.4 的默认最小缩放**（= **1**）。
- *
- * ## ⚠⚠ `javap` 实测（`compose-2.1.4.aar` → `VicoZoomStateKt.rememberVicoZoomState` 的默认值）
- *
- * ```
- * initialZoom = Zoom.fixed(1f)
- * minZoom     = Zoom.max(Zoom.fixed(1f), Zoom.Content)
- * maxZoom     = Zoom.max(Zoom.fixed(10f), Zoom.Content)
- * ```
- *
- * ⇒ ⇒ **缩放值被 `minZoom` 夹在 ≥ 1** ⇒ **缩不下去**
- * ⇒ ⇒ 内容宽 > 屏宽时**必然溢出屏幕**（⇒ 必须滑动才看得到后面的数据）。
- */
-const val VICO_DEFAULT_MIN_ZOOM: Float = 1f
-
-/**
- * **我们的最小缩放**（⚠ **允许 < 1** ⇒ 长域也能缩进一屏）。
- *
- * ⚠⚠ **不许改回 1**：那正是本次的根因（Vico 默认的 `minZoom = 1` 会把长域卡在屏幕外）。
- *
- * ## ⚠⚠ 为什么留**这么小**（0.001）
- *
- * - ⚠ **实际用的缩放 = `Zoom.Content`**（= 屏宽 ÷ 内容宽）⇒ 心率那种长域 ≈ **0.22**
- *   ⇒ ⇒ **0.001 平时永远用不到**（它只是「下限」⇒ 不生效）；
- * - ⚠⚠ 但下限必须「**足够小**」⇒ 万一哪天内容宽是屏宽的 **1000 倍**
- *   ⇒ `Zoom.Content` ≈ 0.001 ⇒ 下限再高一点就会**卡住缩放** ⇒ 又回到「一屏看不全」；
- * - ⇒ ⇒ **宁小勿大**：下限越小越不会挡住 `Zoom.Content`
- *   ⇒ 代价只是「理论上能缩得比需要更小」（而用户根本缩不动 = `zoomEnabled = false`）。
- */
-const val CHART_MIN_ZOOM: Float = 0.001f
-
-/** **我们的最大缩放**（= Vico 默认的 `10f`）。 */
-const val CHART_MAX_ZOOM: Float = 10f
-
-/**
  * **喂给 Vico 的「模型 x 域」**（= 曲线的 minX / maxX + 点数 + 一格多宽）。
  *
  * ## ⚠⚠ 为什么要有它（2026-11-19 真机症状：「心率图一屏看不全」）
@@ -984,7 +935,7 @@ data class HealthChartViewport(
 fun chartViewportOf(
     domain: HealthChartModelDomain,
     viewportWidthDp: Float,
-    pointSpacingDp: Float = VICO_POINT_SPACING_DP,
+    pointSpacingDp: Float = HealthCanvasDefaults.VICO_POINT_SPACING_DP,
 ): HealthChartViewport {
     val stepCount = domain.stepCount
     val contentWidthDp = (stepCount * pointSpacingDp).toFloat()
@@ -1065,40 +1016,6 @@ private fun hmOf(epochMs: Double, zone: ZoneId): String =
 private const val FIT_EPSILON: Double = 1e-6
 
 /**
- * **图表的左右留白**（dp；= 页面给图表留的边距）。
- *
- * ⚠ 只用来**估算「一屏多宽」**（诊断日志里的「屏宽dp=…」）
- * ⇒ **必须与页面里那条 `padding` 一致** ⇒ 所以页面那边也用这个常量。
- */
-const val CHART_HORIZONTAL_PADDING_DP: Int = 36
-
-/**
- * **轴刻度的「安全余量」**（dp；图表右边留的缝）。
- *
- * ## ⚠⚠ 为什么要有它（缩放 < 1 时的副作用）
- *
- * ⚠ Vico 的首/末刻度是**居中**画在域的端点上的 ⇒ 它有一半会**探出**绘图区
- * ⇒ Vico 会给它留 `刻度宽 ÷ 2` 的边距 ⇒ 但**缩放 < 1 时那个边距也被一起缩小**
- * （`MutableCartesianLayerDimensionsKt.scale` 把 5 个值全乘一遍）
- * ⇒ ⇒ 末刻度会**探出画布** ⇒ 被切掉（= 所有者 22:35 截图里的「05:0x 被右缘切掉」）。
- *
- * ## ⚠⚠ 为什么**左右都**留（而不只是右边）（oracle 复审 2026-11-20 · Q5③）
- *
- * ⚠⚠ Vico 的**首刻度**也是**居中**画在域的**左端点**上的 ⇒ 它也有一半会**探出绘图区**
- * ⇒ 而缩放 < 1 时「刻度宽 ÷ 2」那个边距**和右边那个一起被缩小**
- * ⇒ ⇒ **两边都会探出** ⇒ 只补右边 ⇒ **首刻度被裁**（= 与末刻度同样的毛病）。
- * ⇒ ⇒ **左右各留一条同样宽的缝** ⇒ 一共让出 8dp ⇒ 曲线照样铺满整宽（肉眼看不出）。
- *
- * ## ⚠⚠ 为什么只留 **4dp**（而不是「刻度半宽」）
- *
- * 按 Vico 的算式推：缩放后末刻度的右沿**仍在画布内约 12dp**（心率那种长域）
- * ⇒ **留 4dp 就够** ⇒ 曲线照样铺满整宽（少掉的那点宽度肉眼看不见）。
- *
- * ⚠ 宁可少留也别多留：留太多 ⇒ 曲线右边空一截 ⇒ 用户会说「没铺满」。
- */
-const val CHART_RIGHT_INSET_DP: Float = 4f
-
-/**
  * **纯函数：估算「一屏多宽」**（dp）。
  *
  * ⚠ **近似值**（屏幕宽 - 图表左右留白）⇒ 只用来判「一屏能看几格」这种粗判
@@ -1107,7 +1024,7 @@ const val CHART_RIGHT_INSET_DP: Float = 4f
  * @param screenWidthDp 屏幕宽（dp）。
  */
 fun chartViewportWidthDpOf(screenWidthDp: Int): Float =
-    (screenWidthDp - CHART_HORIZONTAL_PADDING_DP).toFloat()
+    (screenWidthDp - HealthCanvasDefaults.CHART_HORIZONTAL_PADDING_DP).toFloat()
 
 // ————————————————————————————————————————————————————————————————————————————
 // ⑤ 轴的配色（Vico 的轴 ⇒ **显式**给项目主题色，不再吃它的默认主题）
@@ -1368,7 +1285,7 @@ private data class FlatSeries(
  *
  * ## ⚠⚠⚠ 五、**整段 x 域一屏看全**（2026-11-19 22:35 真机截图：「还是需要滑动显示后面的时间内容」）
  *
- * ⚠⚠ **根因不在数据、也不在横轴范围，而在 Vico 的缩放默认值**（`javap` 实测 ⇒ 见 [VICO_POINT_SPACING_DP]）：
+ * ⚠⚠ **根因不在数据、也不在横轴范围，而在 Vico 的缩放默认值**（`javap` 实测 ⇒ 见 [HealthCanvasDefaults.VICO_POINT_SPACING_DP]）：
  *
  * - Vico 2.x 的横轴是「**一格一格铺**」的（1 格 = 32dp）；
  * - 默认 `minZoom = 1` ⇒ **缩不下去** ⇒ 内容宽（格数 × 32dp）> 屏宽时**溢出屏幕**；
@@ -1421,7 +1338,7 @@ fun WearMetricChartCanvas(
     heightDp: Dp = 160.dp,
     palette: List<Color> = wearChartPalette(),
     colorAssignments: Map<String, Int> = emptyMap(),
-) {
+): Unit {
     // ⚠⚠ **扁平的段列表**（喂给 Vico 的顺序）⇒ 每段记着它属于哪个来源
     val flat = remember(lines) {
         lines.flatMapIndexed { index, line -> line.series.map { FlatSeries(index, it) } }
@@ -1471,7 +1388,7 @@ fun WearMetricChartCanvas(
     // maxZoom     = Zoom.max(Zoom.fixed(10f), Zoom.Content)
     // ```
     //
-    // 而横轴是「**一格一格铺**」的（[VICO_POINT_SPACING_DP] = 32dp / 格）：
+    // 而横轴是「**一格一格铺**」的（[HealthCanvasDefaults.VICO_POINT_SPACING_DP] = 32dp / 格）：
     //
     // - 内容宽 = `格数 × 32dp`（`getScalableContentWidth`）；
     // - 缩放值被 `minZoom` 夹在 **≥ 1** ⇒ **缩不下去**；
@@ -1486,8 +1403,8 @@ fun WearMetricChartCanvas(
     //   **且** `minZoom` 允许 **< 1**（默认的 1 正是把长域卡在屏外的那一刀）。
     // ⚠ `Zoom` 对象必须 `remember`（`rememberVicoZoomState` 拿它们当 `remember` 的 key
     //   ⇒ 每次重组都新建 ⇒ 状态被反复重建）。
-    val minZoom = remember { Zoom.fixed(CHART_MIN_ZOOM) }
-    val maxZoom = remember { Zoom.max(Zoom.fixed(CHART_MAX_ZOOM), Zoom.Content) }
+    val minZoom = remember { Zoom.fixed(HealthCanvasDefaults.CHART_MIN_ZOOM) }
+    val maxZoom = remember { Zoom.max(Zoom.fixed(HealthCanvasDefaults.CHART_MAX_ZOOM), Zoom.Content) }
     val zoomState = rememberVicoZoomState(
         // ⚠ **不给手势缩放**：用户捏一下 `overridden` 就会置位 ⇒ 再也回不到「一屏看全」
         //   ⇒ 与其让用户把图捏坏，不如**始终**保持「整段域一屏看全」。
@@ -1517,7 +1434,7 @@ fun WearMetricChartCanvas(
     //   ⇒ 探出的那一半落在**画布外** ⇒ 被切掉
     //   （= 所有者 22:35 截图里的「05:0x 被屏幕右缘切掉」⇒ **不能再来一次**）。
     //
-    // ⇒ ⇒ **左右各留一条小缝**（[CHART_RIGHT_INSET_DP]）⇒ 首 / 末刻度都有地方放
+    // ⇒ ⇒ **左右各留一条小缝**（[HealthCanvasDefaults.CHART_RIGHT_INSET_DP]）⇒ 首 / 末刻度都有地方放
     //   ⇒ 曲线照样铺满整宽（缝只有 4dp ⇒ 肉眼看不出来）。
     // ⚠ **图例不在这里画**（Vico 自带的 `Legend` **由图表自己画** ⇒ 画不到图表外面
     //   ⇒ 做不到「**全页只有一个图例**」）⇒ 页面级图例见 [HealthChartLegend]（同一份配色 ⇒ 颜色对得上）。
@@ -1580,7 +1497,7 @@ fun WearMetricChartCanvas(
             ),
             modelProducer = producer,
             // ⚠⚠⚠ **缩放 / 滑动状态自己接管**（Vico 默认的 `minZoom = 1` ⇒ 长域卡在屏外 ⇒ 必须滑动）
-            //   ⇒ 详见上面 [VICO_POINT_SPACING_DP] 与 `zoomState` 的注释。
+            //   ⇒ 详见上面 [HealthCanvasDefaults.VICO_POINT_SPACING_DP] 与 `zoomState` 的注释。
             scrollState = scrollState,
             zoomState = zoomState,
             modifier = modifier
@@ -1589,8 +1506,9 @@ fun WearMetricChartCanvas(
                 // ⚠⚠ **左右各留一条小缝**（装探出绘图区的首 / 末刻度 ⇒ 缩放 < 1 时才需要）
                 //   ⚠⚠ Vico 给首 / 末刻度各留「刻度宽 ÷ 2」的边距 ⇒ 缩放 < 1 时**两个边距一起被缩小**
                 //   ⇒ ⇒ **两边都会探出** ⇒ 只补右边 ⇒ **首刻度仍会被裁**
-                //   ⚠ 缝只有 4dp ⇒ 曲线照样铺满整宽（见 [CHART_RIGHT_INSET_DP]）
-                .padding(start = CHART_RIGHT_INSET_DP.dp, end = CHART_RIGHT_INSET_DP.dp),
+                //   ⚠ 缝只有 4dp ⇒ 曲线照样铺满整宽（见 [HealthCanvasDefaults.CHART_RIGHT_INSET_DP]）
+                .padding(start = HealthCanvasDefaults.CHART_RIGHT_INSET_DP.dp, end =
+                    HealthCanvasDefaults.CHART_RIGHT_INSET_DP.dp),
         )
     }
 }
@@ -1600,7 +1518,7 @@ fun WearMetricChartCanvas(
  *
  * ## ⚠⚠ 为什么要有这一层「角色」（而不是直接写死 6 个颜色）
  *
- * ① **可 JVM 单测**：调色板长度是**纯数字**（[WEAR_CHART_PALETTE_SIZE]）⇒ 单测能钉死「6 色」
+ * ① **可 JVM 单测**：调色板长度是**纯数字**（[HealthCanvasDefaults.WEAR_CHART_PALETTE_SIZE]）⇒ 单测能钉死「6 色」
  *    （⚠ `@Composable` 的色板本身在 JVM 单测里调不动 ⇒ 只能把「长度 / 顺序」抽成纯逻辑）；
  * ② ⚠ **顺序 = 槽位顺序**：颜色分配表算出来的下标**直接就是这里的下标**
  *    ⇒ ⇒ **相邻槽位必须明显不同**（见下）。
@@ -1633,20 +1551,6 @@ enum class ChartColorSlot {
 }
 
 /**
- * **图表调色板的长度**（= **6 色**）。
- *
- * ## ⚠⚠ 为什么从 4 色加到 6 色（所有者 2026-11-19 真机反馈）
- *
- * 颜色下标 = `哈希 % 调色板长度` ⇒ 4 色 ⇒ **两个来源有 1/4 的概率撞到同一格**
- * ⇒ ⇒ 调色板越大 ⇒ 撞的概率越低（6 色 ⇒ 1/6）
- * ⇒ ⇒ 再配合 [chartColorAssignmentsOf] 的**确定性避撞** ⇒ 同一页里**不会**再有两个来源同色。
- *
- * ⚠ 单测钉死这个数（`ChartColorSlot.entries.size == WEAR_CHART_PALETTE_SIZE`）
- * ⇒ ⇒ 以后有人加第 7 个角色 ⇒ **测试必须失败** ⇒ 不会悄悄把长度改掉。
- */
-const val WEAR_CHART_PALETTE_SIZE: Int = 6
-
-/**
  * **图表色板**（**项目主题色** ⇒ 不新增视觉语言、随深浅色自动适配）。
  *
  * ## ⚠⚠ 为什么不用 Vico 自带的色板
@@ -1677,6 +1581,33 @@ fun wearChartPalette(): List<Color> {
         }
     }
 }
+
+/**
+ * **该页的图例条目**（= 当天该页读到的**所有行**里出现过的不同来源；PRD `F-WEAR-44` ⑫③）。
+ *
+ * ## ⚠⚠ 审查修复：SPC-5-08 图例条目 = **所有行**里出现过的 sourceId
+ *
+ * ⚠⚠ 此前图例由「**画得出线的**」来源推导 ⇒ **只有单点、没有连线的来源不出现**
+ *   ⇒ 窄于 F-WEAR-44 ⑫③「图例条目 = **当天该页读到的所有行**里出现过的不同 `sourceId`」
+ * ⇒ ⇒ 现在改成**从当天读到的所有行**推导（⚠ 含只有单点、没有连线的来源）。
+ *
+ * ⚠ **按设备级去重**（与 [chartLegendLinesOf] 同一口径 ⇒ 同一台设备只留一条）。
+ * ⚠ **不按指标分**（⚠ 页级图例跨指标通用 ⇒ 同一台设备的心率 / 步数只占一行）。
+ *
+ * @param rows 当天该页读到的**所有行**（任意顺序；⚠ 内部按出现顺序去重）。
+ * @return 每个**设备**一条（顺序 = 第一次出现的先后；⚠ `series` 为空 ⇒ 它只是图例条目）。
+ */
+fun chartLegendLinesOfRows(rows: List<HealthSample>): List<HealthChartSourceLine> =
+    chartLegendLinesOf(
+        rows.map { row ->
+            HealthChartSourceLine(
+                sourceId = row.sourceId,
+                sourceName = row.sourceName,
+                // ⚠ 图例条目**不需要**线段（⚠ 它只是「颜色 → 来源名」的索引）
+                series = emptyList(),
+            )
+        },
+    )
 
 /**
  * **纯函数：该页的图例条目**（= 按**设备级**去重；纯逻辑 ⇒ 可 JVM 单测）。
@@ -1744,7 +1675,7 @@ fun HealthChartLegend(
     modifier: Modifier = Modifier,
     palette: List<Color> = wearChartPalette(),
     colorAssignments: Map<String, Int> = emptyMap(),
-) {
+): Unit {
     if (lines.isEmpty()) return
     // ⚠ **名字复用 [wearSourceLabel]**（与别处的来源名**同一份口径**）
     //   ⚠ 取不到 ⇒ 退回设备自述名 ⇒ 再取不到 ⇒ 用来源标识（⚠ 不新增文案键、**绝不编造**）

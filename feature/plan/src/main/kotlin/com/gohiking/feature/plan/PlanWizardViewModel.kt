@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import androidx.lifecycle.ViewModel
@@ -109,7 +110,7 @@ class PlanWizardViewModel(
     private var snapJob: Job? = null
     private var summaryJob: Job? = null
 
-    fun setStep(step: WizardStep) {
+    fun setStep(step: WizardStep): Unit {
         _state.update { it.copy(step = step) }
         // 进入第⑤步：提前评估爬升/海拔/耗时/难度，让汇总页立刻可见
         if (step == WizardStep.SAVE) prepareSummary()
@@ -120,7 +121,7 @@ class PlanWizardViewModel(
      * 与 save() 落库用同一 queryElevation；高程不可用时字段为 null / elevationUnavailable=true，
      * UI 显示「—」或 plan_no_elevation，绝不编造（H-06 / F-PLAN-46）。
      */
-    private fun prepareSummary() {
+    private fun prepareSummary(): Unit {
         val st = _state.value
         val outPts = st.outboundPoints.map { LatLngValue(it.latitude, it.longitude) }
         val retPts = st.returnPoints.map { LatLngValue(it.latitude, it.longitude) }
@@ -137,7 +138,7 @@ class PlanWizardViewModel(
     }
 
     /** 合并两段 RouteMetrics → UiState（prepareSummary 与 save 共用，口径唯一）。 */
-    private fun applyMetrics(out: RouteMetrics?, ret: RouteMetrics?) {
+    private fun applyMetrics(out: RouteMetrics?, ret: RouteMetrics?): Unit {
         val ascent = sumOf2(out?.estimatedAscentM, ret?.estimatedAscentM)
         val maxAlt = listOfNotNull(out?.maxAltitudeM, ret?.maxAltitudeM).maxOrNull()
         val difficulty = (out?.difficulty ?: ret?.difficulty)?.name
@@ -155,7 +156,7 @@ class PlanWizardViewModel(
     }
 
     /** 重置草稿：进入向导/放弃/保存后调用——下次新建总是全新开始（用户反馈 ⑤） */
-    fun resetDraft() {
+    fun resetDraft(): Unit {
         planJob?.cancel()
         snapJob?.cancel()
         searchJob?.cancel()
@@ -167,12 +168,21 @@ class PlanWizardViewModel(
 
     /** 失效联动（§2）：起/终点变更 → 去程/返程置失效（旧线保留半透明） */
     private fun invalidateOnPointChange(s: WizardUiState): WizardUiState =
-        s.copy(outboundReady = false, outboundStale = s.outboundPoints.isNotEmpty(), returnStale = s.returnPoints.isNotEmpty())
+        s.copy(
+            outboundReady = false,
+            outboundStale = s.outboundPoints.isNotEmpty(),
+            returnStale = s.returnPoints.isNotEmpty(),
+        )
 
     /** 失效联动（§2）：去程变化 → BACK 返程跟随反向；独立返程置失效提示（用户反馈 E2） */
     private fun syncReturnOnOutboundChange(st: WizardUiState): WizardUiState = when {
         st.returnMode == WizardReturnMode.BACK && st.returnReady ->
-            st.copy(returnPoints = st.outboundPoints.reversed(), returnDistM = st.outboundDistM, returnDurS = st.outboundDurS, returnStale = false)
+            st.copy(
+                returnPoints = st.outboundPoints.reversed(),
+                returnDistM = st.outboundDistM,
+                returnDurS = st.outboundDurS,
+                returnStale = false,
+            )
         st.returnMode != null && st.returnMode != WizardReturnMode.SKIPPED && st.returnReady ->
             st.copy(returnStale = true)
         else -> st
@@ -181,11 +191,19 @@ class PlanWizardViewModel(
     fun pickStart(point: PlanPoint) = pick(WizardStep.START, point)
     fun pickEnd(point: PlanPoint) = pick(WizardStep.END, point)
 
-    private fun pick(step: WizardStep, point: PlanPoint) {
-        _state.update { invalidateOnPointChange(if (step == WizardStep.START) it.copy(start = point, step = WizardStep.END) else it.copy(end = point)) }
+    private fun pick(step: WizardStep, point: PlanPoint): Unit {
+        _state.update {
+            invalidateOnPointChange(
+                if (step == WizardStep.START) {
+                    it.copy(start = point, step = WizardStep.END)
+                } else {
+                    it.copy(end = point)
+                },
+            )
+        }
     }
 
-    fun onSearchInput(keyword: String) {
+    fun onSearchInput(keyword: String): Unit {
         _state.update { it.copy(query = keyword) }
         searchJob?.cancel()
         if (keyword.isBlank()) {
@@ -200,16 +218,24 @@ class PlanWizardViewModel(
                     it.copy(searching = false, suggestions = outcome.items.filter { s -> s.latLng != null }.take(6))
                 }
                 SearchOutcome.Empty -> _state.update {
-                    it.copy(searching = false, suggestions = emptyList(), searchHint = appContext.getString(CoreR.string.plan_hint_no_result))
+                    it.copy(
+                        searching = false,
+                        suggestions = emptyList(),
+                        searchHint = appContext.getString(CoreR.string.plan_hint_no_result),
+                    )
                 }
                 is SearchOutcome.Failed -> _state.update {
-                    it.copy(searching = false, suggestions = emptyList(), searchHint = appContext.getString(CoreR.string.plan_hint_offline))
+                    it.copy(
+                        searching = false,
+                        suggestions = emptyList(),
+                        searchHint = appContext.getString(CoreR.string.plan_hint_offline),
+                    )
                 }
             }
         }
     }
 
-    fun pickSuggestion(index: Int) {
+    fun pickSuggestion(index: Int): Unit {
         val s = _state.value
         val sug = s.suggestions.getOrNull(index) ?: return
         val latLng = sug.latLng ?: return
@@ -219,7 +245,7 @@ class PlanWizardViewModel(
     }
 
     /** 用当前位置（§3 方式④）；target 由 UI 按当前步骤决定 */
-    fun useCurrentLocation() {
+    fun useCurrentLocation(): Unit {
         val s = _state.value
         if (s.locating) return
         _state.update { it.copy(locating = true) }
@@ -237,24 +263,24 @@ class PlanWizardViewModel(
         }
     }
 
-    fun copyStartToEnd() {
+    fun copyStartToEnd(): Unit {
         val s = _state.value
         s.start?.let { pickEnd(it) }
     }
 
     // ── 步骤③：去程（§5）──
 
-    fun setOutboundSmart(smart: Boolean) {
+    fun setOutboundSmart(smart: Boolean): Unit {
         _state.update { it.copy(smartMode = smart) }
     }
 
-    fun setManualConnect(connect: ManualConnect) {
+    fun setManualConnect(connect: ManualConnect): Unit {
         _state.update { it.copy(manualConnect = connect) }
         rebuildManualSegments()
     }
 
     /** 智能规划：无途经点 = 起终点多备选（候选 chips 可切换）；有途经点 = 串行多段取首条（§5.1） */
-    fun planSmart() {
+    fun planSmart(): Unit {
         val s = _state.value
         val start = s.start?.latLng ?: return
         val end = s.end?.latLng ?: return
@@ -309,12 +335,18 @@ class PlanWizardViewModel(
         }
     }
 
-    fun chooseCandidate(index: Int) {
+    fun chooseCandidate(index: Int): Unit {
         val s = _state.value
         val c = s.candidates.getOrNull(index) ?: return
         _state.update {
             syncReturnOnOutboundChange(
-                it.copy(chosenIndex = index, outboundPoints = c.path.points, outboundDistM = c.path.distanceM.toDouble(), outboundDurS = c.path.durationS, outboundStale = false),
+                it.copy(
+                    chosenIndex = index,
+                    outboundPoints = c.path.points,
+                    outboundDistM = c.path.distanceM.toDouble(),
+                    outboundDurS = c.path.durationS,
+                    outboundStale = false,
+                ),
             )
         }
     }
@@ -342,55 +374,59 @@ class PlanWizardViewModel(
 
     // ── 手动模式（§5.2）：点地图加途经点 + 吸附/直线 + 撤销/清空/删除 ──
 
-    fun addWaypoint(latLng: LatLng) {
+    fun addWaypoint(latLng: LatLng): Unit {
         val s = _state.value
         if (s.planning || s.manualWaypoints.size >= MAX_WAYPOINTS) return
         _state.update { it.copy(manualWaypoints = it.manualWaypoints + PlanPoint(null, latLng)) }
         rebuildManualSegments()
     }
 
-    fun addReturnWaypoint(latLng: LatLng) {
+    fun addReturnWaypoint(latLng: LatLng): Unit {
         val s = _state.value
         if (s.planning || s.returnWaypoints.size >= MAX_WAYPOINTS) return
         _state.update { it.copy(returnWaypoints = it.returnWaypoints + PlanPoint(null, latLng)) }
     }
 
-    fun moveWaypoint(index: Int, latLng: LatLng) {
+    fun moveWaypoint(index: Int, latLng: LatLng): Unit {
         val s = _state.value
         if (index !in s.manualWaypoints.indices) return
         _state.update {
-            it.copy(manualWaypoints = it.manualWaypoints.mapIndexed { i, p -> if (i == index) PlanPoint(p.name, latLng) else p })
+            it.copy(
+                manualWaypoints = it.manualWaypoints.mapIndexed { i, p ->
+                    if (i == index) PlanPoint(p.name, latLng) else p
+                },
+            )
         }
         rebuildManualSegments()
     }
 
-    fun removeWaypoint(index: Int) {
+    fun removeWaypoint(index: Int): Unit {
         val s = _state.value
         if (index !in s.manualWaypoints.indices) return
         _state.update { it.copy(manualWaypoints = it.manualWaypoints.filterIndexed { i, _ -> i != index }) }
         rebuildManualSegments()
     }
 
-    fun undoWaypoint() {
+    fun undoWaypoint(): Unit {
         _state.update { it.copy(manualWaypoints = it.manualWaypoints.dropLast(1)) }
         rebuildManualSegments()
     }
 
-    fun clearWaypoints() {
+    fun clearWaypoints(): Unit {
         snapJob?.cancel()
         _state.update { it.copy(manualWaypoints = emptyList(), manualSegments = emptyList()) }
     }
 
-    fun undoReturnWaypoint() {
+    fun undoReturnWaypoint(): Unit {
         _state.update { it.copy(returnWaypoints = it.returnWaypoints.dropLast(1)) }
     }
 
-    fun clearReturnWaypoints() {
+    fun clearReturnWaypoints(): Unit {
         _state.update { it.copy(returnWaypoints = emptyList()) }
     }
 
     /** 手动连线重建（F-PLAN-23/24 同款）：直线直连；吸附逐段步行规划、失败回退直线 */
-    private fun rebuildManualSegments() {
+    private fun rebuildManualSegments(): Unit {
         snapJob?.cancel()
         val s = _state.value
         val wps = listOfNotNull(s.start?.latLng) + s.manualWaypoints.map { it.latLng }
@@ -422,12 +458,16 @@ class PlanWizardViewModel(
     }
 
     /** 「完成去程」（§5.3）：智能=选定候选入草稿；手动=把最后途经点连到终点（零途经点则自动智能规划） */
-    fun finishOutbound() {
+    fun finishOutbound(): Unit {
         val s = _state.value
         if (s.smartMode) {
             if (s.candidates.isEmpty() || s.chosenIndex < 0) return
             // 用户反馈：完成去程 → 自动进入步骤④；BACK 返程同步跟随
-            _state.update { syncReturnOnOutboundChange(it.copy(outboundReady = true, outboundStale = false, step = WizardStep.RETURN)) }
+            _state.update {
+                syncReturnOnOutboundChange(
+                    it.copy(outboundReady = true, outboundStale = false, step = WizardStep.RETURN),
+                )
+            }
             return
         }
         val start = s.start?.latLng ?: return
@@ -473,24 +513,39 @@ class PlanWizardViewModel(
 
     // ── 步骤④：返程（§6）──
 
-    fun setReturnMode(mode: WizardReturnMode) {
+    fun setReturnMode(mode: WizardReturnMode): Unit {
         when (mode) {
             WizardReturnMode.BACK -> {
                 val s = _state.value
                 if (s.outboundPoints.size < 2) return
                 _state.update {
-                    it.copy(returnMode = mode, returnPoints = s.outboundPoints.reversed(), returnDistM = s.outboundDistM, returnDurS = s.outboundDurS, returnReady = true, returnStale = false)
+                    it.copy(
+                        returnMode = mode,
+                        returnPoints = s.outboundPoints.reversed(),
+                        returnDistM = s.outboundDistM,
+                        returnDurS = s.outboundDurS,
+                        returnReady = true,
+                        returnStale = false,
+                    )
                 }
             }
             WizardReturnMode.SKIPPED -> _state.update {
                 it.copy(returnMode = mode, returnPoints = emptyList(), returnReady = true, returnStale = false)
             }
             // 切到智能/手动：清掉旧返程线（如先点过原路返回），避免残留虚线盖在候选线上
-            else -> _state.update { it.copy(returnMode = mode, returnReady = false, returnPoints = emptyList(), returnDistM = 0.0, returnDurS = 0) }
+            else -> _state.update {
+                it.copy(
+                    returnMode = mode,
+                    returnReady = false,
+                    returnPoints = emptyList(),
+                    returnDistM = 0.0,
+                    returnDurS = 0,
+                )
+            }
         }
     }
 
-    fun planReturnSmart() {
+    fun planReturnSmart(): Unit {
         val s = _state.value
         val a = s.end?.latLng ?: return
         val b = s.start?.latLng ?: return
@@ -516,14 +571,14 @@ class PlanWizardViewModel(
     }
 
     /** 返程候选切换（§6 参照 §5.1） */
-    fun chooseReturnCandidate(index: Int) {
+    fun chooseReturnCandidate(index: Int): Unit {
         val s = _state.value
         val c = s.returnCandidates.getOrNull(index) ?: return
         _state.update { it.copy(returnChosenIndex = index) }
     }
 
     /** 返程「完成」（智能模式）：采用当前选中的候选写入草稿 */
-    fun finishReturnSmart() {
+    fun finishReturnSmart(): Unit {
         val s = _state.value
         val c = s.returnCandidates.getOrNull(s.returnChosenIndex) ?: return
         if (s.planning) return
@@ -539,7 +594,7 @@ class PlanWizardViewModel(
     }
 
     /** 手动返程「完成」：终点 →(返程途经点)→ 起点（§6 反向） */
-    fun finishReturn() {
+    fun finishReturn(): Unit {
         val s = _state.value
         val a = s.end?.latLng ?: return
         val b = s.start?.latLng ?: return
@@ -563,7 +618,14 @@ class PlanWizardViewModel(
                 return@launch
             }
             _state.update {
-                it.copy(planning = false, returnPoints = merged.points, returnDistM = merged.distanceM.toDouble(), returnDurS = merged.durationS, returnReady = true, returnStale = false)
+                it.copy(
+                    planning = false,
+                    returnPoints = merged.points,
+                    returnDistM = merged.distanceM.toDouble(),
+                    returnDurS = merged.durationS,
+                    returnReady = true,
+                    returnStale = false,
+                )
             }
         }
     }
@@ -584,7 +646,7 @@ class PlanWizardViewModel(
         }
     }
 
-    fun save() {
+    fun save(): Unit {
         val s = _state.value
         val start = s.start ?: return
         val end = s.end ?: return
@@ -596,7 +658,11 @@ class PlanWizardViewModel(
                 val outPts = s.outboundPoints.map { LatLngValue(it.latitude, it.longitude) }
                 val outMetrics = runCatching { RouteEvaluator.evaluate(outPts, queryElevation) }.getOrNull()
                 val retPts = s.returnPoints.map { LatLngValue(it.latitude, it.longitude) }
-                val retMetrics = if (retPts.size >= 2) runCatching { RouteEvaluator.evaluate(retPts, queryElevation) }.getOrNull() else null
+                val retMetrics = if (retPts.size >= 2) {
+                    runCatching { RouteEvaluator.evaluate(retPts, queryElevation) }.getOrNull()
+                } else {
+                    null
+                }
                 val outLeg = PlannedLegEntity(
                     id = UUID.randomUUID().toString(),
                     plannedRouteId = routeId,
@@ -605,7 +671,9 @@ class PlanWizardViewModel(
                     ascentM = outMetrics?.ascentM, // H-06：不可用落 null，绝不编造
                     descentM = outMetrics?.descentM,
                     estimatedMin = ceil(s.outboundDurS / 60.0).toInt(),
-                    difficulty = outMetrics?.ascentM?.let { asc -> RouteEvaluator.difficultyOf(outMetrics.distanceM, asc).name },
+                    difficulty = outMetrics?.ascentM?.let { asc ->
+                        RouteEvaluator.difficultyOf(outMetrics.distanceM, asc).name
+                    },
                     polylineJson = PolylineJson.encode(PolylineSimplifier.simplify(outPts, POLYLINE_EPSILON_M)),
                 )
                 val legs = ArrayList<PlannedLegEntity>(2)
@@ -619,7 +687,9 @@ class PlanWizardViewModel(
                         ascentM = retMetrics?.ascentM,
                         descentM = retMetrics?.descentM,
                         estimatedMin = ceil(s.returnDurS / 60.0).toInt(),
-                        difficulty = retMetrics?.ascentM?.let { asc -> RouteEvaluator.difficultyOf(retMetrics.distanceM, asc).name },
+                        difficulty = retMetrics?.ascentM?.let { asc ->
+                            RouteEvaluator.difficultyOf(retMetrics.distanceM, asc).name
+                        },
                         polylineJson = PolylineJson.encode(PolylineSimplifier.simplify(retPts, POLYLINE_EPSILON_M)),
                     )
                 }
@@ -627,7 +697,11 @@ class PlanWizardViewModel(
                     id = routeId,
                     name = s.name.trim().ifEmpty {
                         listOfNotNull(s.start.name, s.end.name).joinToString("-").ifEmpty {
-                            appContext.getString(CoreR.string.plan_route_default, java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")))
+                            appContext.getString(
+                                CoreR.string.plan_route_default,
+                                java.time.LocalDateTime.now()
+                                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")),
+                            )
                         }
                     },
                     note = s.note.trim().ifEmpty { null },

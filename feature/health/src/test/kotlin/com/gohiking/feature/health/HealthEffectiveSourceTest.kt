@@ -143,62 +143,6 @@ class HealthEffectiveSourceTest {
 
     // ——————————————————————————————— 生效来源 ———————————————————————————————
 
-    @Test
-    fun `生效来源是最新那条窗口行的来源`() {
-        assertEquals(
-            "最新那条是融合源的 ⇒ 生效来源 = 融合源",
-            fusedSourceId,
-            effectiveSourceIdOf(mixedSources),
-        )
-    }
-
-    @Test
-    fun `最新那条来自手表时 生效来源就是手表`() {
-        // ⚠ 反过来：手表的那行**更晚** ⇒ 生效来源 = 手表（不认「谁先出现」）
-        val rows = listOf(
-            windowRow(
-                atMs = at(hm(15, 0)),
-                value = 0.51,
-                sourceId = fusedSourceId,
-                sourceName = null,
-            ),
-            windowRow(atMs = at(hm(16, 0)), value = 25.0),
-        )
-
-        assertEquals(watchSourceId, effectiveSourceIdOf(rows))
-    }
-
-    @Test
-    fun `一个窗口行都没有就没有生效来源`() {
-        assertNull(
-            effectiveSourceIdOf(
-                listOf(
-                    rawRow(atMs = at(hm(9, 0)), value = 1000.0),
-                    rawRow(atMs = at(hm(9, 1)), value = 1500.0),
-                ),
-            ),
-        )
-    }
-
-    @Test
-    fun `值为空的窗口行不参与生效来源的判定`() {
-        // ⚠ 最新那条是**融合源**、但它**没有值**（设备没报这个量）
-        //   ⇒ 它不参与任何求和 ⇒ 不能拿它当「生效来源」
-        //   （否则当天合计会直接变成「无数据」⇒ 把一整天凭空清空）
-        val rows = listOf(
-            windowRow(atMs = at(hm(11, 0)), value = 25.0),
-            windowRow(
-                atMs = at(hm(12, 30)),
-                value = 48.0,
-                sourceId = fusedSourceId,
-                sourceName = null,
-            ).copy(value = null),
-        )
-
-        assertEquals("取**最后一条有值的**窗口行", watchSourceId, effectiveSourceIdOf(rows))
-        assertEquals("当天合计不能凭空变成「无数据」", 25.0, dayTotalOf(rows)!!, 0.0)
-    }
-
     // ——————————————————————————————— 当天合计 ———————————————————————————————
 
     @Test

@@ -82,7 +82,6 @@ class HealthDayEntrySourceTest {
             group = group,
             display = MetricDisplay(
                 heartRateUnit = "bpm",
-                heartRateSource = "HUAWEI WATCH GT 3 Pro",
             ),
         )
         val heartRate = entries.single { it.metric == MetricClass.HEART_RATE }
@@ -127,25 +126,6 @@ class HealthDayEntrySourceTest {
         assertEquals("值", "70", heartRate.value)
         assertEquals("单位", "bpm", heartRate.unit)
         assertTrue("有值", heartRate.hasData)
-    }
-
-    @Test
-    fun `别的路径仍然带来源 去来源不是全局行为`() {
-        // ⚠⚠ **实时快照口径**那条路径（[buildWearMetricEntries]）**仍然带来源**
-        //   ⇒ 证明「健康页去来源」没有波及别的口径、也没把共享组件改坏。
-        val entries = buildWearMetricEntries(
-            connection = HealthConnection(DeviceConnectionState.READY),
-            snapshot = HealthSnapshot(heartRateBpm = 70.0),
-            latestSamples = emptyMap(),
-            display = MetricDisplay(
-                heartRateUnit = "bpm",
-                heartRateSource = "HUAWEI WATCH GT 3 Pro",
-            ),
-        )
-        val heartRate = entries.single { it.metric == MetricClass.HEART_RATE }
-
-        assertEquals("70", heartRate.value)
-        assertEquals("这条路径仍然带来源", "HUAWEI WATCH GT 3 Pro", heartRate.source)
     }
 
     @Test

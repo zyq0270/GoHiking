@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.media
 
 import android.content.Context
@@ -53,7 +54,7 @@ class PhotoMapViewModel(
      *
      * 幂等：已在扫且非 force 时直接返回；force 会取消进行中的扫描重来。
      */
-    fun startScan(force: Boolean = false) {
+    fun startScan(force: Boolean = false): Unit {
         if (scanJob?.isActive == true) {
             if (!force) return
             scanJob?.cancel()
@@ -101,12 +102,12 @@ class PhotoMapViewModel(
      * 是后来才授的，此时必须重扫才能把照片的经纬度读出来 —— 增量扫描靠
      * `media_index.scanTrusted` 自己判断哪些行需要重读（见 [MediaScanner]）。
      */
-    fun onPermissionGranted() {
+    fun onPermissionGranted(): Unit {
         if (_state.value.photos != null || scanJob?.isActive == true) return
         startScan()
     }
 
-    override fun onCleared() {
+    override fun onCleared(): Unit {
         scanJob?.cancel()
         super.onCleared()
     }

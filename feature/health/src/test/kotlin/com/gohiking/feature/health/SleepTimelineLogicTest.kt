@@ -535,10 +535,10 @@ class SleepTimelineLogicTest {
         // ⚠⚠ **REM 泳道默认不画**（我们与戒指都产不出 REM）⇒ 常态是**三条**
         val lanes = sleepDrawnLanesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT)))
         assertEquals("常态三条泳道", 3, lanes.size)
-        val heights = sleepLaneHeightsDpOf(SLEEP_TIMELINE_HEIGHT_DP, lanes)
+        val heights = sleepLaneHeightsDpOf(SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, lanes)
         assertEquals(
             "三条泳道加起来 = 总高",
-            SLEEP_TIMELINE_HEIGHT_DP,
+            SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP,
             heights.sum(),
             1e-3f,
         )
@@ -577,16 +577,16 @@ class SleepTimelineLogicTest {
             listOf(SleepStage.AWAKE, SleepStage.LIGHT, SleepStage.REM, SleepStage.DEEP),
             lanes,
         )
-        val heights = sleepLaneHeightsDpOf(SLEEP_TIMELINE_HEIGHT_DP, lanes)
-        assertEquals("四层加起来 = 总高", SLEEP_TIMELINE_HEIGHT_DP, heights.sum(), 1e-3f)
+        val heights = sleepLaneHeightsDpOf(SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, lanes)
+        assertEquals("四层加起来 = 总高", SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, heights.sum(), 1e-3f)
     }
 
     @Test
     fun `泳道 清醒永远是那根固定粗细的细条`() {
         // ⚠⚠ 清醒固定 6dp（⚠ 不随「有没有 REM 泳道」变粗）
-        val three = sleepLaneHeightsDpOf(SLEEP_TIMELINE_HEIGHT_DP, sleepDrawnLanesOf(emptyList()))
+        val three = sleepLaneHeightsDpOf(SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP, sleepDrawnLanesOf(emptyList()))
         val four = sleepLaneHeightsDpOf(
-            SLEEP_TIMELINE_HEIGHT_DP,
+            SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP,
             sleepDrawnLanesOf(listOf(segment(0L, hourMs, SleepStage.REM))),
         )
         assertEquals("三种时清醒 = 6dp", 6f, three.first(), 1e-3f)
@@ -596,7 +596,7 @@ class SleepTimelineLogicTest {
     @Test
     fun `泳道 清醒最窄深睡最厚`() {
         val heights = sleepLaneHeightsDpOf(
-            SLEEP_TIMELINE_HEIGHT_DP,
+            SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP,
             sleepDrawnLanesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT))),
         )
         assertTrue("清醒比浅睡窄（顶部那一根细条）", heights[0] < heights[1])

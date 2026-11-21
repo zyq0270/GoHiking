@@ -155,8 +155,14 @@ data class SleepSegmentUi(
  *   - ⚠ **null ⇒ 用 [sleepTotalDurationMsOf] 兜底**（⚠ 那个函数是「各段之和、**不裁**」
  *     ⇒ ⇒ 与落库**同一口径** ⇒ ⇒ **绝不**用「裁剪后」的段去重算
  *     ⇒ 否则又会不一致（⚠ 这就是曾经那个 bug）。
- * @property tzOffsetMinutes **那一晚的时区偏移**（分钟）；**null ⇒ 退回系统时区**
+ * @property tzOffsetMinutes **那一页的兜底时区偏移**（分钟）；**null ⇒ 退回系统时区**
  *   （⚠ **仅兜底**：正常路径恒有值 —— 由仓储按「那一夜」给出 ⇒ 历史不被改时区篡改）。
+ * @property fallAsleepTzOffsetMinutes **入睡那一段所属「那一夜」的偏移**（分钟）。
+ *   ⚠⚠ **审查修复：SPC-5-09**（PRD v1.68 ㊱ ④ / D-125 ④「渲染时钟用**那一夜自己的偏移**」）：
+ *   同一页可能既有夜间觉、又有白天补觉 ⇒ **两段可能来自不同的夜**（跨时区旅行）
+ *   ⇒ ⇒ **左端标注用入睡那一段自己的偏移**、**右端标注用醒来那一段自己的偏移**
+ *   ⇒ ⚠ null ⇒ 退回 [tzOffsetMinutes]。
+ * @property wakeUpTzOffsetMinutes **醒来那一段所属「那一夜」的偏移**（分钟）；⚠ 同上。
  *
  * ## ⚠⚠ 为什么时区偏移要**跟着一夜走**（而不是用系统当前时区）
  *
@@ -172,6 +178,8 @@ data class SleepDayUiModel(
     val wakeUpAtMs: Long? = null,
     val totalSleepDurationMs: Long? = null,
     val tzOffsetMinutes: Int? = null,
+    val fallAsleepTzOffsetMinutes: Int? = null,
+    val wakeUpTzOffsetMinutes: Int? = null,
 )
 
 /**
@@ -649,8 +657,11 @@ fun sleepLaneHeightsDpOf(totalHeightDp: Float, lanes: List<SleepStage>): List<Fl
  * @param colors 阶段配色（⚠ **由调用方从同一份调色板取** ⇒ 与图例、与其它图同源）。
  * @param modifier 修饰符。
  * @param height 图表高度（dp；⚠ 泳道比例不变 ⇒ 只影响粗细；⚠ **空态也占这么高** ⇒ 布局不跳）。
- * @param tzOffsetMinutes **那一晚的时区偏移**（分钟）；**null ⇒ 用系统时区**
- *   （⚠ 渲染「入睡 23:44」必须用**那一晚的偏移** ⇒ 否则改了时区看历史 ⇒ 时刻全错）。
+ * @param tzOffsetMinutes **那一页的兜底时区偏移**（分钟）；**null ⇒ 用系统时区**
+ *   （⚠ 渲染「入睡 23:44」必须用**那一夜自己的偏移** ⇒ 否则改了时区看历史 ⇒ 时刻全错）。
+ * @param fallAsleepTzOffsetMinutes **入睡那一段所属「那一夜」的偏移**（分钟）；
+ *   ⚠ null ⇒ 退回 [tzOffsetMinutes]（⚠ 审查修复：SPC-5-09 每一段用自己所属那一夜的偏移）。
+ * @param wakeUpTzOffsetMinutes **醒来那一段所属「那一夜」的偏移**（分钟）；⚠ 同上。
  */
 @Composable
 fun SleepStageTimeline(
@@ -659,9 +670,11 @@ fun SleepStageTimeline(
     wakeUpAtMs: Long?,
     colors: SleepStageColors,
     modifier: Modifier = Modifier,
-    height: Dp = SLEEP_TIMELINE_HEIGHT_DP.dp,
+    height: Dp = SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP.dp,
     tzOffsetMinutes: Int? = null,
-) {
+    fallAsleepTzOffsetMinutes: Int? = null,
+    wakeUpTzOffsetMinutes: Int? = null,
+): Unit {
     val normalized = remember(segments) { sleepSegmentsNormalized(segments) }
     val domain = remember(normalized, fallAsleepAtMs, wakeUpAtMs) {
         sleepTimelineDomainOf(normalized, fallAsleepAtMs, wakeUpAtMs)
@@ -677,18 +690,23 @@ fun SleepStageTimeline(
     }
     // ⚠⚠⚠ **要画哪几条泳道 = 由数据决定**（⚠ REM 默认不画；将来有 REM 源 ⇒ 自动多一层）
     val lanes = remember(normalized) { sleepDrawnLanesOf(normalized) }
-    val fallAsleepText = fallAsleepAtMs?.let { sleepClockTextOf(it, tzOffsetMinutes) }
-    val wakeUpText = wakeUpAtMs?.let { sleepClockTextOf(it, tzOffsetMinutes) }
+    // ⚠⚠ 审查修复：SPC-5-09 **两端标注各用「自己那一段」所属那一夜的偏移**
+    //   ⇒ ⚠ 同一页可能有「夜间觉 + 白天补觉」两段（跨时区旅行 ⇒ 两段的偏移不同）
+    //   ⇒ ⇒ 左端用入睡那一段的偏移、右端用醒来那一段的偏移（⚠ 不用整页一个偏移）
+    val fallAsleepTz = fallAsleepTzOffsetMinutes ?: tzOffsetMinutes
+    val wakeUpTz = wakeUpTzOffsetMinutes ?: tzOffsetMinutes
+    val fallAsleepText = fallAsleepAtMs?.let { sleepClockTextOf(it, fallAsleepTz) }
+    val wakeUpText = wakeUpAtMs?.let { sleepClockTextOf(it, wakeUpTz) }
     val spoken = buildString {
         // ⚠ 指标名**取 core 的那一份**（`wear_metric_sleep`）⇒ 全仓一个口径（⚠ 不另起一个名）
         append(stringResource(CoreR.string.wear_metric_sleep))
         if (fallAsleepText != null) {
             append(' ')
-            append(stringResource(R.string.health_sleep_fall_asleep, fallAsleepText))
+            append(stringResource(CoreR.string.health_sleep_fall_asleep, fallAsleepText))
         }
         if (wakeUpText != null) {
             append(' ')
-            append(stringResource(R.string.health_sleep_wake_up, wakeUpText))
+            append(stringResource(CoreR.string.health_sleep_wake_up, wakeUpText))
         }
     }
     Column(modifier = modifier) {
@@ -721,22 +739,22 @@ fun SleepStageTimeline(
                 //   ⇒ 宽度兜一个最小值 ⇒ 宁可稍微盖住下一段，也别让这一段凭空不见。
                 var startPx = block.startFraction * size.width
                 var endPx = block.endFraction * size.width
-                if (endPx - startPx < SLEEP_MIN_BLOCK_WIDTH_DP * density) {
-                    endPx = startPx + SLEEP_MIN_BLOCK_WIDTH_DP * density
+                if (endPx - startPx < SleepTimelineDefaults.SLEEP_MIN_BLOCK_WIDTH_DP * density) {
+                    endPx = startPx + SleepTimelineDefaults.SLEEP_MIN_BLOCK_WIDTH_DP * density
                 }
                 if (startPx < 0f) startPx = 0f
                 if (endPx > size.width) endPx = size.width
                 if (endPx <= startPx) return@forEach
                 val color = if (block.stage == null) {
                     // ⚠⚠ **降级形态**：中性色 + 低透明度 ⇒ 一看就是「这里没有阶段信息」
-                    colors.neutral.copy(alpha = SLEEP_NEUTRAL_ALPHA)
+                    colors.neutral.copy(alpha = SleepTimelineDefaults.SLEEP_NEUTRAL_ALPHA)
                 } else {
                     colors.colorOf(block.stage)
                 }
                 val blockHeightPx = bottomPx - topPx
                 // ⚠ 圆角不能超过块的一半（否则会被裁成奇怪的形状）
                 val radiusPx = minOf(
-                    SLEEP_BLOCK_CORNER_RADIUS_DP * density,
+                    SleepTimelineDefaults.SLEEP_BLOCK_CORNER_RADIUS_DP * density,
                     blockHeightPx / 2f,
                     (endPx - startPx) / 2f,
                 )
@@ -748,7 +766,7 @@ fun SleepStageTimeline(
                 )
             }
         }
-        Spacer(Modifier.height(SLEEP_LABEL_GAP_DP.dp))
+        Spacer(Modifier.height(SleepTimelineDefaults.SLEEP_LABEL_GAP_DP.dp))
         // ⚠⚠ **两端标注**：「日期 + 入睡/醒来时刻」
         //   ⚠ 入睡 / 醒来**可空** ⇒ 对应那一端**不标注**（不写「入睡 —」这种鬼话）
         Row(
@@ -757,13 +775,13 @@ fun SleepStageTimeline(
         ) {
             SleepEdgeLabel(
                 dateMs = fallAsleepAtMs,
-                eventText = fallAsleepText?.let { stringResource(R.string.health_sleep_fall_asleep, it) },
+                eventText = fallAsleepText?.let { stringResource(CoreR.string.health_sleep_fall_asleep, it) },
                 tzOffsetMinutes = tzOffsetMinutes,
                 modifier = Modifier.weight(1f),
             )
             SleepEdgeLabel(
                 dateMs = wakeUpAtMs,
-                eventText = wakeUpText?.let { stringResource(R.string.health_sleep_wake_up, it) },
+                eventText = wakeUpText?.let { stringResource(CoreR.string.health_sleep_wake_up, it) },
                 tzOffsetMinutes = tzOffsetMinutes,
                 horizontalAlignment = Alignment.End,
                 modifier = Modifier.weight(1f),
@@ -827,8 +845,8 @@ fun sleepDurationTextOf(
 @Composable
 private fun SleepEmptyPlaceholder(
     modifier: Modifier = Modifier,
-    height: Dp = SLEEP_TIMELINE_HEIGHT_DP.dp,
-) {
+    height: Dp = SleepTimelineDefaults.SLEEP_TIMELINE_HEIGHT_DP.dp,
+): Unit {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -836,8 +854,8 @@ private fun SleepEmptyPlaceholder(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = stringResource(R.string.health_sleep_empty_hint),
-            fontSize = SLEEP_EMPTY_SP.sp,
+            text = stringResource(CoreR.string.health_sleep_empty_hint),
+            fontSize = SleepTimelineDefaults.SLEEP_EMPTY_SP.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
         )
@@ -860,18 +878,18 @@ private fun SleepEdgeLabel(
     modifier: Modifier = Modifier,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     tzOffsetMinutes: Int? = null,
-) {
+): Unit {
     if (dateMs == null || eventText == null) return
     Column(modifier = modifier, horizontalAlignment = horizontalAlignment) {
         Text(
             text = sleepDateTextOf(dateMs, tzOffsetMinutes),
-            fontSize = SLEEP_EDGE_DATE_SP.sp,
+            fontSize = SleepTimelineDefaults.SLEEP_EDGE_DATE_SP.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         Text(
             text = eventText,
-            fontSize = SLEEP_EDGE_EVENT_SP.sp,
+            fontSize = SleepTimelineDefaults.SLEEP_EDGE_EVENT_SP.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
@@ -911,13 +929,13 @@ fun SleepStageLegend(
     modifier: Modifier = Modifier,
     stages: List<SleepStage> = SLEEP_STAGE_LEGEND_ORDER,
     unavailableStages: Set<SleepStage> = emptySet(),
-) {
+): Unit {
     if (stages.isEmpty()) return
     FlowRow(
         modifier = modifier,
         // ⚠ **左对齐**（⚠ 与健康页既有的来源图例 [HealthChartLegend] 同一套 ⇒ 全页图例语言一致）
-        horizontalArrangement = Arrangement.spacedBy(SLEEP_LEGEND_ITEM_SPACING_DP.dp),
-        verticalArrangement = Arrangement.spacedBy(SLEEP_LEGEND_ROW_SPACING_DP.dp),
+        horizontalArrangement = Arrangement.spacedBy(SleepTimelineDefaults.SLEEP_LEGEND_ITEM_SPACING_DP.dp),
+        verticalArrangement = Arrangement.spacedBy(SleepTimelineDefaults.SLEEP_LEGEND_ROW_SPACING_DP.dp),
     ) {
         stages.forEach { stage ->
             val unavailable = stage in unavailableStages
@@ -925,25 +943,26 @@ fun SleepStageLegend(
                 Box(
                     Modifier
                         // ⚠⚠ **色块**（同 [HealthChartLegend]：14dp × 10dp、2dp 小圆角）
-                        .size(width = SLEEP_LEGEND_SWATCH_WIDTH_DP.dp, height = SLEEP_LEGEND_SWATCH_HEIGHT_DP.dp)
+                        .size(width = SleepTimelineDefaults.SLEEP_LEGEND_SWATCH_WIDTH_DP.dp, height =
+                            SleepTimelineDefaults.SLEEP_LEGEND_SWATCH_HEIGHT_DP.dp)
                         .background(
                             color = if (unavailable) {
                                 // ⚠⚠⚠ **置灰态**：不是那个阶段的颜色（⚠ 否则会与「浅睡的灰」撞）
                                 //   ⇒ 用**中性色的淡版** ⇒ 一眼看出「这一档现在没有」
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                                    .copy(alpha = SLEEP_UNAVAILABLE_ALPHA)
+                                    .copy(alpha = SleepTimelineDefaults.SLEEP_UNAVAILABLE_ALPHA)
                             } else {
                                 colors.colorOf(stage)
                             },
-                            shape = RoundedCornerShape(SLEEP_LEGEND_SWATCH_CORNER_DP.dp),
+                            shape = RoundedCornerShape(SleepTimelineDefaults.SLEEP_LEGEND_SWATCH_CORNER_DP.dp),
                         ),
                 )
-                Spacer(Modifier.width(SLEEP_LEGEND_SWATCH_GAP_DP.dp))
+                Spacer(Modifier.width(SleepTimelineDefaults.SLEEP_LEGEND_SWATCH_GAP_DP.dp))
                 Text(
                     text = if (unavailable) {
                         // ⚠⚠⚠ **文案必须标出「不可得」**（⚠ 只置灰不说 ⇒ 用户会以为是配色问题）
                         sleepStageLabelOf(stage) +
-                            stringResource(R.string.health_sleep_stage_unavailable_suffix)
+                            stringResource(CoreR.string.health_sleep_stage_unavailable_suffix)
                     } else {
                         sleepStageLabelOf(stage)
                     },
@@ -959,10 +978,10 @@ fun SleepStageLegend(
 /** 阶段的**本地化名字**（图例用；⚠ 只取资源里那一份 ⇒ 不硬编码中文）。 */
 @Composable
 private fun sleepStageLabelOf(stage: SleepStage): String = when (stage) {
-    SleepStage.DEEP -> stringResource(R.string.health_sleep_stage_deep)
-    SleepStage.LIGHT -> stringResource(R.string.health_sleep_stage_light)
-    SleepStage.REM -> stringResource(R.string.health_sleep_stage_rem)
-    SleepStage.AWAKE -> stringResource(R.string.health_sleep_stage_awake)
+    SleepStage.DEEP -> stringResource(CoreR.string.health_sleep_stage_deep)
+    SleepStage.LIGHT -> stringResource(CoreR.string.health_sleep_stage_light)
+    SleepStage.REM -> stringResource(CoreR.string.health_sleep_stage_rem)
+    SleepStage.AWAKE -> stringResource(CoreR.string.health_sleep_stage_awake)
 }
 
 /**
@@ -985,7 +1004,7 @@ fun SleepStageNote(
     partial: Boolean,
     colors: SleepStageColors,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -994,46 +1013,27 @@ fun SleepStageNote(
         // ⚠ **中性色小方块**（与图上的降级块**同一个颜色 + 同一个透明度** ⇒ 对得上）
         Box(
             Modifier
-                .size(SLEEP_NOTE_SWATCH_DP.dp)
+                .size(SleepTimelineDefaults.SLEEP_NOTE_SWATCH_DP.dp)
                 .background(
-                    colors.neutral.copy(alpha = SLEEP_NEUTRAL_ALPHA),
-                    RoundedCornerShape(SLEEP_LEGEND_SWATCH_CORNER_DP.dp),
+                    colors.neutral.copy(alpha = SleepTimelineDefaults.SLEEP_NEUTRAL_ALPHA),
+                    RoundedCornerShape(SleepTimelineDefaults.SLEEP_LEGEND_SWATCH_CORNER_DP.dp),
                 ),
         )
-        Spacer(Modifier.width(SLEEP_NOTE_SWATCH_GAP_DP.dp))
+        Spacer(Modifier.width(SleepTimelineDefaults.SLEEP_NOTE_SWATCH_GAP_DP.dp))
         Text(
             text = stringResource(
                 if (partial) {
-                    R.string.health_sleep_stage_note_partial
+                    CoreR.string.health_sleep_stage_note_partial
                 } else {
-                    R.string.health_sleep_stage_note_none
+                    CoreR.string.health_sleep_stage_note_none
                 },
             ),
-            fontSize = SLEEP_NOTE_SP.sp,
+            fontSize = SleepTimelineDefaults.SLEEP_NOTE_SP.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }
 }
-
-/** 说明里那个中性色小方块的边长（dp）。 */
-const val SLEEP_NOTE_SWATCH_DP: Int = 10
-
-/** 说明里小方块与文字之间的间距（dp）。 */
-const val SLEEP_NOTE_SWATCH_GAP_DP: Int = 6
-
-/** 说明文字的字号（sp）。 */
-const val SLEEP_NOTE_SP: Int = 12
-
-/**
- * **「不可得」色标的置灰强度**（= 中性色的不透明度）。
- *
- * ⚠⚠ 为什么**不是**那个阶段自己的颜色：
- * - 浅睡那一档**本来就是灰**（`secondary`）⇒ 置灰若也用灰 ⇒ **两档撞在一起**；
- * - ⇒ 置灰用**中性色的淡版**（`onSurfaceVariant` × 30%）⇒ 一眼看出「这一档现在没有」；
- * - ⚠ 加上文案里的「（不可得）」⇒ **形状 + 文字两个信号** ⇒ 不会看成配色问题。
- */
-const val SLEEP_UNAVAILABLE_ALPHA: Float = 0.3f
 
 /**
  * **「阶段为本机自算」**（一句短说明；⚠ 紧跟在阶段图例下面）。
@@ -1054,10 +1054,10 @@ const val SLEEP_UNAVAILABLE_ALPHA: Float = 0.3f
  * @param modifier 修饰符。
  */
 @Composable
-fun SleepStagesComputedNote(modifier: Modifier = Modifier) {
+fun SleepStagesComputedNote(modifier: Modifier = Modifier): Unit {
     Text(
-        text = stringResource(R.string.health_sleep_stage_locally_computed),
-        fontSize = SLEEP_NOTE_SP.sp,
+        text = stringResource(CoreR.string.health_sleep_stage_locally_computed),
+        fontSize = SleepTimelineDefaults.SLEEP_NOTE_SP.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 2,
         modifier = modifier,
@@ -1098,48 +1098,6 @@ internal fun sleepZoneOf(tzOffsetMinutes: Int?): ZoneId {
 // ————————————————————————————————————————————————————————————————————————————
 // ④ 常量
 // ————————————————————————————————————————————————————————————————————————————
-
-/** 图表高度（dp）。 */
-const val SLEEP_TIMELINE_HEIGHT_DP: Float = 56f
-
-/** 阶梯块的圆角（dp）。 */
-const val SLEEP_BLOCK_CORNER_RADIUS_DP: Float = 3f
-
-/** 阶梯块的**最小宽度**（dp）—— ⚠ 极短的段也要看得见。 */
-const val SLEEP_MIN_BLOCK_WIDTH_DP: Float = 1.5f
-
-/** 降级形态（无阶段）的中性色的**不透明度**。 */
-const val SLEEP_NEUTRAL_ALPHA: Float = 0.32f
-
-/** 图表与两端标注之间的间距（dp）。 */
-const val SLEEP_LABEL_GAP_DP: Int = 6
-
-/** 空态占位里的说明字号（sp）。 */
-const val SLEEP_EMPTY_SP: Int = 12
-
-/** 两端标注的**日期**字号（sp）。 */
-const val SLEEP_EDGE_DATE_SP: Int = 11
-
-/** 两端标注的**事件**字号（sp）。 */
-const val SLEEP_EDGE_EVENT_SP: Int = 11
-
-/** 图例色标的宽（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_SWATCH_WIDTH_DP: Int = 14
-
-/** 图例色标的高（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_SWATCH_HEIGHT_DP: Int = 10
-
-/** 图例色标的圆角（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_SWATCH_CORNER_DP: Int = 2
-
-/** 图例「色标 ↔ 文字」的间距（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_SWATCH_GAP_DP: Int = 6
-
-/** 图例「项 ↔ 项」的间距（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_ITEM_SPACING_DP: Int = 14
-
-/** 图例「行 ↔ 行」的间距（dp；⚠ 同 [HealthChartLegend]）。 */
-const val SLEEP_LEGEND_ROW_SPACING_DP: Int = 4
 
 /** 时刻格式（时:分；⚠ 与健康页既有的 `TIME_FORMAT` 同口径）。 */
 private val SLEEP_CLOCK_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)

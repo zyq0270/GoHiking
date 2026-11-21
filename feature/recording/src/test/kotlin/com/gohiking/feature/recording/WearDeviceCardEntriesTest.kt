@@ -10,11 +10,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * 记录页指标卡的「选源 + 显示筛选」（所有者 2026-11-19 定）。
+ * 记录页指标卡的「选源 + 逐项列出」（PRD `F-WEAR-34`）。
  *
  * 两条口径一起验：
- * - 「别处已展示」的项**不渲染**（recstats 已经列过，卡片再列就是重复）；
- * - 但它们的**手机候选照旧参与仲裁** —— 尤其步数：表没报步数时不能退化成「无数据」。
+ * - 指标卡**逐项列出全集指标**（审查修复：SPC-7-09 —— **不再有「隐藏项」**；
+ *   同一屏两份同样的数是**布局问题**，不靠隐藏数据解决）；
+ * - 手机侧的候选**照旧参与仲裁** —— 尤其步数：表没报步数时不能退化成「无数据」。
  */
 class WearDeviceCardEntriesTest {
 
@@ -25,8 +26,8 @@ class WearDeviceCardEntriesTest {
         entries.firstOrNull { it.metric == metric }
 
     @Test
-    fun `recstats 那五项不出现在卡片里`() {
-        // 设备侧也在报海拔 / 气压 ⇒ 依然不列：这五项整块由 recstats 负责，卡里不重复
+    fun `卡片逐项列出全集指标`() {
+        // ⚠ 设备侧也在报海拔 / 气压 ⇒ **照样列**（不再藏 recstats 已经展示过的那几项）
         val device = listOf(
             WearMetricEntry(MetricClass.PRESSURE, "1013", source = "手表"),
             WearMetricEntry(MetricClass.ALTITUDE, "1200 m", source = "手表"),
@@ -39,10 +40,20 @@ class WearDeviceCardEntriesTest {
             WearMetricEntry(MetricClass.ASCENT, "300 m", source = "本机气压计", sourceId = phoneGps),
         )
 
-        val resolved = resolveCardEntries(device, phone, RECSTAT_METRICS)
+        val resolved = resolveCardEntries(device, phone)
 
-        for (metric in RECSTAT_METRICS) {
-            assertNull("$metric 已由 recstats 展示，卡片不应再列", entryOf(resolved, metric))
+        // ⚠ **全集 15 项一项不少**（PRD F-WEAR-34：逐项列出全集指标）
+        assertEquals(MetricClass.entries.size, resolved.size)
+        assertEquals(MetricClass.entries.toSet(), resolved.map { it.metric }.toSet())
+        // ⚠ recstats 已经展示过的那几项**照样列在卡里**（不再被隐藏）
+        listOf(
+            MetricClass.PRESSURE,
+            MetricClass.ALTITUDE,
+            MetricClass.ASCENT,
+            MetricClass.PACE,
+            MetricClass.SPEED,
+        ).forEach { metric ->
+            assertNotNull("$metric 应当照列（不再隐藏）", entryOf(resolved, metric))
         }
         // 其余项照旧（心率 / 血氧 / 步数 / 睡眠 / 电量 / 设备信息 …）
         assertNotNull(entryOf(resolved, MetricClass.STEPS))
@@ -50,8 +61,8 @@ class WearDeviceCardEntriesTest {
     }
 
     @Test
-    fun `不传 hiddenMetrics 时仍是完整的指标全集`() {
-        val resolved = resolveCardEntries(emptyList(), emptyList(), emptySet())
+    fun `没有任何候选时仍是完整的指标全集`() {
+        val resolved = resolveCardEntries(emptyList(), emptyList())
         assertEquals(MetricClass.entries.size, resolved.size)
         assertEquals(MetricClass.entries.toSet(), resolved.map { it.metric }.toSet())
     }
@@ -63,7 +74,7 @@ class WearDeviceCardEntriesTest {
             WearMetricEntry(MetricClass.STEPS, "1200", source = "本机计步器", sourceId = phoneSteps),
         )
 
-        val steps = entryOf(resolveCardEntries(device, phone, RECSTAT_METRICS), MetricClass.STEPS)
+        val steps = entryOf(resolveCardEntries(device, phone), MetricClass.STEPS)
 
         assertEquals("8123", steps?.value)
         assertEquals("JRing", steps?.source)
@@ -78,7 +89,7 @@ class WearDeviceCardEntriesTest {
             WearMetricEntry(MetricClass.STEPS, "1200", source = "本机计步器", sourceId = phoneSteps),
         )
 
-        val steps = entryOf(resolveCardEntries(device, phone, RECSTAT_METRICS), MetricClass.STEPS)
+        val steps = entryOf(resolveCardEntries(device, phone), MetricClass.STEPS)
 
         assertEquals("1200", steps?.value)
         assertEquals("本机计步器", steps?.source)
@@ -89,7 +100,7 @@ class WearDeviceCardEntriesTest {
         val device = listOf(WearMetricEntry(MetricClass.STEPS, null, source = "JRing"))
         val phone = listOf(WearMetricEntry(MetricClass.STEPS, null, source = "本机计步器", sourceId = phoneSteps))
 
-        val steps = entryOf(resolveCardEntries(device, phone, RECSTAT_METRICS), MetricClass.STEPS)
+        val steps = entryOf(resolveCardEntries(device, phone), MetricClass.STEPS)
 
         assertNull(steps?.value)
         assertNull(steps?.source)

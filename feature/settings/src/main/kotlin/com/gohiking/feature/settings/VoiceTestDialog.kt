@@ -293,7 +293,7 @@ fun VoiceTestDialog(
                     )
                 } else if (outcome != null && outcome != TtsSpeakOutcome.SPOKEN) {
                     Text(
-                        text = stringResource(outcome!!.messageRes()),
+                        text = stringResource(requireNotNull(outcome).messageRes()),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 4.dp),

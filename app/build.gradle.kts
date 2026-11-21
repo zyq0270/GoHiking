@@ -181,7 +181,8 @@ kotlin {
 //   （`assembleRelease` 通过 finalizedBy 自动带上它，CI 无需额外配置）
 val verifyReleaseAssets by tasks.registering {
     group = "verification"
-    description = "Verifies the release APK still carries AMap SDK assets (a missing set means blank maps on every page)."
+    description =
+        "Verifies the release APK still carries AMap SDK assets (a missing set means blank maps on every page)."
 
     val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
     val explicitApk = (project.findProperty("verifyApk") as String?)?.takeIf { it.isNotBlank() }
@@ -236,7 +237,11 @@ val verifyReleaseAssets by tasks.registering {
                         }
                         if (tooFew) {
                             if (missingFiles.isNotEmpty() || missingDirs.isNotEmpty()) append("；")
-                            append("assets 仅 ").append(assets.size).append(" 条（应 ≥ ").append(minAssetCount).append(" 条）")
+                            append("assets 仅 ")
+                                .append(assets.size)
+                                .append(" 条（应 ≥ ")
+                                .append(minAssetCount)
+                                .append(" 条）")
                         }
                         append(" → 装到手机上所有页面的地图会白屏，禁止出包")
                     }

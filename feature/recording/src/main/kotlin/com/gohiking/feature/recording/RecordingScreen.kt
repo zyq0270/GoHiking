@@ -108,8 +108,8 @@ import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.data.repository.TripRepository
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.location.device.DeviceStatus
+import com.gohiking.core.model.AltitudeSource
 import com.gohiking.core.resources.R as CoreR
-import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -133,23 +133,36 @@ private const val PLAN_OFF_ROUTE_M = 200.0
 private const val KEY_BATTERY_PROMPT_DONE = "battery_prompt_done"
 
 /**
- * recstats（「本次记录数据」区块）已经展示过的手机侧指标 ⇒ 指标卡**只把它们当候选、不再重复列**。
+ * 记录页的**真实海拔来源**（审查修复：STD-7-08）。
  *
- * 口径来自所有者 2026-11-19：记录页同一屏里，这两处都来自**手机**，
- * 两份同样的数只会让人怀疑以哪份为准，白占版面。
+ * ## 为什么不能「按本机有没有气压计」猜
  *
- * ⚠ 故意**不含** `STEPS`：步数要在卡里标出**生效源**（设备名 /「本机计步器」）——
- * 「手机没随身带、手表也有步数」这条链路全靠它看得见；而且它必须继续当候选参与仲裁。
+ * ⚠ 此前指标卡的来源名按 `hasBarometer` 猜 ⇒ **来源名可能说谎**
+ *   （本仓红线：「来源说谎了（比数值本身更糟）」；CONTRIBUTING §2.6「数据不编造」）。
+ * ⇒ 这里给出**与 `AltitudeFuser.source` 同一套规则**的来源枚举。
  *
- * ⚠ 别把它改成 `private`：`WearDeviceCardEntriesTest` 用它保证「改口径时测试跟着变」。
+ * ## 规则（与 `core:location` 的 `AltitudeFuser.source` **一一对应**）
+ *
+ * | 条件 | 来源 |
+ * |---|---|
+ * | 用户在**本次记录**里手动校准过海拔（F-REC-64） | `MANUAL_CALIBRATED`（基准仍是 GPS + 手动偏移） |
+ * | 本机有气压计 | `BAROMETER_FUSED` |
+ * | 本机没有气压计 | `GPS_ONLY` |
+ *
+ * ⚠ **手动校准这一档由本页自己记**（校准动作就发生在本页 ⇒ 本页是唯一知道的人）；
+ *   崩溃恢复路径上 `AltitudeFuser.restoreRef` 会把来源重置回「有气压计 ⇒ 气压融合」⇒ 与本页的记录一致。
+ *
+ * ⚠ **待 core/data 配合**（见交付说明）：`SessionState.Active` 增一个 `altitudeSource` 字段
+ *   ⇒ 页面直接读**数据层算出来的**来源（不再由 UI 复述规则）。
  */
-internal val RECSTAT_METRICS: Set<MetricClass> = setOf(
-    MetricClass.PRESSURE,
-    MetricClass.ALTITUDE,
-    MetricClass.ASCENT,
-    MetricClass.PACE,
-    MetricClass.SPEED,
-)
+internal fun recordingAltitudeSource(
+    hasBarometer: Boolean,
+    manuallyCalibrated: Boolean,
+): AltitudeSource = when {
+    manuallyCalibrated -> AltitudeSource.MANUAL_CALIBRATED
+    hasBarometer -> AltitudeSource.BAROMETER_FUSED
+    else -> AltitudeSource.GPS_ONLY
+}
 
 @Composable
 fun RecordingScreen(
@@ -180,6 +193,13 @@ fun RecordingScreen(
     var showAltitudeCalibrate by remember { mutableStateOf(false) }
     var altitudeInput by remember { mutableStateOf("") }
     var altitudeInputError by remember { mutableStateOf(false) }
+    // ⚠ 审查修复：STD-7-08 —— 「手动校准过」是**本页**才知道的事实（校准动作发生在本页）
+    //   ⇒ 记下来 ⇒ 海拔的来源名不再按「本机有没有气压计」猜。
+    var altitudeManuallyCalibrated by rememberSaveable { mutableStateOf(false) }
+    val altitudeSource = recordingAltitudeSource(
+        hasBarometer = session.hasBarometerSensor(),
+        manuallyCalibrated = altitudeManuallyCalibrated,
+    )
     var planRemainingM by remember { mutableStateOf<Double?>(null) }
     var planOffRouteM by remember { mutableStateOf(0.0) }
     var stepWarnDismissed by remember { mutableStateOf(session.stepWarnAcceptedOnce()) }
@@ -287,7 +307,8 @@ fun RecordingScreen(
             val text = when (voice) {
                 is AlertVoice.Distance -> context.getString(CoreR.string.tts_alert_distance, voice.meters)
                 is AlertVoice.Ascent -> context.getString(CoreR.string.tts_alert_ascent, voice.meters, voice.altitudeM)
-                is AlertVoice.Descent -> context.getString(CoreR.string.tts_alert_descent, voice.meters, voice.altitudeM)
+                is AlertVoice.Descent -> context.getString(CoreR.string.tts_alert_descent, voice.meters,
+                    voice.altitudeM)
             }
             ttsSpeaker.speak(text)
         }
@@ -495,16 +516,19 @@ fun RecordingScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active.alertsEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (active.alertsEnabled) MaterialTheme.colorScheme.primaryContainer else
+                                MaterialTheme.colorScheme.surfaceVariant,
                             modifier = alertsModifier,
                         ) {
                             Text(
                                 text = stringResource(CoreR.string.rec_alert_tag) + ": " +
                                     stringResource(
-                                        if (active.alertsEnabled) CoreR.string.rec_alert_on else CoreR.string.rec_alert_off,
+                                        if (active.alertsEnabled) CoreR.string.rec_alert_on else
+                                            CoreR.string.rec_alert_off,
                                     ),
                                 fontSize = 12.sp,
-                                color = if (active.alertsEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (active.alertsEnabled) MaterialTheme.colorScheme.onPrimaryContainer else
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
@@ -588,7 +612,8 @@ fun RecordingScreen(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp, modifier =
+                        Modifier.padding(vertical = 8.dp))
                     // 次指标：两行三列 6 宫格（可换行，不挤爆）。
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         metricsLayout.secondary.chunked(3).forEach { rowItems ->
@@ -612,12 +637,11 @@ fun RecordingScreen(
                     connection = wearConnection,
                     snapshot = wearSnapshot,
                     deviceName = wearDeviceName,
-                    // 手机侧六项进卡**只为当仲裁候选**（尤其步数：设备优先、手机降级为候选），
-                    // 其中五项由下方 recstats 展示 ⇒ 交给 hiddenMetrics 挡掉，避免同一屏两份同样的数
-                    phoneCandidates = phoneMetricEntries(active, session.hasBarometerSensor()),
+                    // 手机侧六项进卡**只为当仲裁候选**（尤其步数：设备优先、手机降级为候选）
+                    // ⚠ 审查修复：SPC-7-09 —— **不再隐藏任何一项**（PRD F-WEAR-34：逐项列出全集指标）
+                    phoneCandidates = phoneMetricEntries(active, altitudeSource),
                     // 设备侧的步数（可空）：与手机步数一起进仲裁 ⇒ 显示生效源的那一个
                     deviceStepSample = deviceStepSample,
-                    hiddenMetrics = RECSTAT_METRICS,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -838,7 +862,8 @@ fun RecordingScreen(
                             )
                             SmallStat(
                                 label = stringResource(CoreR.string.rec_stat_steps),
-                                value = if (trip.steps >= 0) trip.steps.toString() else stringResource(CoreR.string.common_stat_unknown),
+                                value = if (trip.steps >= 0) trip.steps.toString() else
+                                    stringResource(CoreR.string.common_stat_unknown),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -996,6 +1021,9 @@ fun RecordingScreen(
                         altitudeInputError = true
                     } else {
                         session.calibrateAltitude(v)
+                        // ⚠ 审查修复：STD-7-08 —— 手动校准后来源变成「手动校准」⇒ 记下来，
+                        //   指标卡的来源名才不会继续说「本机气压计」（那是在说谎）。
+                        altitudeManuallyCalibrated = true
                         showAltitudeCalibrate = false
                     }
                 }) { Text(stringResource(CoreR.string.common_action_confirm)) }

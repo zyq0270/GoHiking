@@ -242,7 +242,8 @@ private fun TripDetailContent(
             }
             return@Column
         }
-        val trip = state.trip!!
+        // ⚠ 审查修复：STD-4-01 —— 禁 `!!`；上面已判过 null ⇒ 这里显式断言
+        val trip = requireNotNull(state.trip) { "行程还没加载出来" }
 
         // F-HIS-21 地图区（P-11 原型：固定高度，切 Tab 时保持可见，标记点击定位 F-HIS-27）
         TripMap(
@@ -729,8 +730,10 @@ private fun OverviewGrid(trip: TripEntity) {
         stringResource(CoreR.string.hist_overview_paused) to Formatters.durationText(trip.pausedDurationSec),
         stringResource(CoreR.string.rec_stat_climb) to Formatters.metersText(trip.totalAscentM),
         stringResource(CoreR.string.hist_overview_descent) to Formatters.metersText(trip.totalDescentM),
-        stringResource(CoreR.string.hist_overview_max_alt) to (trip.maxAltitudeM?.let { Formatters.metersText(it) } ?: unknown),
-        stringResource(CoreR.string.hist_overview_min_alt) to (trip.minAltitudeM?.let { Formatters.metersText(it) } ?: unknown),
+        stringResource(CoreR.string.hist_overview_max_alt) to (trip.maxAltitudeM?.let { Formatters.metersText(it) } ?:
+            unknown),
+        stringResource(CoreR.string.hist_overview_min_alt) to (trip.minAltitudeM?.let { Formatters.metersText(it) } ?:
+            unknown),
         stringResource(CoreR.string.hist_overview_avg_speed) to (Formatters.speedText(trip.avgSpeedMps) ?: unknown),
         stringResource(CoreR.string.hist_overview_avg_pace) to (Formatters.paceText(trip.avgPaceSecPerKm) ?: unknown),
         stringResource(CoreR.string.rec_stat_steps) to (if (trip.steps >= 0) trip.steps.toString() else unknown),

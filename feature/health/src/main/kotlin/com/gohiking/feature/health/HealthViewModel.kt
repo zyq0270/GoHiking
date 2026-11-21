@@ -5,7 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.HealthSnapshot
-import com.gohiking.core.data.sleep.SleepRepository
+import com.gohiking.core.data.repository.SleepRepository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
@@ -32,7 +32,7 @@ import java.time.LocalDate
  * ⚠ 这里**只放原始数据**（连接状态 / 快照 / 最新样本），不放拼好的 `List<WearMetricEntry>`：
  * 指标名 / 单位 / 来源名都要用 `stringResource` 取，而 ViewModel 拿不到资源；
  * 一旦把已格式化的文案缓存在 ViewModel 里，切换语言（Activity 重建但 ViewModel 存活）就会停在旧语言
- * —— 记录页 N-07 已经踩过这个坑。⇒ 组装留在 Compose 侧调 [buildWearMetricEntries]（纯函数、可单测）。
+ * —— 记录页 N-07 已经踩过这个坑。⇒ 组装留在 Compose 侧调 [buildDayEntries]（纯函数、可单测）。
  *
  * @property connection 连接状态（决定设备侧的数值是否可信，PRD §9.0.4）。
  * @property snapshot 实时指标快照（心率 / 血氧 / 电量 + 各自来源）。

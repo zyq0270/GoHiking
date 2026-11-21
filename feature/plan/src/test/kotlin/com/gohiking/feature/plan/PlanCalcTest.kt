@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import org.junit.Assert.assertEquals
@@ -140,8 +141,9 @@ class PlanCalcTest {
         val line = listOf(0.0 to 0.0, 0.001 to 0.0) // 约 111m 的纬线段
         val d = OffRouteCalc.crossTrackDistanceM(0.0005 to 0.002, line) // 向北偏 0.002° ≈ 221m
         assertNotNull(d)
-        assertTrue("偏离应约 221m，实际 $d", d!! > 200.0 && d < 240.0)
-        assertTrue(OffRouteCalc.isOffRoute(d))
+        val distance = requireNotNull(d) { "非空折线的横向偏离不应为 null" }
+        assertTrue("偏离应约 221m，实际 $distance", distance > 200.0 && distance < 240.0)
+        assertTrue(OffRouteCalc.isOffRoute(distance))
         assertNull(OffRouteCalc.crossTrackDistanceM(0.0 to 0.0, emptyList()))
     }
 
@@ -150,7 +152,8 @@ class PlanCalcTest {
         val line = listOf(0.0 to 0.0, 0.001 to 0.0)
         val d = OffRouteCalc.crossTrackDistanceM(0.0005 to 0.0, line)
         assertNotNull(d)
-        assertTrue(d!! < 1.0)
-        assertFalse(OffRouteCalc.isOffRoute(d))
+        val distance = requireNotNull(d) { "非空折线的横向偏离不应为 null" }
+        assertTrue(distance < 1.0)
+        assertFalse(OffRouteCalc.isOffRoute(distance))
     }
 }

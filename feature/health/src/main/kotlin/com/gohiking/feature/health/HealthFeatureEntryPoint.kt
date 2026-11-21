@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
-import com.gohiking.core.data.sleep.SleepRepository
+import com.gohiking.core.data.repository.SleepRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors

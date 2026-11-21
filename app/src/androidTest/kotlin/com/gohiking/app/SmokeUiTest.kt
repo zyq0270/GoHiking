@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.app
 
 import androidx.compose.ui.test.assertIsDisplayed
@@ -36,7 +37,7 @@ class SmokeUiTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun afterPrivacyConsent_bottomTabBarIsVisible() {
+    fun afterPrivacyConsent_bottomTabBarIsVisible(): Unit {
         val activity = composeTestRule.activity
         val agreeLabel = activity.getString(CoreR.string.common_privacy_agree)
         val laterLabel = activity.getString(CoreR.string.guide_later)

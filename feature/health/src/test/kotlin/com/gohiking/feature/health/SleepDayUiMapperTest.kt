@@ -1,6 +1,6 @@
 package com.gohiking.feature.health
 
-import com.gohiking.core.data.sleep.SleepNightRecord
+import com.gohiking.core.data.repository.SleepNightRecord
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.domain.SleepNight
 import com.gohiking.core.wearable.domain.SleepSegment

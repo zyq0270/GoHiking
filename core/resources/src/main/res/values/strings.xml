@@ -740,7 +740,7 @@
     <string name="wear_device_pair_title">Add device</string>
     <string name="wear_pair_permission_title">Bluetooth permission needed</string>
     <string name="wear_pair_permission_desc">Reading the Bluetooth devices on your phone needs the “Nearby devices” permission.</string>
-    <string name="wear_pair_permission_location_hint">On Android 11 and earlier no extra permission is needed. “Precise”, or no device can be found.</string>
+    <string name="wear_pair_permission_location_hint">Android 11 and earlier don\'t need an extra permission.</string>
     <string name="wear_pair_permission_allow">Allow</string>
     <string name="wear_pair_permission_open_settings">Open settings</string>
     <string name="wear_pair_scanning_title">Reading Bluetooth devices…</string>
@@ -776,7 +776,6 @@
     <string name="wear_pair_unbind_open_app">Unbind in %1$s</string>
     <string name="wear_pair_unbind_app_missing">%1$s (%2$s) is not installed on this phone. Unbinding has to be done inside that app — install it first, then try again.</string>
     <string name="wear_pair_unbind_retry">Try connecting again</string>
-    <string name="wear_pair_unbind_cooldown">The device just failed: you can try again in about %1$d seconds (until then a retry only repeats the previous result instead of connecting to the device again).</string>
     <string name="wear_pair_back_to_list">Back to the device list</string>
     <string name="wear_device_unnamed">This device</string>
     <!-- 设备详情（§9.4） -->
@@ -791,8 +790,6 @@
          collection needs a foreground service) => permanently greyed out. -->
     <string name="wear_ambient_collect_title">Continuous collection</string>
     <string name="wear_ambient_collect_disabled">Continuous collection is not enabled yet (background collection needs a foreground service). Data collected during recording is not affected; once the device supports a metric, it will appear in the Health tab.</string>
-    <string name="wear_capability_none_title">This device has no health metrics</string>
-    <string name="wear_capability_none_desc">It connects, but there is no health data we can read.</string>
     <string name="wear_capability_unknown_title">Capabilities unknown</string>
     <string name="wear_capability_unknown_desc">Connect to this device once to read which health metrics it supports.</string>
     <!-- ⚠ 已连上、但一条都没读到（表息屏）⇒ 告诉用户下一步做什么，而不是说「没有指标」 -->
@@ -924,4 +921,33 @@
          ⚠ 「设备没回数据」那一支**复用** wear_wakeup_notice（设备详情页同一口径）⇒ 不造第二份说法。 -->
     <string name="wear_health_refreshing">Refreshing</string>
     <string name="wear_health_refresh_failed">Refresh failed. Pull down to try again.</string>
+
+    <!-- 健康页（P-25 / F-WEAR-36）的页内文案。
+         ⚠ 全部文案集中在 core:resources（CONTRIBUTING §2 规则 7 / PRD §9.7.2）
+           ⇒ 中英两份键集合由 checkStringKeys 门禁强制对齐（F-I18N-09）。
+         ⚠ 审查修复：STD-5-01 / SPC-5-10 文案归口（原先自建在 feature/health 的 res/values*）。 -->
+    <string name="health_title">Health</string>
+    <string name="health_metrics_title">All metrics</string>
+    <string name="health_current_title">Current data</string>
+    <string name="health_pending_title">Other metrics</string>
+    <string name="health_empty_title">No data yet</string>
+    <string name="health_empty_hint">Connect a device and collected data will appear here</string>
+    <string name="health_measured_at">Measured at %1$s</string>
+    <string name="health_day_today">Today</string>
+    <string name="health_day_yesterday">Yesterday</string>
+    <string name="health_day_date">%1$d/%2$d</string>
+    <string name="health_unavailable">Health data is unavailable</string>
+    <string name="health_sleep_unit_hours">h</string>
+    <string name="health_sleep_unit_minutes">min</string>
+    <string name="health_sleep_fall_asleep">Fell asleep %1$s</string>
+    <string name="health_sleep_wake_up">Woke up %1$s</string>
+    <string name="health_sleep_stage_deep">Deep</string>
+    <string name="health_sleep_stage_light">Light</string>
+    <string name="health_sleep_stage_rem">REM</string>
+    <string name="health_sleep_stage_awake">Awake</string>
+    <string name="health_sleep_stage_unavailable_suffix"> (not available)</string>
+    <string name="health_sleep_stage_locally_computed">Stages computed locally</string>
+    <string name="health_sleep_stage_note_none">Stage data not provided</string>
+    <string name="health_sleep_stage_note_partial">Stage data not provided for part of the night</string>
+    <string name="health_sleep_empty_hint">Sleep records will appear after the device syncs</string>
 </resources>

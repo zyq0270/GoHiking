@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.plan
 
 import kotlin.math.ceil
@@ -130,7 +131,7 @@ class PlanViewModel(
     private var returnJob: kotlinx.coroutines.Job? = null
 
     /** F-PLAN-03/04：地图空白点选；手动模式下 = 添加途经点（F-PLAN-21） */
-    fun onMapTap(latLng: LatLng) {
+    fun onMapTap(latLng: LatLng): Unit {
         if (_state.value.manualMode) {
             addWaypoint(PlanPoint(name = null, latLng = latLng))
         } else {
@@ -139,7 +140,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-08：底图 POI 气泡（双回调同触以 POI 为准）；手动模式下 = 添加途经点 */
-    fun onPoiChosen(name: String, latLng: LatLng, target: SelectTarget) {
+    fun onPoiChosen(name: String, latLng: LatLng, target: SelectTarget): Unit {
         if (_state.value.manualMode) {
             addWaypoint(PlanPoint(name = name, latLng = latLng))
         } else {
@@ -148,7 +149,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-06：拖动起终点调整位置（保留名称，只更新坐标；改动后重规划） */
-    fun onPointMoved(target: SelectTarget, latLng: LatLng) {
+    fun onPointMoved(target: SelectTarget, latLng: LatLng): Unit {
         _state.update { s ->
             when (target) {
                 SelectTarget.START -> s.start?.let { s.copy(start = it.copy(latLng = latLng)) } ?: s
@@ -163,7 +164,7 @@ class PlanViewModel(
      * H-11：注释原本写「防抖在 UI 层做」，但 UI 层根本没做 —— 每个字符一条永不取消的协程，
      * 慢的旧响应会覆盖快的新响应。改在 VM 内取消上一条 + 300ms 防抖。
      */
-    fun onSearchInput(keyword: String, center: LatLng?) {
+    fun onSearchInput(keyword: String, center: LatLng?): Unit {
         val kw = keyword.trim()
         searchJob?.cancel()
         if (kw.isEmpty()) {
@@ -180,7 +181,7 @@ class PlanViewModel(
     }
 
     /** 联想候选被选中：真实 POI 直接落点；「只是个词」→ 拿词再发一次关键词搜索（PRD 6.2.1 细节 1） */
-    fun onSuggestionPicked(s: Suggestion, center: LatLng?) {
+    fun onSuggestionPicked(s: Suggestion, center: LatLng?): Unit {
         val latLng = s.latLng
         if (latLng != null) {
             if (_state.value.manualMode) {
@@ -195,7 +196,7 @@ class PlanViewModel(
     }
 
     /** P-03 原型 appbar「互换」：起终点对调；已有候选时清掉并按新方向重新规划 */
-    fun swapPoints() {
+    fun swapPoints(): Unit {
         val s = _state.value
         if (s.chosenRouteId != null) return // 已落库不互换
         _state.update {
@@ -218,12 +219,12 @@ class PlanViewModel(
         if (after.start != null && after.end != null) planRoutes()
     }
 
-    fun setActiveTarget(target: SelectTarget) {
+    fun setActiveTarget(target: SelectTarget): Unit {
         _state.update { it.copy(activeTarget = target) }
     }
 
     /** F-PLAN-07：以当前位置为起点 */
-    fun useCurrentLocationAsStart() {
+    fun useCurrentLocationAsStart(): Unit {
         viewModelScope.launch {
             _state.update { it.copy(locating = true, hint = SearchHint.NONE) }
             try {
@@ -247,13 +248,13 @@ class PlanViewModel(
     }
 
     /** 重选：清空起终点与全部候选，回到起点 */
-    fun reset() {
+    fun reset(): Unit {
         cancelAll()
         _state.update { PlanUiState(activeTarget = SelectTarget.START) }
     }
 
     /** F-PLAN-20：进入手动打点模式（自动规划失败或用户主动）；已选起终点转为初始途经点 */
-    fun enterManualMode() {
+    fun enterManualMode(): Unit {
         cancelAll()
         val s = _state.value
         val carried = listOfNotNull(s.start, s.end)
@@ -262,18 +263,18 @@ class PlanViewModel(
     }
 
     /** 退出手动模式，回到选点态 */
-    fun exitManualMode() {
+    fun exitManualMode(): Unit {
         cancelAll()
         _state.update { PlanUiState(activeTarget = SelectTarget.START) }
     }
 
     /** F-PLAN-13：点击卡片 → 该线路高亮，其余淡出 */
-    fun onCandidateClicked(index: Int) {
+    fun onCandidateClicked(index: Int): Unit {
         _state.update { it.copy(highlightIndex = index) }
     }
 
     /** F-PLAN-14：选择此线路 → 进入计划确认态（F-PLAN-30~38），保存动作见 savePlan */
-    fun chooseCandidate(index: Int) {
+    fun chooseCandidate(index: Int): Unit {
         val s = _state.value
         val c = s.candidates.getOrNull(index) ?: return
         if (s.confirming || s.chosenRouteId != null) return
@@ -298,7 +299,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-34：原路返回开关（关闭则只保存去程单段） */
-    fun setReturnEnabled(enabled: Boolean) {
+    fun setReturnEnabled(enabled: Boolean): Unit {
         _state.update { it.copy(returnEnabled = enabled) }
     }
 
@@ -306,7 +307,7 @@ class PlanViewModel(
      * F-PLAN-35：返程独立规划——起终点对调重新步行规划，取第一条并重估爬升；
      * 规划失败保留原「原路返回」折线不动（不出现空返程）
      */
-    fun replanReturn() {
+    fun replanReturn(): Unit {
         val s = _state.value
         if (!s.confirming || s.returnPlanning) return
         val a = s.start?.latLng ?: return
@@ -323,7 +324,7 @@ class PlanViewModel(
         }
     }
 
-    private suspend fun replanReturnInternal(b: LatLng, a: LatLng) {
+    private suspend fun replanReturnInternal(b: LatLng, a: LatLng): Unit {
             val paths = routeClient.walkRoutes(b, a) // 返程：终点 → 起点
             if (paths.isEmpty()) {
                 return // 保留原路返回
@@ -345,7 +346,7 @@ class PlanViewModel(
     }
 
     /** 确认态保存计划（F-PLAN-40 命名由 UI 对话框传入；OUTBOUND + RETURN 两段同事务落库） */
-    fun savePlan(name: String?, note: String? = null) {
+    fun savePlan(name: String?, note: String? = null): Unit {
         val s = _state.value
         val c = s.candidates.getOrNull(s.chosenIndex) ?: return
         if (s.chosenRouteId != null || s.saving) return // M-05：已落库或正在保存 → 忽略重复点击
@@ -364,7 +365,7 @@ class PlanViewModel(
         s: PlanUiState,
         name: String?,
         note: String?,
-    ) {
+    ): Unit {
             val routeId = UUID.randomUUID().toString()
             val legs = ArrayList<PlannedLegEntity>(2)
             // 去程（polylineJson 存抽稀后折线，PRD 7.1；记录轨迹「原始点入库」规则不适用于计划线）
@@ -421,7 +422,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-16：重新规划 */
-    fun replan() {
+    fun replan(): Unit {
         planJob?.cancel()
         val s = _state.value
         if (s.start != null && s.end != null) planRoutes()
@@ -430,7 +431,7 @@ class PlanViewModel(
     // ── 手动打点（F-PLAN-20~29）──
 
     /** F-PLAN-21：添加途经点；F-PLAN-28 上限 50 */
-    fun addWaypoint(point: PlanPoint) {
+    fun addWaypoint(point: PlanPoint): Unit {
         val s = _state.value
         if (!s.manualMode) return
         if (s.manualWaypoints.size >= MAX_WAYPOINTS) {
@@ -444,7 +445,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-25：撤销上一个途经点 */
-    fun undoWaypoint() {
+    fun undoWaypoint(): Unit {
         val s = _state.value
         if (!s.manualMode || s.manualWaypoints.isEmpty()) return
         _state.update { it.copy(manualWaypoints = it.manualWaypoints.dropLast(1), manualSavedRouteId = null) }
@@ -452,7 +453,7 @@ class PlanViewModel(
     }
 
     /** 清空全部途经点 */
-    fun clearManual() {
+    fun clearManual(): Unit {
         manualJob?.cancel()
         _state.update {
             it.copy(
@@ -467,17 +468,20 @@ class PlanViewModel(
     }
 
     /** F-PLAN-27：删除指定途经点 */
-    fun removeWaypoint(index: Int) {
+    fun removeWaypoint(index: Int): Unit {
         val s = _state.value
         if (index !in s.manualWaypoints.indices) return
         _state.update {
-            it.copy(manualWaypoints = it.manualWaypoints.filterIndexed { i, _ -> i != index }, manualSavedRouteId = null)
+            it.copy(
+                manualWaypoints = it.manualWaypoints.filterIndexed { i, _ -> i != index },
+                manualSavedRouteId = null,
+            )
         }
         rebuildManualSegments()
     }
 
     /** F-PLAN-26：拖动途经点，线路实时更新 */
-    fun onWaypointMoved(index: Int, latLng: LatLng) {
+    fun onWaypointMoved(index: Int, latLng: LatLng): Unit {
         val s = _state.value
         if (index !in s.manualWaypoints.indices) return
         _state.update {
@@ -492,13 +496,13 @@ class PlanViewModel(
     }
 
     /** F-PLAN-24：连线方式切换（直线 / 路径吸附） */
-    fun setManualConnect(mode: ManualConnect) {
+    fun setManualConnect(mode: ManualConnect): Unit {
         _state.update { it.copy(manualConnect = mode) }
         rebuildManualSegments()
     }
 
     /** 手动线路保存为计划（F-PLAN-29/40；source=MANUAL，C1 先单段 OUTBOUND） */
-    fun saveManual(name: String?, note: String? = null) {
+    fun saveManual(name: String?, note: String? = null): Unit {
         val s = _state.value
         val segs = s.manualSegments
         if (!s.manualMode || segs.isEmpty() || s.manualSavedRouteId != null) return
@@ -543,7 +547,7 @@ class PlanViewModel(
         if (values.any { it == null }) null else values.sumOf { it ?: 0.0 }
 
     /** M-04：重置/切模式时必须取消全部在飞协程，否则重置后会被陈旧结果写回 */
-    private fun cancelAll() {
+    private fun cancelAll(): Unit {
         planJob?.cancel(); planJob = null
         manualJob?.cancel(); manualJob = null
         searchJob?.cancel(); searchJob = null
@@ -552,16 +556,24 @@ class PlanViewModel(
 
     private fun manualRouteName(s: PlanUiState): String =
         s.manualWaypoints.lastOrNull { !it.name.isNullOrBlank() }?.name
-            ?: appContext.getString(com.gohiking.core.resources.R.string.plan_manual_default, LocalDateTime.now().format(DATE_TIME_FORMAT))
+            ?: appContext.getString(
+                com.gohiking.core.resources.R.string.plan_manual_default,
+                LocalDateTime.now().format(DATE_TIME_FORMAT),
+            )
 
     /** 相邻途经点连线重建（F-PLAN-23/24）：直线直连；吸附逐段步行规划、失败回退直线 */
-    private fun rebuildManualSegments() {
+    private fun rebuildManualSegments(): Unit {
         manualJob?.cancel()
         val s = _state.value
         val wps = s.manualWaypoints
         if (wps.size < 2) {
             _state.update {
-                it.copy(manualSegments = emptyList(), manualMetrics = null, manualDifficulty = null, manualSnapping = false)
+                it.copy(
+                    manualSegments = emptyList(),
+                    manualMetrics = null,
+                    manualDifficulty = null,
+                    manualSnapping = false,
+                )
             }
             return
         }
@@ -593,7 +605,7 @@ class PlanViewModel(
     }
 
     /** F-PLAN-29：手动线路同样评估——距离/耗时即时，爬升/难度后台补齐（不可用显示「—」） */
-    private fun evaluateManual(segs: List<ManualSegment>) {
+    private fun evaluateManual(segs: List<ManualSegment>): Unit {
         manualJob = viewModelScope.launch {
             val flat = segs.flatMap { it.points }
             if (flat.size < 2) {
@@ -624,7 +636,7 @@ class PlanViewModel(
     }
 
     /** 输入联想 + 周边检索组合（F-PLAN-05/09）。失败 → OFFLINE（降级地图点选），无结果 → NO_RESULT */
-    private suspend fun search(keyword: String, center: LatLng?) {
+    private suspend fun search(keyword: String, center: LatLng?): Unit {
         _state.update { it.copy(searching = true, hint = SearchHint.NONE) }
         val outcome = searchClient.inputTips(keyword)
         val hits = when (outcome) {
@@ -662,7 +674,7 @@ class PlanViewModel(
      * F-PLAN-10：起终点齐后自动规划。折线拿到立即上屏（MA-1 首条 ≤3s），爬升/难度后台补齐；
      * 全部失败 → planFailed（引导 F-PLAN-20 手动打点，不出现空白页）。
      */
-    private fun planRoutes() {
+    private fun planRoutes(): Unit {
         val s = _state.value
         val start = s.start?.latLng ?: return
         val end = s.end?.latLng ?: return
@@ -727,11 +739,14 @@ class PlanViewModel(
         if (a != null && b != null) {
             return appContext.getString(com.gohiking.core.resources.R.string.plan_route_named, a, b)
         }
-        return appContext.getString(com.gohiking.core.resources.R.string.plan_route_default, LocalDateTime.now().format(DATE_TIME_FORMAT))
+        return appContext.getString(
+            com.gohiking.core.resources.R.string.plan_route_default,
+            LocalDateTime.now().format(DATE_TIME_FORMAT),
+        )
     }
 
     /** 落点：按激活目标写入；写完自动切到另一个未设置的目标（F-PLAN-03→04 顺序引导） */
-    private fun assign(point: PlanPoint, forceTarget: SelectTarget? = null) {
+    private fun assign(point: PlanPoint, forceTarget: SelectTarget? = null): Unit {
         _state.update { s ->
             val target = forceTarget ?: s.activeTarget
             when (target) {

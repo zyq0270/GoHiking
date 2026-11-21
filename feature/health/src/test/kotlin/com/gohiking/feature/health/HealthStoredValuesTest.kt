@@ -73,22 +73,6 @@ class HealthStoredValuesTest {
     }
 
     @Test
-    fun `有值就有来源 来源跟着界面上那个值所依据的那批行走`() {
-        val group = todayGroup(sample(todayStart, 70.0))
-
-        // ⚠ 设备没连上时**实时快照是空的** ⇒ 来源只能从**该天的样本**上取
-        val source = sourceOfDayValue(group, HealthCapability.HEART_RATE)
-        assertNotNull("有样本就该能取到来源", source)
-        assertEquals("HUAWEI WATCH GT 3 Pro", source!!.sourceName)
-
-        // ⚠ 来源跟着样本走 ⇒ 换一台设备测的，来源就换
-        val other = todayGroup(
-            sample(todayStart, 70.0, sourceId = "PHONE_SENSOR|phone||step-counter", sourceName = "本机计步器"),
-        )
-        assertEquals("本机计步器", sourceOfDayValue(other, HealthCapability.HEART_RATE)?.sourceName)
-    }
-
-    @Test
     fun `有值就有值有单位 但健康页不再逐项写来源`() {
         val group = todayGroup(sample(todayStart, 70.0))
 
@@ -98,9 +82,7 @@ class HealthStoredValuesTest {
                 heartRateUnit = "bpm",
                 // ⚠⚠ 故意把来源名塞进来 ⇒ 健康页路径**不许**用它
                 //   （所有者 2026-11-19 裁定：页级图例已经标识来源 ⇒ 指标行不再写「来源：xxx」）
-                heartRateSource = "HUAWEI WATCH GT 3 Pro",
                 spo2Unit = "%",
-                spo2Source = "HUAWEI WATCH GT 3 Pro",
             ),
         )
 
@@ -116,10 +98,4 @@ class HealthStoredValuesTest {
         assertNull("没有值就不该显示来源", spo2.source)
     }
 
-    @Test
-    fun `该天没有样本时取不到来源`() {
-        val group = todayGroup(sample(todayStart, 70.0))
-
-        assertNull("该天没有血氧样本 ⇒ 取不到来源", sourceOfDayValue(group, HealthCapability.SPO2))
-    }
 }

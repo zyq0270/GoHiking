@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.home
 
 import android.Manifest
@@ -64,7 +65,7 @@ import com.gohiking.core.location.LocationFix
 import com.gohiking.core.resources.R as CoreR
 
 @Composable
-fun PrivacyGate(onAgree: () -> Unit, onDecline: () -> Unit) {
+fun PrivacyGate(onAgree: () -> Unit, onDecline: () -> Unit): Unit {
     AlertDialog(
         onDismissRequest = onDecline,
         title = { Text(stringResource(CoreR.string.common_privacy_title)) },
@@ -84,7 +85,7 @@ fun MapButton(
     icon: ImageVector,
     contentDescriptionRes: Int,
     onClick: () -> Unit,
-) {
+): Unit {
     Box(
         modifier = Modifier
             .size(44.dp)
@@ -112,7 +113,7 @@ fun GhPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     border: BorderStroke? = null,
-) {
+): Unit {
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
@@ -150,11 +151,11 @@ fun GhPillButton(
  * 仅在首次同意隐私政策后展示一次；定位权限仍会在开始记录时兜底申请（F-REC-53）。
  */
 @Composable
-fun PermissionGuideScreen(onDone: () -> Unit) {
+fun PermissionGuideScreen(onDone: () -> Unit): Unit {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(setOf<String>()) }
 
-    fun refresh() {
+    fun refresh(): Unit {
         fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
         granted = buildSet {
             // 定位只看精确定位：「大致位置」不算就绪（F-REC-53）
@@ -298,7 +299,13 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                         Box(
                             modifier = Modifier
                                 .clip(btnShape)
-                                .background(if (isGranted) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
+                                .background(
+                                    if (isGranted) {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                )
                                 .then(
                                     if (isGranted) {
                                         Modifier
@@ -330,7 +337,11 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                                         if (isGranted) CoreR.string.guide_allowed else CoreR.string.guide_allow,
                                     ),
                                     fontSize = 13.sp,
-                                    color = if (isGranted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isGranted) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                 )
                             }
                         }
@@ -352,7 +363,8 @@ fun PermissionGuideScreen(onDone: () -> Unit) {
                 container = MaterialTheme.colorScheme.primary,
                 content = MaterialTheme.colorScheme.onPrimary,
                 onClick = {
-                    fun isPermGranted(pp: String) = ContextCompat.checkSelfPermission(context, pp) == PackageManager.PERMISSION_GRANTED
+                    fun isPermGranted(pp: String) =
+                        ContextCompat.checkSelfPermission(context, pp) == PackageManager.PERMISSION_GRANTED
                     val pending = rows.flatMap { it.perms }.filterNot { isPermGranted(it) }.toTypedArray()
                     if (pending.isEmpty()) {
                         onDone()
@@ -387,7 +399,7 @@ fun MainTabBar(
     current: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val tabs = listOf(
         Triple("map", Icons.Filled.LocationOn, CoreR.string.common_tab_map),
         Triple("plan", Icons.Filled.Route, CoreR.string.common_tab_plan),
@@ -416,14 +428,22 @@ fun MainTabBar(
                     Icon(
                         icon,
                         contentDescription = stringResource(labelRes),
-                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        tint = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        },
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(labelRes),
                         fontSize = 10.sp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        },
                         maxLines = 1,
                     )
                 }
@@ -440,7 +460,7 @@ fun PlanPickRow(
     badge: String?,
     selected: Boolean,
     onClick: () -> Unit,
-) {
+): Unit {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier

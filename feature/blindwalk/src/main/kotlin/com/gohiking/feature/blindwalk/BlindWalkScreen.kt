@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.blindwalk
 
 import android.app.Activity
@@ -192,7 +193,7 @@ fun BlindWalkScreen(
     modifier: Modifier = Modifier,
     /** 「走不到 / 换个目标」（F-BLIND-27）：由 app 层重新生成目标并保持在行走页；默认空实现，向后兼容 */
     onChangeTarget: () -> Unit = {},
-) {
+): Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -462,7 +463,11 @@ fun BlindWalkScreen(
                     contentDescription = stringResource(
                         if (state.voiceEnabled) CoreR.string.blind_voice_on else CoreR.string.blind_voice_off,
                     ),
-                    tint = if (state.voiceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    tint = if (state.voiceEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    },
                 )
             }
             IconButton(onClick = { viewModel.onTogglePause() }, enabled = state.active) {
@@ -879,7 +884,7 @@ private fun absoluteBearingText(bearingDeg: Double): String {
  * 尺寸取 48dp（比首页的 44dp 大一档）：它要压在底图上，还要和底部操作栏区分开。
  */
 @Composable
-private fun BlindLocateButton(following: Boolean, onClick: () -> Unit) {
+private fun BlindLocateButton(following: Boolean, onClick: () -> Unit): Unit {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -922,7 +927,7 @@ private fun turnLabel(turn: RouteTurn): String = stringResource(
  * - 刻意不做卡片：这一屏的主数字是 48sp 的剩余距离，转向只是辅助读数。
  */
 @Composable
-private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
+private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double): Unit {
     val label = turnLabel(turn)
     // 已到转向点（或数据还没给距离）时只说转向词，避免「前方 0 米」
     val ahead = if (distanceToTurnM >= TURN_DISTANCE_MIN_M) {
@@ -949,8 +954,15 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
                         ),
                     ) { append(label) }
                     if (ahead != null) {
-                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f), fontSize = 15.sp)) { append("  ·  ") }
-                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)) { append(ahead) }
+                        withStyle(
+                            SpanStyle(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                fontSize = 15.sp,
+                            ),
+                        ) { append("  ·  ") }
+                        withStyle(
+                            SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp),
+                        ) { append(ahead) }
                     }
                 },
                 maxLines = 1,
@@ -967,7 +979,7 @@ private fun BlindTurnHint(turn: RouteTurn, distanceToTurnM: Double) {
  * 前面的小圆点给低视力用户一个颜色之外的位置锚点。
  */
 @Composable
-private fun BlindOffRouteHint(offRouteM: Double) {
+private fun BlindOffRouteHint(offRouteM: Double): Unit {
     Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.errorContainer) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1010,7 +1022,7 @@ private fun BlindCtrlButton(
     onHoldingChange: (Boolean) -> Unit = {},
     border: BorderStroke? = null,
     semanticsLabel: String? = null,
-) {
+): Unit {
     val shape = RoundedCornerShape(14.dp)
     // 单独取一个别名：semantics 块里的 `onClick` 语义动作与本参数同名，
     // 直接写 `onClick()` 会与语义动作名撞名，取别名后无歧义。

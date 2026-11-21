@@ -1,5 +1,6 @@
 package com.gohiking.feature.settings
 
+import com.gohiking.core.designsystem.component.wear.WearArbitrationDefaults
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.ArbitrationRule
 import com.gohiking.core.wearable.arbitration.ArbitrationStrategy
@@ -18,23 +19,15 @@ import com.gohiking.core.wearable.arbitration.SourcePreference
  */
 object WearArbitrationFormat {
 
-    /** 一秒（毫秒）。 */
-    private const val SECOND: Long = 1_000L
-
     /**
      * 掉线判定（滞回）的**可选档位**。
      *
-     * ⚠ 覆盖了缺省规则表里的**全部**取值（10 / 30 / 60 / 120 秒）+「不判定」，
-     *   另外给 5 分钟一档 ⇒ 常见的调整都在一屏之内，不用手填毫秒。
+     * ⚠ 审查修复：SPC-7-07 —— 档位表**归口**到设计系统的 [WearArbitrationDefaults]
+     *   （UI 层不再自己写一份字面量 ⇒ DEV §1.1「禁止在 UI 里写字面量阈值」）。
+     * ⚠ 与 PRD §6.11.3 缺省规则表对齐（10 / 30 / 60 / 120 秒 +「不判定」）
+     *   ⇒ 规格外的「5 分钟档」**已去掉**（PRD 的 300 s 在「切换锁定」列，不是掉线判定列）。
      */
-    val DEBOUNCE_OPTIONS: List<Long> = listOf(
-        10 * SECOND,
-        30 * SECOND,
-        60 * SECOND,
-        120 * SECOND,
-        300 * SECOND,
-        ArbitrationRule.NEVER_EXPIRES_MS,
-    )
+    val DEBOUNCE_OPTIONS: List<Long> = WearArbitrationDefaults.DEBOUNCE_OPTIONS
 
     /** 仲裁策略 → 文案。 */
     fun strategyLabelRes(strategy: ArbitrationStrategy): Int = when (strategy) {
@@ -131,19 +124,14 @@ object WearArbitrationFormat {
     /**
      * 掉线判定时长 → 档位文案。
      *
+     * ⚠ 审查修复：SPC-7-07 —— 档位表与文案映射**归口**到设计系统的
+     *   [WearArbitrationDefaults.debounceLabelRes]（**一处口径**）。
+     *
      * @return 该时长**正好落在某个档位上** ⇒ 对应资源 id；
      *   **不是档位**（持久化里被手改成别的值）⇒ **null** ⇒ 调用方改用「自定义」文案
      *   （⚠ 绝不硬凑成最接近的档位 —— 那是在替用户撒谎）。
      */
-    fun debouncePresetRes(debounceMs: Long): Int? = when (debounceMs) {
-        10 * SECOND -> CoreR.string.wear_arb_debounce_10s
-        30 * SECOND -> CoreR.string.wear_arb_debounce_30s
-        60 * SECOND -> CoreR.string.wear_arb_debounce_1m
-        120 * SECOND -> CoreR.string.wear_arb_debounce_2m
-        300 * SECOND -> CoreR.string.wear_arb_debounce_5m
-        ArbitrationRule.NEVER_EXPIRES_MS -> CoreR.string.wear_arb_debounce_never
-        else -> null
-    }
+    fun debouncePresetRes(debounceMs: Long): Int? = WearArbitrationDefaults.debounceLabelRes(debounceMs)
 
     /**
      * 掉线判定时长 → 自定义文案里的秒数。
@@ -151,9 +139,5 @@ object WearArbitrationFormat {
      * ⚠ 「不判定」（[ArbitrationRule.NEVER_EXPIRES_MS]）**不是**秒数 ⇒ 返回 null。
      */
     fun debounceCustomSeconds(debounceMs: Long): Int? =
-        if (debounceMs <= 0L || debounceMs == ArbitrationRule.NEVER_EXPIRES_MS) {
-            null
-        } else {
-            (debounceMs / SECOND).toInt()
-        }
+        WearArbitrationDefaults.debounceCustomSeconds(debounceMs)
 }

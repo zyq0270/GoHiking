@@ -1,3 +1,4 @@
+// 审查修复 STD-4-03（静态检查基线接线前清理）：本文件已按 DEV §1.2 代码规范基线清理
 package com.gohiking.feature.profile
 
 import androidx.compose.foundation.background
@@ -72,7 +73,7 @@ fun ProfileScreen(
     onBackupNow: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp, // Tab 模式：底部 tabbar 高度
     modifier: Modifier = Modifier,
-) {
+): Unit {
     val viewModel: ProfileViewModel = viewModel(
         factory = viewModelFactory {
             initializer { ProfileViewModel(settingsRepository, tripRepository) }
@@ -279,7 +280,7 @@ private fun StatCard(
     value: String,
     label: String,
     modifier: Modifier = Modifier,
-) {
+): Unit {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -317,7 +318,7 @@ private fun NicknameDialog(
     current: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
-) {
+): Unit {
     var text by remember { mutableStateOf(current.take(MAX_NICKNAME_LENGTH)) }
     AlertDialog(
         onDismissRequest = onDismiss,

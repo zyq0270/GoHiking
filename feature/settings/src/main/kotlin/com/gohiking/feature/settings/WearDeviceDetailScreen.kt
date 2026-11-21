@@ -68,8 +68,9 @@ fun WearDeviceDetailScreen(
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val known by viewModel.knownDevices.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
-    // ⚠ `0x0107`（设备信息）解析出来的型号 / 固件版本 / 序列号（**null = 没读到**）
-    val deviceInfo by viewModel.deviceInfo.collectAsStateWithLifecycle()
+    // ⚠ **设备详情**（型号 / 固件版本 / 设备标识）—— **厂商中立**（审查修复：STD-7-03 / SPC-7-12）
+    //   ⚠ **null = 没读到** ⇒ 界面显示「未读取到」（**绝不**显示一个猜出来的型号）。
+    val detail by viewModel.deviceDetail.collectAsStateWithLifecycle()
     // ⚠ 「可用指标」：契约层发布的 ∪ 驱动验证过的 ∪ 这次真收到过样本的
     val capabilities by viewModel.availableCapabilities.collectAsStateWithLifecycle()
     // ⚠ 设备**声称支持**的指标（官方位图 / 厂商档案）⇒ 只用来判断要不要提示点亮屏幕
@@ -93,12 +94,14 @@ fun WearDeviceDetailScreen(
     val hrUnit = HealthCapability.HEART_RATE.unitText()
     val spo2Unit = HealthCapability.SPO2.unitText()
     val battUnit = HealthCapability.BATTERY.unitText()
-    // ⚠ **型号 / 固件版本 / 设备标识**：优先用 `0x0107` 解析出来的**真实值**；
+    // ⚠ **型号 / 固件版本 / 设备标识**：优先用**驱动实际报告出来的**真实值；
     //   没有 ⇒ **如实显示「未读取到」**（**绝不**显示一个猜出来的型号）。
+    //   ⚠ 型号还有一路兜底 = 系统蓝牙里的**设备自述名**（`HealthDevice.modelName`）——
+    //     那也是设备自报的名字，不是我们编的。
     val unread = stringResource(CoreR.string.wear_device_value_unread)
-    val modelName = deviceInfo?.modelName ?: device?.modelName
-    val firmwareVersion = deviceInfo?.softwareVersion
-    val identifier = deviceInfo?.identifier
+    val modelName = detail.modelName ?: device?.modelName
+    val firmwareVersion = detail.firmwareVersion
+    val identifier = detail.identifier
 
     Column(
         modifier = modifier

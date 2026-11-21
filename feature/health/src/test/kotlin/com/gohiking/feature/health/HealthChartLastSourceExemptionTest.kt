@@ -19,7 +19,7 @@ import java.time.ZoneId
  * 1. ⚠⚠ **只贡献 1 个窗口**的来源（换策略 ⇒ 新来源只覆盖换策略之后的那几个窗口）
  *   ⇒ 它的那个**单点段被豁免**（保留）⇒ **图例里两个来源都在**；
  * 2. ⚠⚠ **可见曲线末点 == 当天合计**（`dayTotalOf`）⇒ 界面内部自洽（PRD `F-WEAR-44` ⑰）；
- * 3. ⚠⚠⚠ **别的来源的单点段照旧被丢**（⇒ [MIN_LINE_POINTS] 的语义**没被改松**）；
+ * 3. ⚠⚠⚠ **别的来源的单点段照旧被丢**（⇒ [HealthChartDefaults.MIN_LINE_POINTS] 的语义**没被改松**）；
  * 4. ⚠⚠ **单来源的孤立单点段照旧被丢**（既有红线：一个点画不出线）；
  * 5. ⚠ **率值类不开这个豁免**（心率 / 血氧没有「当天合计」⇒ 不需要）；
  * 6. ⚠⚠ **两条路径产出的点逐位相同**（口径层 `cumulativeChartSeriesOf`
@@ -209,7 +209,7 @@ class HealthChartLastSourceExemptionTest {
             domainEndMs = dayEnd,
         )
 
-        // ⚠⚠⚠ **中间那个来源不许被豁免**（⇒ [MIN_LINE_POINTS] 的语义**没被改松**）
+        // ⚠⚠⚠ **中间那个来源不许被豁免**（⇒ [HealthChartDefaults.MIN_LINE_POINTS] 的语义**没被改松**）
         assertEquals("⚠⚠ 只有手表那一个来源", 1, lines.size)
         assertEquals(watchSourceId, lines.first().sourceId)
         assertTrue(
