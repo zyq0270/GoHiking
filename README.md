@@ -3,7 +3,7 @@
 一款面向徒步登山爱好者的 Android 记录应用：离线可用、数据私有、专为山区场景设计。
 从选点规划、沿途记录到回顾分析，覆盖登山出行的完整闭环。
 
-> 当前版本 **0.9.11**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
+> 当前版本 **0.10.0**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
 
 ## 功能特性
 
@@ -94,8 +94,8 @@ AMAP_KEY_RELEASE=你的发布Key
 
 <!-- 审查修复：SPC-8-16 / STD-8-13 —— 版本号唯一来源是 gradle.properties，APK 产物名按 CI 的 `APK_VERSION_DASHED` 规则（版本号点号换连字符）算 -->
 ```bash
-# 直接查 release APK（版本 0.9.11 → 产物名 GoHiking-release-v0-9-11.apk）
-python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-9-11.apk
+# 直接查 release APK（版本 0.10.0 → 产物名 GoHiking-release-v0-10-0.apk）
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-10-0.apk
 
 # 也可扫已解压的 lib/ 目录
 python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib

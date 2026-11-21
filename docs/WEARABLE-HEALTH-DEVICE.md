@@ -3,11 +3,11 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 可穿戴健康设备接入层开发设计 |
-| 文档版本 | v2.15 |
-| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层 / HiChain3 握手流程 / 驱动与会话**已落地；**截至 v2.14 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」，v2.13 补「华为专有协议的鉴权流程口径」（D2a：HiChain3 握手流程 + KDF 链，**只做协议层，不接传输层**），**v2.14 补「华为驱动的已知与未知边界」**（D2b：驱动 + 会话 + DI 接线，**链路已通、业务命令语义待确认**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
-| 最后更新 | 2026-11-18 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.33** |
-| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.51** |
+| 文档版本 | v2.16 |
+| 文档状态 | **实施中**（通用层 + JRing 驱动 + 连接维持 + **厂商无关 BLE 传输层** + **标准 HRS 驱动** + **已配对设备元数据层** + **探测认领** + **华为协议编解码层 / RFCOMM 传输层 / HiChain3 握手流程 / 驱动与会话**已落地；**截至 v2.14 尚未做真机复测**，验收按 §16 逐项过）。v2.0 已按架构评审裁剪（删掉约两层推测性抽象、把 v1 范围收缩到「领域模型 + 标准 BLE 驱动」、补齐「第二个品牌（标准 BLE 手表）」会立刻撞到的差异），v2.1 并入界面设计，v2.7 补「厂商驱动注册表」，v2.8 补「通用 BLE 层与厂商驱动的边界」，v2.9 补「标准 BLE 服务驱动的口径」，v2.10 补「已配对设备元数据层」，v2.11 补「探测认领 + 删除 BLE 扫描」，v2.12 补「华为专有协议的帧格式 / TLV / 加密容器口径」，v2.13 补「华为专有协议的鉴权流程口径」（D2a：HiChain3 握手流程 + KDF 链，**只做协议层，不接传输层**），**v2.14 补「华为驱动的已知与未知边界」**（D2b：驱动 + 会话 + DI 接线，**链路已通、业务命令语义待确认**），**v2.16 补「LuckRing 智能戒指（CenewBlue K6）」**（**第二可穿戴来源** / 第二个厂商驱动 `luckring`：**与 JRing 两套协议并存**、复用通用 BLE 层、**设备固件分期睡眠**（含 REM）+ **事件驱动的精确区间落库** + **区间仲裁**；实现层决策登记见 DEV §9.3 **D-140 / D-141**）。⚠️ 实测中那枚 JRing 戒指的「只有插着充电线才开 BLE」经所有者 2026-11-16 判定为**该枚设备的个体硬件故障** —— 本文与全部设计**按正常可穿戴硬件**（戴着、不充电、可连续工作）设计，不把它当作品类约束。 |
+| 最后更新 | 2026-11-21 |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.72** |
+| 工程基线 | [docs/DEV-DESIGN.md](./DEV-DESIGN.md) **v1.53** |
 | 配套文档 | [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) —— JRing 协议还原实测档案（**本层的一个驱动实现**） |
 | 决策登记 | 本文拥有 **DEV-DESIGN §9.3 的 D-75 ~ D-79**；BLE-RING-INTEGRATION 从 **D-80** 起 |
 | 文档用途 | **实现规格**。实施时必须把结论回填 `DEV-DESIGN.md`（§2.1 模块图 / §2.2 接口表 / §9.3）与 `PRD.md`（§4.6 / §5 / §9.5 / §10 / §13），然后本文归档到 `docs/archive/`。**两份口径不允许并存。** |
@@ -261,6 +261,8 @@ core:common（GhResult / GhError / Formatters）
 | `core/wearable/driver/rfcomm/` | **经典蓝牙（RFCOMM / SPP）传输层**（DEV §9.3 D-93，与 `driver/ble/` **平级**）：`RfcommTransport`（接口：`connect(timeoutMs)` / `write(bytes)` / `incoming(): Flow<ByteArray>` / `close()`）+ `AndroidRfcommTransport`（`createRfcommSocketToServiceRecord` → `BluetoothSocket`；服务 UUID `82ff3820-8411-400c-b85a-55bdb32cf060`）。**口径见 §5.5** |
 | `core/wearable/driver/huawei/` | **华为专有协议编解码层**（DEV §9.3 D-93，**厂商私有包**）：`HuaweiFrameCodec`（5A 帧 / CRC16 / 字节流拆帧 / 分片重组）+ `HuaweiTlv`（tag + VarInt + value）+ `HuaweiCrypto`（SHA-256 / HMAC / HKDF / AES-GCM）+ `HuaweiJson`（最小有序 JSON）+ `HuaweiChannel`（通道接口）+ `HuaweiLinkParams` / `HuaweiPinCode` / `HuaweiHiChain` / `HuaweiSessionKeys` / `HuaweiCryptoChannel` / `HuaweiHandshake`（握手流程）。**口径见 §5.5 ~ §5.7** |
 | `core/wearable/driver/huawei/HuaweiHealthDriver.kt` + `HuaweiSession.kt` | **华为驱动与会话**（DEV §9.3 D-95）：`HuaweiHealthDriver`（`vendorId = "huawei-watch"`、`transport = RFCOMM`、`claimHint` 名字含 `watch`/`gt`/`band` ⇒ 100）+ `HuaweiSession`（`DeviceSession` 实现）+ `HuaweiRfcommChannel`（字节流 ⇄ 整帧）。**口径见 §5.7「已知与未知边界」** |
+| `core/wearable/driver/luckring/` | **LuckRing 智能戒指驱动**（CenewBlue K6，**第二可穿戴来源**，DEV §9.3 **D-140**）：**厂商私有包** —— 协议常量与枚举（`LuckRingProtocol` / `LuckRingCmd` / `LuckRingDataType` / `LuckRingAck`）/ 字节工具（`LuckRingBytes`）/ 组帧拆帧与重组（`LuckRingFrameCodec` / `LuckRingReassembler`）/ 睡眠载荷与映射（`LuckRingSleep*`）/ 测量与时间同步解析（`LuckRingMeasurements` / `LuckRingTimeSync`）/ MIX_INFO（`LuckRingMixInfo`）/ GATT 发现（`LuckRingGattDiscovery`）/ 链路（`LuckRingLink`）/ 会话（`LuckRingHealthSession`）/ 驱动（`LuckRingHealthDriver`）/ 探针（`LuckRingProbe`）。⚠ **传输层复用 §5.2 的通用 BLE 层、不新增 GATT 客户端**；**协议字节只在本包内**。**口径见 §5.8** |
+| `core/wearable/sleepflow/SleepNightSink.kt` | ⚠ **`SleepNightSink` 从 `driver/huawei/sleepflow/` 搬到中立包**（DEV §9.3 **D-141**）：它是**跨厂商契约**（`core:wearable` → `core:data` 的**唯一**通道）⇒ LuckRing 去 import 华为包会造出假的「**厂商 → 厂商**」依赖边 ⇒ 破坏「**新增厂商不牵动别的厂商包**」的纪律。**接口体与成员逐字未改**（只多一句「本接口与厂商无关，任何睡眠来源驱动都可实现」） |
 | `app/src/main/AndroidManifest.xml` | **所有 BLE 相关声明都放这里**：`BLUETOOTH_CONNECT` / legacy `BLUETOOTH`+`BLUETOOTH_ADMIN`(`maxSdkVersion=30`) / `<uses-feature android.hardware.bluetooth_le required="false"/>`。⚠ **v2.11 删掉了 `BLUETOOTH_SCAN`**（不再扫描 BLE ⇒ 不需要「附近设备」里的扫描权限；Android ≤ 11 读 bond 列表也**不需要运行时权限**）。**`core:wearable` 不建自己的清单**（保持 `core:data` 是唯一有模块清单的模块） |
 | `core/resources` | 新增 `wear_*` 文案键（**三段式** `wear_device_pair` / `wear_status_syncing_clock`），进**现有的** `values/strings.xml` + `values-zh-rCN/strings.xml` 两份（`checkStringKeys` 门禁强制键集合一致） |
 | `feature/recording` | 记录页「设备指标」卡（**不新建 feature 模块**，避免模块膨胀） |
@@ -779,6 +781,84 @@ SPI 的隐含契约：注册表认领失败后会**接着试别的驱动** ⇒ �
 | `wearable.huawei.fail` | 失败原因（`DeviceReason` + 一句话） |
 
 ⚠ **绝不打印密钥材料**（pinCode / psk / sessionKey / dataKey 的**值**）—— 只打**长度**与**校验结果**。
+
+---
+
+### 5.8 LuckRing 智能戒指（CenewBlue K6）—— **第二个厂商驱动**
+
+> 决策全文见 `docs/DEV-DESIGN.md` **D-140**（接入）与 **D-141**（睡眠阶段语义与跨源仲裁）。
+> 落位 `core/wearable/driver/luckring/`（**厂商私有包**）+ `core/wearable/sleepflow/SleepNightSink.kt`（中立包）。
+> 需求侧见 PRD v1.72 `F-WEAR-51 ~ F-WEAR-65`。
+> ⚠ **传输层的边界见 §5.2**（通用 BLE 层与厂商驱动的边界）—— 本节**不重复**那条纪律，只讲 LuckRing 自己的口径。
+
+#### 5.8.1 它是「第二个**厂商**驱动」，不是「第二个设备类型」
+
+| 驱动 | `vendorId` | 传输层 | 协议族 |
+| --- | --- | --- | --- |
+| JRing | `jring` | BLE（自有私有包 `driver/jring/`） | 定长 20 字节**无校验**帧 + **App 端阈值 80 / 1 / 0** 分期 |
+| 标准 HRS | `standard-hrs` | BLE（通用层） | 标准 BLE 服务 `0x180D` / `0x2A37` |
+| 华为表 | `huawei-watch` | RFCOMM（`driver/rfcomm/`） | 5A 帧 + CRC16 + 加密容器 + HiChain3 |
+| **LuckRing 戒指** | **`luckring`** | **BLE（通用层 + `driver/luckring/`）** | **Protocol B：20 字节定长子帧（头帧 + 续帧）+ 设备固件阶段码** |
+
+⇒ 四套驱动**并存**、各自独立 `vendorId` 与**独立来源串** ⇒ 睡眠与健康数据**按来源分别入库、分别显示**。
+
+⇒ **「新增一个品牌要做的事」没有变**：① 写一个 `HealthDriver` 实现；② 加一条 `@Binds @IntoSet`；
+**编排层（`:core:data`）与界面层（`:feature:health` / `:feature:settings`）一行都不用改** ——
+LuckRing 驱动已经用一条 `@Binds @IntoSet` 接进 `HealthDriverRegistry`（**同一套注册表机制**）。
+
+⚠⚠ **不要把 JRing 的结论套到 LuckRing 身上** —— **两套 SDK、两套帧格式**：
+
+| | JRing | LuckRing |
+| --- | --- | --- |
+| 帧 | **定长 20 字节、整帧一次到齐、无校验** | **20 字节子帧**（头帧 + 续帧）⇒ **必须重组**才是一条消息 |
+| 载荷 | 一帧装完 | **载荷容量 = `10 + 19 × 总页数`**（头帧 10 B + 每个续帧 19 B） |
+| 请求-应答 | 回显式 ACK（按「与上次写内容相同」区分） | **协议没有 txid**（帧 byte3 恒 0）⇒ 靠 **`dataType` + 单飞 FIFO** 关联；⚠ **ACK 与数据帧共用 dataType ⇒ 两张挂起表必须分开** |
+| 校验 / 加密 / 绑定 | 无 | 无（⚠ 主数据通道的 CRC16 在原厂里是**返回 0 的桩** ⇒ 设备回的 ACK 恒为「成功」）；**无 bonding 前置** |
+| 睡眠阶段 | **App 端阈值分期**（80 / 1 / 0）⇒ 只能分「醒 / 睡」 | **设备固件分期**（每条 entry 仅 1 B 阶段码 + 4 B epoch 秒）⇒ **含深睡 / 浅睡 / REM** |
+
+#### 5.8.2 复用通用 BLE 层，协议字节留在厂商私有包
+
+**传输层完全复用 §5.2 的通用 BLE 层**（`BleGattClient` / `BleCharacteristicSpec` / `AndroidBleGattClient`）
+⇒ **不新增 GATT 客户端**；**协议字节（帧格式 / 命令号 / 载荷布局 / 阶段码）全部留在 `driver/luckring/`**。
+
+- **唯一私有 service**：`0000f618-0000-1000-8000-00805f9b34fb`；
+- **特征 UUID 运行时发现**（原厂 SDK **不写死**）—— 官方判据 = `properties == 16`（`NOTIFY`）**精确等于** ⇒ 通知特征；
+  **其余** ⇒ 写候选，**按目录顺序逐个试**（谁先写通谁缓存）；
+- **超时三档**（各有出处，**不能统一成一个值**）：**数据 10 s**（返 `null`、**不断连**）/ **ACK 20 s**（**强制断连**，对齐原厂 `CEDevQueue`）/
+  **写失败不重试**（对齐原厂 `maxSendFailTime = 0`）；
+  ⚠ **一律走仓内的协议级截止时间**（`ProtocolDeadline.within`，DEV §9.3 D-126）⇒ **禁用协程 `withTimeout`**
+  （PRD `F-WEAR-50` / `F-WEAR-64` 同一条红线）；
+- **历史数据**：**协议没有「按天 / 按区间」请求命令** ⇒ 只能发**无载荷 REQUEST** 让设备**全量推送**，**本地切片**；
+- **设备推完一帧后 App 必须回 `cmd=4` ACK**（否则设备不再推下一帧）。
+
+#### 5.8.3 认领：两个戒指驱动并存的前提
+
+- ⚠⚠ **「连上了但目录里没有 F618 服务」必须报 `DeviceReason.UNSUPPORTED`** —— 注册表据此**继续试下一个驱动**；
+  报成别的原因 ⇒ **整个 GATT 组被中止** ⇒ **JRing / LuckRing 谁都轮不到**（用户看到「没有驱动认领」，真相是「顺序错了」）。
+- `claimHint = 0`（**设备真实蓝牙名未知** —— 原厂走厂商云端做「设备名白名单」校验、我们整步跳过；
+  且**两个戒指驱动的名字片段对彼此无区分力** ⇒ 给谁加分都会误导另一家）。
+
+#### 5.8.4 睡眠：设备固件分期 + 精确区间落库 + 区间仲裁
+
+| 项 | 口径 |
+| --- | --- |
+| **阶段来源** | **设备固件分期**（回包每条 entry **仅 1 B 阶段码 + 4 B epoch 秒**）⇒ **App 侧零阈值算法** ⇒ **与表侧的「本机自研分期」不同构** |
+| **阶段码映射** | `0` 未定义 ⇒ **产段但阶段为空**（保留时间覆盖、**不编阶段**）/ `1` 入睡标记 ⇒ 浅睡 / `2` ⇒ 深睡 / `3` ⇒ 浅睡 / `4` ⇒ **不产段**（**会话终点**事件；固件从不表达会话内清醒 ⇒ **绝不编清醒段**）/ `5` ⇒ **REM**（⚠ 原厂常量名是「体动」⇒ **物理定义待真机验证**） |
+| **区间归属** | 设备给的是「**在时刻 `t_i` 阶段变为 `c_i`**」的事件序列 ⇒ 区间 **`(t_{i-1}, t_i]` 归前一个事件的码**；码 1 归属时折算为浅睡 ⇒ 「**码 1 的时间戳 = 入睡时刻、码 4 的时间戳 = 醒来时刻**」**逐字成立** |
+| **落库粒度** | **事件驱动的精确区间**（秒 → 毫秒）⇒ **不做分钟网格化**（网格会丢掉每段头部 < 60 s 并制造人为空洞 —— 那是**表侧分钟网格级落库的已知失真**）；`mergeSleepNights` 按**端点切片** ⇒ **混合粒度安全** |
+| **未闭合会话** | 没等到码 4 ⇒ 数据被截断 ⇒ **丢弃最后一段**（那一段的终点只是「最后一个事件时刻」，**不是**醒来时刻 ⇒ 留着 = 编一个没发生过的醒来） |
+| **跨源仲裁** | **规则一个字不改**：`深睡 > 浅睡 > REM > 清醒`，「无阶段」永远最低档、**让位但不重叠部分保留**；**今天表侧阶段为空**（未标定）⇒ 重叠区**由戒指胜出**；⚠ **表侧真机标定落地后必须重新裁定**（届时表侧 DEEP 可压过戒指 LIGHT） |
+| **REM 泳道** | **由数据决定**（`sleepDrawnLanesOf` 只看数据里有没有 REM）⇒ 戒指源有 REM ⇒ **自动点亮、零 UI 改动**（表侧单独看仍置灰） |
+
+#### 5.8.5 本轮**不**做的事
+
+- **能力分阶段声明**：**探针期一个能力都不声明**；**真机拿到过值**才逐项打开（**不谎报能力**）；
+- **血压（BP）与 HRV**：**只解析 + 打日志 + 留原始快照**，**不落库、不上界面** —— `HealthCapability` **无这两项**；
+  且 ⚠ **HRV 载荷里没有独立数值**（复用心率的 5 字节布局）⇒ 直接上报 = **量纲错误 = 编数据** ⇒ **待所有者裁定**；
+- **「清醒（AWAKE）档不可得」**：按「**这一档我们产不产得出**」盘点 ⇒ **当前没有任何在用驱动产得出 AWAKE**
+  （戒指固件无该码、表侧阶段为空）⇒ **本轮不改**（深 / 浅 / 清醒三档永远上色是**既有图例语义**）⇒ **待所有者裁定**；
+- **不给睡眠评分**（**不复刻原厂公式**）；**时区偏移必填注入**（解析层 / 会话层**不读系统默认时区兜底** ⇒ 归属日会飘）；
+- **绝不连厂商云端**（官方 App 用厂商云端做「设备名白名单」校验 ⇒ 本 App **整步跳过** ⇒ 代码里不得出现指向厂商域名的 HTTP 请求）。
 
 ---
 
@@ -2040,6 +2120,33 @@ appbar：‹ 返回 ｜ 标题「设备详情」
 ---
 
 ## 17. 变更记录
+
+### V2.16 (2026-11-21)
+
+- **变更类型**：新增（LuckRing 智能戒指 = **第二可穿戴来源** / **第二个厂商驱动**）
+- **变更内容**：新增 **§5.8「LuckRing 智能戒指（CenewBlue K6）」**（决策全文见 `docs/DEV-DESIGN.md` **D-140** / **D-141**），
+  并在 §4.1 落位清单补 `core/wearable/driver/luckring/` 与 `core/wearable/sleepflow/SleepNightSink.kt` 两行。
+  ① **它是「第二个厂商驱动」** —— `vendorId = "luckring"`，与 `jring` / `standard-hrs` / `huawei-watch` **并存**；
+  ⇒ **「新增一个品牌要做的事」没有变**：写一个 `HealthDriver` 实现 + 加一条 `@Binds @IntoSet`，**编排层与界面层一行不用改**。
+  ② ⚠ **不要把 JRing 的结论套过来** —— **两套 SDK、两套帧格式**：JRing 是**定长 20 字节无校验帧 + App 端阈值 80/1/0**，
+  LuckRing 是 **20 字节子帧（头帧 + 续帧）+ 设备固件阶段码**；载荷容量 = `10 + 19 × 总页数`；**明文、无 CRC、无加密、无 bonding 前置**；
+  **协议无 txid** ⇒ 靠 `dataType` + **单飞 FIFO** 关联，**ACK 与数据帧共用 dataType ⇒ 两张挂起表分开**。
+  ③ **复用通用 BLE 层、不新增 GATT 客户端**（§5.2 的边界**不重复**），**协议字节留在厂商私有包**；
+  GATT 只有**一个私有 service `0000f618-0000-1000-8000-00805f9b34fb`**、**特征 UUID 运行时发现**（官方判据 `properties == 16` 精确等于 ⇒ 通知特征，其余 ⇒ 写候选、按目录顺序逐个试）；
+  超时**数据 10 s / ACK 20 s（强制断连）/ 写失败不重试**，**一律走 `ProtocolDeadline.within`**、**禁用协程 `withTimeout`**；
+  历史数据**协议没有区间请求命令** ⇒ 只能**全量推送 + 本地切片**；
+  **「连上了但目录里没有 F618 服务」必须报 `DeviceReason.UNSUPPORTED`**（否则注册表中止整个 GATT 组 ⇒ 另一个戒指驱动永远轮不到），`claimHint = 0`。
+  ④ **睡眠**：**设备固件分期**（含 REM；与表侧的「本机自研分期」**不同构**）⇒ 阶段码映射 `0` 无阶段 / `1` 浅睡 / `2` 深睡 / `3` 浅睡 / `4` **不产段** / `5` REM（⚠ 原厂常量名「体动」⇒ **物理定义待真机验证**）；
+  区间 **`(t_{i-1}, t_i]` 归前一个事件的码** ⇒ 「码 1 = 入睡时刻、码 4 = 醒来时刻」**逐字成立**；
+  **落库粒度 = 事件驱动的精确区间、不做分钟网格化**（不复制表侧分钟网格级落库的已知失真；`mergeSleepNights` 按端点切片 ⇒ **混合粒度安全**）；
+  **未闭合会话丢弃最后一段**（那一段的终点只是「最后一个事件时刻」⇒ 留着 = 编一个没发生过的醒来）；
+  **跨源仲裁规则一个字不改**（`深睡 > 浅睡 > REM > 清醒`，「无阶段」最低档、**让位但不重叠部分保留**）⇒ 今天重叠区由戒指胜出，**表侧标定落地后必须重新裁定**；
+  **REM 泳道由数据驱动** ⇒ 戒指源有 REM ⇒ **自动点亮、零 UI 改动**。
+  ⑤ **本轮不做**：**能力分阶段声明**（探针期一个都不声明）/ **BP 与 HRV 只解析 + 打日志 + 留原始快照**（⚠ HRV 载荷无独立数值 ⇒ 直接上报 = 量纲错误 = 编数据）/
+  **「清醒（AWAKE）档不可得」**（当前无源可产 ⇒ 待所有者裁定）/ **不给睡眠评分** / **时区偏移必填注入** / **绝不连厂商云端**。
+  ⑥ **配套搬移**：`SleepNightSink` 从 `driver/huawei/sleepflow/` 搬到中立包 `core/wearable/sleepflow/`
+  （**接口体与成员逐字未改**，只多一句「与厂商无关」）—— 它是**跨厂商契约** ⇒ LuckRing 去 import 华为包会造出假的「厂商→厂商」依赖边。
+  **PRD 需求正文不变**（已由 PRD v1.72 的 `F-WEAR-51 ~ F-WEAR-65` 覆盖）。
 
 ### V2.14 (2026-11-18)
 
