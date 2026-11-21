@@ -2,7 +2,7 @@ package com.gohiking.core.data.impl.sleep
 
 import com.gohiking.core.data.repository.SleepRepository
 import com.gohiking.core.wearable.domain.SleepNight
-import com.gohiking.core.wearable.driver.huawei.sleepflow.SleepNightSink
+import com.gohiking.core.wearable.sleepflow.SleepNightSink
 import javax.inject.Inject
 import timber.log.Timber
 

@@ -19,7 +19,7 @@ import com.gohiking.core.wearable.driver.rfcomm.AndroidRfcommTransport
 import com.gohiking.core.wearable.driver.huawei.sleep.HuaweiSleepLog
 import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepCoordinator
 import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepRequest
-import com.gohiking.core.wearable.driver.huawei.sleepflow.SleepNightSink
+import com.gohiking.core.wearable.sleepflow.SleepNightSink
 import com.gohiking.core.wearable.domain.SleepNight
 import com.gohiking.core.wearable.sleep.SleepDiagnosticsReport
 import dagger.hilt.android.qualifiers.ApplicationContext

@@ -1,6 +1,8 @@
-package com.gohiking.core.wearable.driver.huawei.sleepflow
+package com.gohiking.core.wearable.sleepflow
 
 import com.gohiking.core.wearable.domain.SleepNight
+import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepCoordinator
+import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepRequest
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

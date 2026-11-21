@@ -1,9 +1,11 @@
-package com.gohiking.core.wearable.driver.huawei.sleepflow
+package com.gohiking.core.wearable.sleepflow
 
 import com.gohiking.core.wearable.domain.SleepNight
 
 /**
  * **睡眠夜的出口** —— `core:wearable` → `core:data` 的**唯一**通道（PRD `F-WEAR-44` ㉔）。
+ *
+ * **本接口与厂商无关，任何睡眠来源驱动都可实现**。
  *
  * ## ⭐⭐ 为什么是「回调」而不是「驱动直接调仓储」
  *

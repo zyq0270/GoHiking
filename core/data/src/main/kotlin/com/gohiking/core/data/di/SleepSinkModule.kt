@@ -1,7 +1,7 @@
 package com.gohiking.core.data.di
 
 import com.gohiking.core.data.impl.sleep.SleepRepositorySink
-import com.gohiking.core.wearable.driver.huawei.sleepflow.SleepNightSink
+import com.gohiking.core.wearable.sleepflow.SleepNightSink
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
