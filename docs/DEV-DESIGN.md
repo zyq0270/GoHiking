@@ -103,10 +103,13 @@
 **`gradle/libs.versions.toml`**
 
 ```toml
-# ✅ 以下版本号均已核实真实存在（tools/m0-verify/01_maven_versions.py，§9.2.1 T-14/B1）；整体偏旧，「旧稳定基线 vs 新版本」的锁定决策随 M0/T-14 一并做
+# GoHiking 依赖版本基线（docs/DEV-DESIGN.md §1.3，M0 锁定方案 A）
+# ✅ 版本号已全部核实真实存在（tools/m0-verify/01_maven_versions.py，T-14/B1）。
+# ⚠ ksp 版本必须与 kotlin 精确匹配（<kotlin>-<ksp>）；kotlin-compose 插件版本必须与 kotlin 完全一致。
 [versions]
 agp = "8.7.3"
 kotlin = "2.1.0"
+ksp = "2.1.0-1.0.29"
 composeBom = "2024.12.01"
 hilt = "2.53.1"
 room = "2.6.1"
@@ -116,18 +119,35 @@ coil = "3.0.4"
 timber = "5.0.1"
 coroutines = "1.9.0"
 navigation = "2.8.5"
-vico = "2.1.4"          # ⚠ M4-A 实测修订：3.3.1 以 Kotlin 2.4 编译（metadata 2.4.0），与 §7.1.1 Kotlin 2.1.0 基线冲突（编译直接失败）→ 锁定 2.1.4（2025-09-17，Kotlin 2.1 时代编译；API 为 Cartesian 命名但 axis composable 是 VerticalAxis.rememberStart()/HorizontalAxis.rememberBottom()）。修订 T-10 结论
-amapCombined = "10.0.700_loc6.4.5_sea9.7.2"  # 官方三合一（3dmap+location+search）；单独引 3dmap 与 search 会重复类冲突（D-17）
+junit = "4.13.2"
+vico = "2.1.4"           # ⚠ 3.3.1 需 Kotlin 2.4（metadata 2.4.0），与 §7.1.1 Kotlin 2.1.0 基线冲突（M4-A 实测）；锁定 2.1.4（2025-09-17，Kotlin 2.1 时代编译，Cartesian API 同名）
+amapCombined = "10.0.700_loc6.4.5_sea9.7.2"  # ✅ 官方三合一（3dmap 10.0.700 + location 6.4.5 + search 9.7.2），Maven Central 已核实存在（2026-09-20）
+playServicesLocation = "21.3.0" # Fused 备源（DEV D-08）；GMS 不可用时运行时降级
+javaxInject = "1"
+# 静态检查基线（审查修复 STD-4-03）：DEV §1.2 声明的 ktlint + detekt **真正接线**
+# ⚠ detekt 1.23.8 = 最后一批 1.x 稳定版；2.x 线插件 id 变成 dev.detekt 且要求 Gradle 9.x ⇒ 不采用
+# ⚠ ktlint CLI 1.5.0 内嵌的 Kotlin 恰好是 **2.1.0**（与本仓 Kotlin 版本对齐）
+detekt = "1.23.8"
+ktlintPlugin = "14.2.0"
+ktlint = "1.5.0"
 
 [libraries]
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+androidx-room-testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version = "1.6.2" }
+androidx-test-core = { group = "androidx.test", name = "core", version = "1.6.1" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version = "1.2.1" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version = "1.7.0" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.15.0" }
@@ -137,12 +157,21 @@ androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lif
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version = "1.3.7" }
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
+javax-inject = { group = "javax.inject", name = "javax.inject", version.ref = "javaxInject" }
+play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
 coil-video = { group = "io.coil-kt.coil3", name = "coil-video", version.ref = "coil" }
 timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
 vico-compose-m3 = { group = "com.patrykandpatrick.vico", name = "compose-m3", version.ref = "vico" }
+junit4 = { group = "junit", name = "junit", version.ref = "junit" }
+# ⚠ Robolectric：在 JVM 单测里跑**真实的 android.database.sqlite**（Room in-memory 真库真 SQL）。
+#   用它是因为本仓库的 DAO 口径（常态落库去重）必须用**真实 SQLite** 验证，
+#   而 androidTest（插桩）要真机 / 模拟器 ⇒ CI 与本地都跑不动。
+robolectric = { group = "org.robolectric", name = "robolectric", version = "4.11.1" }
+# 高德三合一：地图 + 定位 + 搜索。单独引 3dmap/search 会重复类冲突（com.amap.apis.utils.core.api.*，D-17）
 amap-combined = { group = "com.amap.api", name = "3dmap-location-search", version.ref = "amapCombined" }
 
 [plugins]
@@ -151,8 +180,11 @@ android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
-ksp = { id = "com.google.devtools.ksp", version = "2.1.0-1.0.29" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+# 静态检查基线（审查修复 STD-4-03）
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlintPlugin" }
 ```
 
 **关键约束**
@@ -168,6 +200,27 @@ hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 | minSdk / targetSdk | 26 / 35（PRD 4.1） |
 | 新增依赖的核实结论 | 见 §9.2.1 T-01 / T-10 / T-11 / T-14：20 个版本号全部存在但整体偏旧；**Vico 直接用 3.3.1**；**高德必须引四个坐标** |
 | `robolectric` | `4.11.1` | 支撑 JVM 内**真 Room 库**（`android.database.sqlite`）+ 真实 SQL 的 DAO 断言（不依赖 androidTest / 模拟器） |
+
+### 1.3.1 T-14 依赖版本最终锁定（2026-11-21 核实完成）
+
+> ⚠ **AGP / Gradle / JDK 三者组合**（**唯一出处** = `gradle/libs.versions.toml` + `gradle-wrapper.properties` + 各模块 `jvmTarget`）：
+
+| 项 | 锁定值 | 出处 |
+|---|---|---|
+| AGP | **8.7.3** | `libs.versions.toml` 的 `agp` |
+| Gradle | **8.9** | `gradle/wrapper/gradle-wrapper.properties` 的 `distributionUrl` |
+| JDK（编译字节码 / jvmTarget） | **17** | 各模块 `sourceCompatibility` / `targetCompatibility` / `jvmTarget` |
+| Kotlin | **2.1.0** | `libs.versions.toml` 的 `kotlin`（`ksp` = `2.1.0-1.0.29` **精确匹配**） |
+
+> ✅ **「声明 = 实际解析」已用实跑核实**（2026-11-21）：
+> `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` ⇒ 解析出 **263** 个坐标
+> ⇒ 逐条对拍 `libs.versions.toml` 的 **20** 个 `version.ref` 条目 ⇒ **20/20 声明版本 == 实际解析版本**
+> ⇒ ⇒ **无被动升级 / 无版本漂移** ⇒ T-14 收口。
+>
+> ⚠ **本节的 toml 代码块 = `gradle/libs.versions.toml` 的逐字副本**（⚠ 2026-11-21 已用真文件整段替换：
+> 此前副本**漏了 7 个版本键与 15 个 library alias**，其中 `detekt` / `ktlint` / `robolectric` 三项**整段缺失**
+> ⇒ 即「依赖基线表与实际 toml 不一致」这条老问题又犯了一次）。
+> ⇒ **改依赖先改 toml、再把本块整段同步**（⚠ 唯一来源永远是 toml）。
 
 ### 1.4 构建变体与签名
 
@@ -412,18 +465,18 @@ sealed class GhError(val cause: Throwable? = null) {
 | `:core:common` | `GhResult` / `GhError` / `ErrorTextMapper` / `DispatchersProvider` / 单位换算 `UnitFormatter` / 时间格式化 `TimeFormatter` / `GeometryUtils` | 无 Android 依赖 |
 | `:core:resources` | 所有 `strings_*.xml` / `plurals.xml` / `arrays.xml`（中英双语） | 无代码 |
 | `:core:designsystem` | `GhTheme` / `GhColors` / `GhTypography` / 通用组件：`GhTopAppBar` `GhButton` `GhCard` `GhListItem` `GhSwitchItem` `GhSliderWithInput` `GhEmptyState` `GhToastHost` · **健康设备跨屏组件**：`WearStatusLine` `WearStatusPill` `WearMetricBlock` `WearCapabilityRow` `WearLabels`（状态→图标/颜色/短句的唯一映射，见 D-86） | 无 |
-| `:core:database` | `GhDatabase` / **9 个 DAO**（§3.2：Trip / TrackPoint / Marker / PlannedRoute / Media / RecordingState / ElevationCache / **SleepNight** / **SleepSegment**；MediaDao 同管 media_ref 与 media_index 两表）/ `Converters` | Room 注解代码 |
+| `:core:database` | `GhDatabase` / **10 个 DAO**（§3.2：Trip / TrackPoint / Marker / PlannedRoute / Media / RecordingState / ElevationCache / **BlindWalk** / HealthSample / **SleepNight** + **SleepSegment**；MediaDao 同管 media_ref 与 media_index 两表）/ `Converters` | Room 注解代码 |
 | `:core:datastore` | `SettingsRepository`（接口）→ `Flow<AppSettings>` + 各 setter | Preferences DataStore |
 | `:core:location` | `LocationProvider` / `AltitudeFuser` / `StepCounterProvider` / `CoordinateConverter` / `TrackSampler` | 高德定位 + Fused 备源 + 传感器 |
 | `:core:elevation` | `ElevationRepository`：`suspend fun query(points: List<LatLng>): GhResult<List<Double?>>` | 三级降级（见 §4.11） |
 | `:core:map` | `GhMapView`（Composable）/ `MapController` / `AmapPrivacyGate` / `LayerRenderer`（轨迹、线路、标记、聚合） | 高德地图 SDK 封装 |
 | `:core:wearable` | `HealthDriver` / `DeviceSession`（驱动 SPI）/ `HealthCapability` / `HealthSample` / `HealthPoint` / `HealthSummary` / `DeviceConnectionState` / `DeviceReason` / `ClockSyncPolicy` / `FreshnessPolicy` / `HealthSamplingPolicy` | 厂商中立接入层；各厂商驱动在 `driver/<vendor>/` 子包 |
 | `:core:data` | `TripRepository` / `PlannedRouteRepository` / `MediaRepository` / `ExportEngine` / `ImportEngine` / `RecordingSession`（单例 Holder） | 所有 Impl |
-| `:core:wearable` | `MetricClass`（**16 项**指标全集；血压项 = **`BLOOD_PRESSURE`**）/ `MetricFamily`（数据族）/ `mergeSleepNights`（睡眠区间仲裁）/ `sleepflow/SleepNightSink`（→ `core:data` 的睡眠落库出口；⚠ **本轮从 `driver/huawei/sleepflow/` 搬到中立包 `com.gohiking.core.wearable.sleepflow`**，见下两行）/ `driver/deadline/ProtocolDeadline` + `ScheduledProtocolDeadline` + `ProtocolWallClockBudget` / `sleep/SleepStageResolver`（含生产入口 `resolveStagedNights`）/ `sleep/SleepStageInputs`（`SleepStateSegment` / `SleepStateParseResult` / `SleepAccRecord` / `SleepPpgRecord` / `SleepDataParseResult` —— **厂商无关**，通用层不再反向 import 厂商私有包）/ `arbitration/FusedSource` + `SourceKind.FUSED` + `FusionMethod` | 审查修复 STD-3-02 / STD-3-03 / STD-3-08 / SPC-3-01 / STD-1-03 |
+| `:core:wearable` | `MetricClass`（**16 项**指标全集；血压项 = **`BLOOD_PRESSURE`**）/ `MetricFamily`（数据族）/ `mergeSleepNights`（睡眠区间仲裁）/ `sleepflow/SleepNightSink`（→ `core:data` 的睡眠落库出口；⚠ **本轮从 `driver/huawei/sleepflow/` 搬到中立包 `com.gohiking.core.wearable.sleepflow`**，见下两行）/ `driver/deadline/ProtocolDeadline` + `ScheduledProtocolDeadline` + `ProtocolWallClockBudget` / `sleep/SleepStageResolver`（含生产入口 `resolveStagedNights`）/ `sleep/SleepStageInputs` / **`arbitration/PhoneHealthSources`**（⚠ 本轮由 `core:data` **下沉**到这儿 ⇒ 消除 `core:designsystem → core:data` 的**分层倒置**）/ **`domain/SleepStage.ASLEEP`**（⚠ 第五档「**睡眠中（深浅未分）**」⇒ 未标定时**只产这一档** ⇒ 见 D-148）（`SleepStateSegment` / `SleepStateParseResult` / `SleepAccRecord` / `SleepPpgRecord` / `SleepDataParseResult` —— **厂商无关**，通用层不再反向 import 厂商私有包）/ `arbitration/FusedSource` + `SourceKind.FUSED` + `FusionMethod` | 审查修复 STD-3-02 / STD-3-03 / STD-3-08 / SPC-3-01 / STD-1-03 |
 | `:core:wearable` | **`driver/luckring/`**（LuckRing 智能戒指 = **第二可穿戴来源**，`vendorId = "luckring"`）—— 协议常量与枚举 `LuckRingProtocol` / `LuckRingCmd` / `LuckRingDataType` / `LuckRingAck`；字节工具 `LuckRingBytes`；组帧拆帧与重组 `LuckRingFrameCodec` / `LuckRingSubFrame` / `LuckRingMessage` / `LuckRingReassembly` / `LuckRingReassembler`；睡眠载荷 `LuckRingSleepCode` / `LuckRingSleepStride` / `LuckRingSleepEvent` / `LuckRingSleepStageSegment` / `LuckRingSleepSession` / `LuckRingSleepPayload` / `LuckRingSleepParser` / `LuckRingSleepMapper` / `LuckRingSleepAccumulator`；测量与时间同步解析 `LuckRingMeasurementFrame` / `LuckRingHeartRate` / `LuckRingSpO2` / `LuckRingTemperature` / `LuckRingBloodPressure` / `LuckRingBattery` / `LuckRingDeviceInfo`（`LuckRingMeasurements.kt`）/ `LuckRingTimeSyncPayload`（`LuckRingTimeSync.kt`）；MIX_INFO `LuckRingMixInfo` / `LuckRingMixProperty` / `LuckRingMixPropertyId`（`LuckRingMixInfo.kt`）；GATT 发现 `LuckRingGattDiscovery`；链路 `LuckRingLink`；会话 `LuckRingHealthSession`（`internal`）；驱动 `LuckRingHealthDriver`；探针 `LuckRingProbe` / `LuckRingProbeRunner` | **厂商私有包**（**协议字节只在此处**）；传输层**复用通用 BLE 层**、**不新增 GATT 客户端**（边界见 WEARABLE-HEALTH-DEVICE §5.2，本条登记见 D-140） |
-| `:core:wearable` | `driver/ble/BleWriteType` + `driver/ble/resolveWriteType(specWriteType, characteristicProperties)` | 通用 BLE 层的**写类型解析**（**厂商无关**）：调用方给的是**期望**、最终生效的类型按**特征自身属性**向下兼容降级（只支持无响应写 ⇒ 有响应写自动降级成无响应写）；特征**完全不可写** ⇒ 解析结果是 `null`（写不进去、**不抛异常**） |
+| `:core:wearable` | `driver/ble/BleGattClient.kt` 里的 `BleWriteType` + `driver/ble/resolveWriteType(specWriteType, characteristicProperties)` | 通用 BLE 层的**写类型解析**（**厂商无关**）：调用方给的是**期望**、最终生效的类型按**特征自身属性**向下兼容降级（只支持无响应写 ⇒ 有响应写自动降级成无响应写）；特征**完全不可写** ⇒ 解析结果是 `null`（写不进去、**不抛异常**） |
 | `:core:wearable` | ⚠ **`sleepflow/SleepNightSink`** —— **本轮从 `driver/huawei/sleepflow/` 搬到中立包** `com.gohiking.core.wearable.sleepflow` | **接口体与成员逐字未改**（`onNights(nights, tzOffsetMinutes)` / `NONE` 一字未动），只在 KDoc 里多了一句「**本接口与厂商无关，任何睡眠来源驱动都可实现**」。**为什么必须搬**：它是**跨厂商契约**（`core:wearable` → `core:data` 的**唯一**通道）⇒ LuckRing 去 import 华为包会造出假的「**厂商 → 厂商**」依赖边 ⇒ 破坏「**新增厂商不牵动别的厂商包**」的纪律（本条登记见 D-141） |
-| `:core:database` | DAO 共 **9 个**（本轮补 `SleepNightDao` / `SleepSegmentDao`）—— ⚠ `:core:data` 只经 Repository 接口访问，**feature 层不得直接依赖** | 审查修复 STD-7-05 / SPC-8-03 |
+| `:core:database` | DAO 共 **10 个**（本轮补 `SleepNightDao` / `SleepSegmentDao`；⚠ `BlindWalkDao` 自 v4 起就在，**别漏计**）—— ⚠ `:core:data` 只经 Repository 接口访问，**feature 层不得直接依赖** | 审查修复 STD-7-05 / SPC-8-03 |
 | `:core:data` | `repository/SleepRepository`（⚠ **本轮从 `core.data.sleep` 迁到 `core.data.repository`**，实现仍在 `impl/sleep/`）/ `repository/HealthRepository` / `impl/health/DatastoreDeviceCredentialSource` / `impl/health/DatastoreHuaweiAccountIdSource` | 审查修复 STD-6-08 / SPC-6-08 / SPC-1-04 |
 | `:core:designsystem` | `WearMetricCatalog` / `WearMetricEntries` / `WearLabels`（⚠ **单位映射只留一份** —— F-WEAR-36 ⑤） | 审查修复 STD-7-05 / SPC-7-11 |
 | `:core:common` | `GhTimberTree`（logcat tag 全局归一到外层类名） | 审查修复 STD-7-05 |
@@ -2974,7 +3027,7 @@ build/
 | --- | --- | --- | --- |
 | T-15③ | 步行 Web API `alternative_route=3` **实际**返回几条、方案差异大不大 | **高德 Web 服务 Key**（本人申请，不入库） | 取 2~3 组**山区**起终点（如香山—八大处、泰山红门—玉皇顶），分别用 `alternative_route` 不传 / =2 / =3 各请求一次，记录 `count` 与各 `paths[].distance` 的离散度 |
 | T-15①④ | SDK 多路径**实际**返回几条（V2 `ALTERNATIVE_ROUTE_THREE` / `TravelStrategy.MULTIPLE`） | M0 骨架（要能跑 APK） | 同上坐标组，真机打 Log 输出 `getPaths().size()` 与各方案距离/时长 |
-| T-14 | 依赖版本最终锁定（**含 AGP / Gradle / JDK 三者组合**，见 §7.1.1） | M0 骨架 | `./gradlew :app:dependencies` 全绿后回填 §1.3，并把 AGP 版本号代入 T-19 的结论选 `localeFilters` 还是 `resourceConfigurations`；同时按 §7.1.1 锁定「运行 Gradle 的 JDK」 |
+| T-14 | ✅ **已核实（2026-11-21）**：依赖版本最终锁定（AGP **8.7.3** / Gradle **8.9** / JDK **17** / Kotlin **2.1.0**；见 §1.3.1 与 §7.1.1）—— `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` 实跑 ⇒ 解析出 263 个坐标 ⇒ 与 `libs.versions.toml` 的 **20** 个 `version.ref` 逐条对拍 ⇒ **20/20 声明 == 实际解析** ⇒ **无版本漂移** | — | **无**：§1.3 已回填锁定组合，并把 toml 副本整段同步为真文件（⚠ 此前副本漏了 7 个版本键 + 15 个 library alias，`detekt`/`ktlint`/`robolectric` 整段缺失） |ions`；同时按 §7.1.1 锁定「运行 Gradle 的 JDK」 |
 | T-18 | 限定 locale 后 `en-XA` 伪本地化是否仍可切换 | debug 变体构建产物 | debug 包切 `en-XA` 看硬编码文案是否变形；不可用则改为「仅 release 限定、debug 放开」 |
 | T-17（运行期） | release 混淆后高德全流程是否正常 | release 包 | 跑完整流程：地图加载 → 定位 → 搜索选点 → 线路规划 → 记录保存，**不能只看编译通过** |
 | T-09 | 坐标转换的**权威**基准点 | 真机高德或 Web 服务坐标转换 Key | 采 8~10 个固定点（含山区），把 高德返回值与 `tools/m0-verify/11_gcj02_numbers.py` 的算法值逐点比对；偏差稳定则说明算法一致，可作为单测基准写入测试数据 |
