@@ -56,6 +56,8 @@ import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SourcePreference
 import com.gohiking.core.wearable.arbitration.isEditable
+import com.gohiking.core.wearable.domain.EDITABLE_SLEEP_STAGES
+import com.gohiking.core.wearable.domain.SleepStage
 
 /**
  * 「数据仲裁」子页（PRD `F-WEAR-39` / `F-WEAR-41`；DEV §9.3 **D-115** ⑧）。
@@ -83,6 +85,8 @@ fun WearArbitrationScreen(
     val scenario by viewModel.scenario.collectAsStateWithLifecycle()
     val config by viewModel.config.collectAsStateWithLifecycle()
     val sources by viewModel.currentSources.collectAsStateWithLifecycle()
+    // ⚠⚠ 审查整改：D-151 —— 睡眠阶段优先级（⚠ 用户排的顺序）
+    val sleepStagePriority by viewModel.sleepStagePriority.collectAsStateWithLifecycle()
 
     var choice by remember { mutableStateOf<WearArbitrationChoice?>(null) }
     var confirmResetAll by remember { mutableStateOf(false) }
@@ -161,6 +165,10 @@ fun WearArbitrationScreen(
                                 sourceLabel = sources[metric]?.let {
                                     wearSourceLabel(it.sourceId, it.sourceName)
                                 },
+                                // ⚠⚠ 审查整改：D-151 —— 睡眠的**阶段优先级**可由用户排
+                                //   （⚠ 其余指标的四个旋钮对睡眠**不适用** ⇒ 睡眠走**专属编辑器**）
+                                sleepStagePriority = sleepStagePriority,
+                                onMoveSleepStageUp = { index -> viewModel.moveSleepStageUp(index) },
                                 onPick = { field -> choice = WearArbitrationChoice(metric, field) },
                                 onReset = { viewModel.resetMetric(metric) },
                             )
@@ -249,9 +257,19 @@ private fun WearArbitrationMetricBlock(
     sourceLabel: String?,
     onPick: (WearArbitrationField) -> Unit,
     onReset: () -> Unit,
+    /**
+     * ⚠ **睡眠阶段优先级**（⚠ 审查整改：**D-151**）—— ⚠ **只有睡眠用**。
+     */
+    sleepStagePriority: List<SleepStage>,
+    /** 把睡眠阶段的某一档**上移一位**（⚠ 审查整改：D-151）。 */
+    onMoveSleepStageUp: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val editable = metric.isEditable
+    // ⚠⚠ **睡眠走「区间仲裁」**（不是数值仲裁）⇒ ⇒ 那四个旋钮对它**不适用**
+    //   ⇒ ⇒ 睡眠**不锁**、但改成**专属的阶段优先级编辑器**（⚠ 裁定 2-3「要列且可编辑」）
+    //   ⇒ ⇒ ⚠ **绝不**把四个旋钮开放给睡眠（⚠ 开放了也是**改了没用**的假旋钮）。
+    val isSleep = metric == MetricClass.SLEEP
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -275,7 +293,7 @@ private fun WearArbitrationMetricBlock(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (!editable) {
+            if (!editable && !isSleep) {
                 Icon(
                     imageVector = Icons.Filled.Lock,
                     contentDescription = null,
@@ -324,6 +342,13 @@ private fun WearArbitrationMetricBlock(
             )
         }
 
+        // ---- 睡眠：**专属的阶段优先级编辑器**（⚠ 审查整改：D-151）----
+        if (isSleep) {
+            WearSleepStagePriorityEditor(
+                order = sleepStagePriority,
+                onMoveUp = onMoveSleepStageUp,
+            )
+        } else {
         // ---- 四个取值行 ----
         WearArbitrationValueRow(
             label = stringResource(CoreR.string.wear_arb_strategy_label),
@@ -366,6 +391,7 @@ private fun WearArbitrationMetricBlock(
         // ⚠ 设备属性族：**为什么**不能改（`F-WEAR-39` ④）
         //   ⚠ **睡眠单独一条**（设备属性族那条说「不合并」⇒ 与上一行「按时间段合并」自相矛盾）
         //   ⚠ 电量 / 设备信息**继续用**设备属性族那条（对它们是准确的 ⇒ 一个字都不改）
+        //   ⚠⚠ **睡眠不走这条**（⚠ 它有**专属编辑器** ⇒ 不是「不能改」⇒ 一字都不该出现在它身上）
         if (!editable) {
             Text(
                 text = stringResource(WearArbitrationFormat.readOnlyNoteRes(metric)),
@@ -373,6 +399,7 @@ private fun WearArbitrationMetricBlock(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.padding(top = 2.dp),
             )
+        }
         }
     }
 }
@@ -561,5 +588,66 @@ private fun WearArbitrationOption(label: String, selected: Boolean, onClick: () 
     ) {
         RadioButton(selected = selected, onClick = onClick)
         Text(text = label, fontSize = 14.sp)
+    }
+}
+
+/**
+ * **睡眠阶段优先级编辑器**（⚠ 审查整改：**D-151**）。
+ *
+ * ## ⭐ 为什么睡眠要**专属**编辑器（而不是开放那四个旋钮）
+ *
+ * ⚠⚠ 睡眠走的是**区间仲裁**（`domain.mergeSleepNights` ⇒ 多源重叠时**按阶段优先级择优**），
+ * **不是**数值仲裁（策略 / 优先级 / 滞回 / 融合）⇒ ⇒ 那四个旋钮对睡眠**一个都不适用**
+ * ⇒ ⇒ 开放它们 = 给用户四个「**改了也没用**」的假旋钮（⚠ 比锁着更糟 ⇒ 界面在骗人）。
+ * ⇒ ⇒ 睡眠**唯一**真能改的旋钮是**阶段优先级的顺序** ⇒ ⇒ 这里就排它。
+ *
+ * ## 交互：**点「上移」把某一档提到前面**
+ *
+ * ⚠ 顺序**下标越小 = 优先级越高**（= 重叠时**先被选中**的那个）。
+ * ⚠ **已经是第一档 ⇒ 不给「上移」**（⚠ 没有「再上一位」这个位置）。
+ * ⚠ 「睡眠中（深浅未分）」**不参与排序**（⚠ 兜底档 ⇒ 恒最弱 ⇒ 恒在最后）。
+ */
+@Composable
+private fun WearSleepStagePriorityEditor(
+    order: List<SleepStage>,
+    onMoveUp: (Int) -> Unit,
+) {
+    val editable = order.filter { it in EDITABLE_SLEEP_STAGES }
+    Column(modifier = Modifier.padding(top = 4.dp)) {
+        Text(
+            text = stringResource(CoreR.string.wear_arb_sleep_priority_title),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        editable.forEachIndexed { index, stage ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(sleepStageLabelRes(stage)),
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (index > 0) {
+                    TextButton(
+                        onClick = { onMoveUp(index) },
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) {
+                        Text(
+                            text = stringResource(CoreR.string.wear_arb_sleep_priority_move_up),
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = stringResource(CoreR.string.wear_arb_sleep_priority_note),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }

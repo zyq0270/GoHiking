@@ -24,6 +24,69 @@ val DEFAULT_SLEEP_STAGE_PRIORITY: List<SleepStage> = listOf(
 )
 
 /**
+ * **用户可编辑的睡眠阶段集合**（⚠ **不含** [SleepStage.ASLEEP]）。
+ *
+ * ⚠⚠ **为什么 `ASLEEP` 不在其中**（审查整改：D-148 / D-151）：
+ *   「睡眠中（深浅未分）」是**兜底档**（未标定时才有）⇒ ⇒ 它的优先级语义是
+ *   「**比任何具体阶段都弱**」⇒ ⇒ **不该由用户排**（用户排它 = 让「在睡」压过「深睡」）
+ *   ⇒ ⇒ **恒排最后**（见 [DEFAULT_SLEEP_STAGE_PRIORITY]）。
+ */
+val EDITABLE_SLEEP_STAGES: List<SleepStage> = listOf(
+    SleepStage.DEEP,
+    SleepStage.LIGHT,
+    SleepStage.REM,
+    SleepStage.AWAKE,
+)
+
+/**
+ * **睡眠阶段优先级的落库 wire 串**（⚠ `A>B>C` 形式 ⇒ 用 `>` 分隔，**不用逗号**
+ * —— 逗号在别处已用于来源优先级列表）。
+ */
+const val SLEEP_STAGE_PRIORITY_SEPARATOR: String = ">"
+
+/** 睡眠阶段优先级的**缺省 wire 串**（= [DEFAULT_SLEEP_STAGE_PRIORITY] 的可编辑部分）。 */
+val DEFAULT_SLEEP_STAGE_PRIORITY_WIRE: String =
+    EDITABLE_SLEEP_STAGES.joinToString(SLEEP_STAGE_PRIORITY_SEPARATOR) { it.name }
+
+/**
+ * **解析落库的 wire 串 ⇒ 阶段优先级**（⚠ **纯函数** ⇒ 可 JVM 单测）。
+ *
+ * ## ⭐ 校验口径（⚠ **认不出就退回缺省**，绝不猜）
+ *
+ * ⚠ wire 必须是 [EDITABLE_SLEEP_STAGES] 的**一个排列**（四档一个不多一个不少）
+ *   ⇒ 认不出（空 / 少档 / 多档 / 重复 / 有陌生档名）⇒ **一律退回** [DEFAULT_SLEEP_STAGE_PRIORITY]
+ *   ⇒ ⇒ **不编造**一条用户没排过的顺序（PRD 红线：不编数据）。
+ *
+ * ⚠ 解析出来**总是**把 [SleepStage.ASLEEP] 挂在**最后**（它是兜底档 ⇒ 恒最弱）。
+ *
+ * @param wire 落库的 wire 串（⚠ null / 空白 ⇒ 缺省）。
+ * @return 完整的优先级顺序（**含** [SleepStage.ASLEEP] 在最后）。
+ */
+fun sleepStagePriorityOf(wire: String?): List<SleepStage> {
+    val names = wire.orEmpty()
+        .split(SLEEP_STAGE_PRIORITY_SEPARATOR)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    if (names.size != EDITABLE_SLEEP_STAGES.size) return DEFAULT_SLEEP_STAGE_PRIORITY
+    val parsed = names.map { name -> EDITABLE_SLEEP_STAGES.firstOrNull { it.name == name } }
+    // ⚠ 有陌生档名 / 有重复 ⇒ 退回缺省（不猜）
+    if (parsed.any { it == null } || parsed.distinct().size != parsed.size) {
+        return DEFAULT_SLEEP_STAGE_PRIORITY
+    }
+    return parsed.filterNotNull() + SleepStage.ASLEEP
+}
+
+/**
+ * **阶段优先级 ⇒ 落库 wire 串**（⚠ **纯函数**；⚠ 只写**可编辑**的四档 ⇒
+ * [SleepStage.ASLEEP] 恒在最后 ⇒ ⇒ wire 天然不含它）。
+ *
+ * @param order 完整顺序（⚠ [SleepStage.ASLEEP] 会被剔除）。
+ * @return wire 串（`A>B>C`）。
+ */
+fun sleepStagePriorityWireOf(order: List<SleepStage>): String =
+    order.filter { it in EDITABLE_SLEEP_STAGES }.joinToString(SLEEP_STAGE_PRIORITY_SEPARATOR) { it.name }
+
+/**
  * **阶段优先级**的查询与比较（**纯函数** ⇒ 无任何进程级可变状态）。
  *
  * ## ⭐ 三个入口（**全是纯函数**）

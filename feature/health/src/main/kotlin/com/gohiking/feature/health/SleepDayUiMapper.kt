@@ -1,6 +1,7 @@
 package com.gohiking.feature.health
 
 import com.gohiking.core.data.repository.SleepNightRecord
+import com.gohiking.core.wearable.domain.DEFAULT_SLEEP_STAGE_PRIORITY
 import com.gohiking.core.wearable.domain.SleepNights
 import com.gohiking.core.wearable.domain.SleepSegment
 import com.gohiking.core.wearable.domain.SleepStage
@@ -106,12 +107,16 @@ fun sleepLocalMidnightMsOf(date: LocalDate, tzOffsetMinutes: Int): Long =
  * @param day 页面当前那一页的日期（= 要归属的那一天）。
  * @param tzOffsetMinutesNow **当前**时区偏移（分钟）—— ⚠ **归属判定用它**
  *   （= 用户心里的「今天」）；⚠ **渲染**本地时刻用「那一夜自己的偏移」（见上）。
+ * @param stagePriority **重叠区的阶段择优顺序**（⚠ 审查整改：**D-151**）
+ *   —— ⚠ **用户可在数据仲裁页排**（缺省 = 深睡 > 浅睡 > 快速眼动 > 清醒）；
+ *   ⚠ 认不出的顺序由调用方挡掉（`core:wearable` 的 [sleepStagePriorityOf]）⇒ ⇒ **不编造**。
  * @return 那一天的睡眠展示模型；**没有归到这一天的段觉 ⇒ `null`**。
  */
 fun sleepDayUiModelOfWindow(
     records: List<SleepNightRecord>,
     day: LocalDate,
     tzOffsetMinutesNow: Int,
+    stagePriority: List<SleepStage> = DEFAULT_SLEEP_STAGE_PRIORITY,
 ): SleepDayUiModel? {
     if (records.isEmpty()) return null
 
@@ -119,7 +124,14 @@ fun sleepDayUiModelOfWindow(
     //   ⇒ ⚠ 一个分量 = **一段觉**（夜间觉 / 白天补觉 ⇒ 中间有空档 ⇒ 两段）
     //   ⇒ ⚠ 融合域里**没有「按归属日归并」**（⚠ 那样会把同一天的两段独立睡眠并成一夜）
     //   ⇒ ⚠ 融合**已经把重叠区择一**了（深睡 > 浅睡 > REM > 清醒）⇒ 界面层**不再裁**
-    val fused = mergeSleepNights(records.map { it.night }, tzOffsetMinutesNow)
+    // ⚠⚠ **阶段优先级可由用户排**（审查整改：D-151）⇒ ⇒ 传进合并侧
+    //   （⚠ `mergeSleepNights` 的 `stagePriority` 参数**早就支持** ⇒ 本层只负责把
+    //   **设置里那一份**送进去 ⇒ ⇒ 重叠区按**用户排的顺序**择优）
+    val fused = mergeSleepNights(
+        nights = records.map { it.night },
+        tzOffsetMinutes = tzOffsetMinutesNow,
+        stagePriority = stagePriority,
+    )
 
     // ⚠ ② **归属**：该分量的**醒来时刻**落在哪天 ⇒ 归哪天（⚠ 半开区间 ⇒ 边界那一夜只归一天）
     val dayStartMs = sleepLocalMidnightMsOf(day, tzOffsetMinutesNow)

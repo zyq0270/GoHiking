@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.SleepRepository
+import com.gohiking.core.datastore.SettingsRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -41,6 +42,18 @@ internal interface SleepFeatureEntryPoint {
     fun sleepRepository(): SleepRepository
 }
 
+/**
+ * 健康页取**设置**的入口（⚠ 审查整改：**D-151** —— 睡眠阶段优先级）。
+ *
+ * ⚠ **为什么单独一个入口**：与睡眠仓储同理 ⇒ 设置没绑定 ⇒ **只影响阶段优先级**
+ *   （退回缺省顺序）⇒ ⇒ 睡眠数据**照常读**（⚠ 不牵连）。
+ */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface HealthSettingsEntryPoint {
+    fun settingsRepository(): SettingsRepository
+}
+
 /** 取健康数据契约；Hilt 不可用时返回 null。 */
 @Composable
 internal fun rememberHealthRepository(): HealthRepository? {
@@ -69,6 +82,24 @@ internal fun rememberSleepRepository(): SleepRepository? {
                 context.applicationContext,
                 SleepFeatureEntryPoint::class.java,
             ).sleepRepository()
+        }.getOrNull()
+    }
+}
+
+/**
+ * 取设置仓储（⚠ 睡眠阶段优先级）；Hilt 不可用 / 没绑定时返回 null。
+ *
+ * ⚠ null ⇒ 睡眠阶段优先级**退回缺省**（深睡 > 浅睡 > 快速眼动 > 清醒）⇒ **不崩、也不乱排**。
+ */
+@Composable
+internal fun rememberSettingsRepository(): SettingsRepository? {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                HealthSettingsEntryPoint::class.java,
+            ).settingsRepository()
         }.getOrNull()
     }
 }

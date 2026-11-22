@@ -1,6 +1,13 @@
 package com.gohiking.core.datastore
 
 /**
+ * **睡眠阶段优先级的缺省 wire 串**（⚠ **字面量** ⇒ 因为 `core:datastore` 不依赖 `core:wearable`
+ * ⇒ ⇒ 与领域侧的 `DEFAULT_SLEEP_STAGE_PRIORITY_WIRE` 必须**逐字相同**
+ * ⇒ ⚠ **由跨模块单测钉死**（`core:datastore` 的 `AppSettingsSleepStagePriorityTest`）。
+ */
+const val DEFAULT_SLEEP_STAGE_PRIORITY_WIRE_LITERAL = "DEEP>LIGHT>REM>AWAKE"
+
+/**
  * 应用设置聚合（DEV §3.5 键表 / PRD 6.7）。
  * 键名常量与字段一一对应；默认值即首次读取值（SettingsRepository_Defaults 测试约定）。
  */
@@ -91,6 +98,20 @@ data class AppSettings(
     // ⚠ `:core:datastore` **不能依赖** `:core:wearable`（依赖方向 `core:datastore ← core:data ← core:wearable`）
     //   ⇒ 这里只存**原始串**，由上层翻译成仲裁层的枚举（认不出来 ⇒ 落回缺省，绝不崩）。
     val wearCollectGranularity: String = WEAR_GRANULARITY_THIRTY_MINUTES,
+    /**
+     * **睡眠阶段优先级**（⚠ 审查整改：**D-151**；wire 串 `A>B>C`）。
+     *
+     * ⚠ **这是用户可排的四档**（深睡 / 浅睡 / 快速眼动 / 清醒）；
+     *   ⚠ **「睡眠中（深浅未分）」恒排最后**（兜底档 ⇒ 恒最弱 ⇒ 不由用户排）。
+     *
+     * ⚠ **缺省值 = 深睡 > 浅睡 > 快速眼动 > 清醒**（所有者裁定 2026-11-20）。
+     * ⚠ ⚠ **认不出的 wire 一律退回缺省**（解析在 `core:wearable` 的 [sleepStagePriorityOf]
+     *   ⇒ ⇒ **不编造**用户没排过的顺序）。
+     * ⚠ ⚠ **本仓有两处「缺省」**：这里的字符串字面量 与 `core:wearable` 的
+     *   [DEFAULT_SLEEP_STAGE_PRIORITY] ⇒ ⚠ **必须一致**（由跨模块单测钉死，见
+     *   `core/datastore` 的 `AppSettingsSleepStagePriorityTest`）。
+     */
+    val sleepStagePriority: String = DEFAULT_SLEEP_STAGE_PRIORITY_WIRE_LITERAL,
     // 可穿戴健康设备 · **数据仲裁设置**（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）
     // ⚠ 两套场景（SPORT 记录进行中 / AMBIENT 常态采集）× 每项指标的可覆盖项
     //   （策略 / 优先级 / 滞回 / 记录期冻结 / 是否融合 / **输出颗粒度**）。
@@ -244,4 +265,11 @@ object SettingsKeys {
      * ⚠ 值 = `Granularity` 的枚举名（`ONE_MINUTE` / `THIRTY_MINUTES`）。
      */
     const val WEAR_COLLECT_GRANULARITY = "wear_collect_granularity"
+
+    /**
+     * **睡眠阶段优先级的键**（⚠ **不放在 `arbitration_` 前缀下** ——
+     * ⚠ 阶段优先级**不分场景**（运动套 / 日常套用同一条）⇒ ⇒ 单独一个键）。
+     */
+    const val SLEEP_STAGE_PRIORITY = "wear_sleep_stage_priority"
+
 }

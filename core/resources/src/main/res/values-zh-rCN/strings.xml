@@ -926,6 +926,9 @@
     <string name="wear_arb_granularity_one_minute">1 分钟</string>
     <string name="wear_arb_granularity_thirty_minutes">30 分钟</string>
     <string name="wear_arb_source_label">当前生效源</string>
+    <string name="wear_arb_sleep_priority_title">睡眠阶段优先级</string>
+    <string name="wear_arb_sleep_priority_move_up">上移</string>
+    <string name="wear_arb_sleep_priority_note">多个来源对同一段时间报出不同阶段时，按这个顺序从上到下择优。</string>
     <string name="wear_arb_source_none">暂无来源</string>
     <string name="wear_arb_modified">已改</string>
     <string name="wear_arb_reset_one">恢复缺省</string>

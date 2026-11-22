@@ -245,6 +245,56 @@ class SleepDayUiMapperTest {
         )
     }
 
+    /**
+     * ⚠⚠ **传进来的阶段优先级真的生效**（审查整改：**D-151**）。
+     *
+     * ⚠ **背景**：「数据仲裁」页让用户排「睡眠阶段优先级」⇒ ⇒ 读路径必须把**那一份**
+     *   传进合并侧 ⇒ ⇒ 否则那个旋钮就是**假旋钮**。
+     * ⚠ 本例：缺省顺序（深睡优先）⇒ 取深睡；⚠ 用户把「浅睡」排前面 ⇒ 取浅睡。
+     */
+    @Test
+    fun `传进来的阶段优先级真的改变重叠区的择优`() {
+        val records = listOf(
+            record(
+                segments = listOf(segment(aFallMs, aWakeMs, SleepStage.DEEP)),
+                sourceId = "WEARABLE|huawei-watch|dev-1|sleep",
+            ),
+            record(
+                segments = listOf(segment(bFallMs, bWakeMs, SleepStage.LIGHT)),
+                sourceId = "WEARABLE|ring|ring-1|sleep",
+            ),
+        )
+
+        val byDefault = sleepDayUiModelOfWindow(
+            records = records,
+            day = day,
+            tzOffsetMinutesNow = tzOffsetMinutes,
+        )
+        val byUserOrder = sleepDayUiModelOfWindow(
+            records = records,
+            day = day,
+            tzOffsetMinutesNow = tzOffsetMinutes,
+            stagePriority = listOf(
+                SleepStage.LIGHT,
+                SleepStage.DEEP,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
+        )
+
+        assertEquals(
+            "缺省顺序（深睡优先）⇒ 重叠区取深睡",
+            SleepStage.DEEP,
+            requireNotNull(byDefault).stageAt(bFallMs),
+        )
+        assertEquals(
+            "用户把浅睡排到深睡前面 ⇒ 重叠区取浅睡（⚠ 旋钮真的有用）",
+            SleepStage.LIGHT,
+            requireNotNull(byUserOrder).stageAt(bFallMs),
+        )
+    }
+
     @Test
     fun `两个来源重叠时总时长是并集不是各源之和`() {
         val model = sleepDayUiModelOfWindow(

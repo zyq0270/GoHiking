@@ -32,6 +32,7 @@ dependencies {
     implementation(project(":core:designsystem")) // WearMetricRow / WearMetricFoldRow / WearStatusLine / 指标映射表
     implementation(project(":core:resources")) // 指标名 / 单位 / 分组标题 / 「无数据」文案（全仓唯一出处）
     implementation(project(":core:data")) // HealthRepository（契约）/ HealthSnapshot / HealthConnection
+    implementation(project(":core:datastore")) // SettingsRepository（⚠ 睡眠阶段优先级；审查整改 D-151）
     implementation(project(":core:wearable")) // MetricClass（指标全集）/ HealthCapability / DeviceConnectionState
 
     implementation(platform(libs.androidx.compose.bom))

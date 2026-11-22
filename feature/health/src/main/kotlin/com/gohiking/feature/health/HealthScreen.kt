@@ -117,9 +117,11 @@ fun HealthScreen(
     // ⚠⚠ **睡眠仓储单独取**（⚠ 单独一个 `@EntryPoint` ⇒ 睡眠这条路挂掉**不影响**健康数据的取数）
     //   ⇒ 取不到 ⇒ 睡眠那一行显示「无数据」（⚠ 与接上之前**完全一样**）。
     val sleepRepository = rememberSleepRepository()
+    // ⚠ 审查整改：D-151 —— 睡眠阶段优先级（⚠ 取不到 ⇒ 退回缺省顺序）
+    val settingsRepository = rememberSettingsRepository()
     val viewModel: HealthViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { HealthViewModel(repository, sleepRepository) }
+            initializer { HealthViewModel(repository, sleepRepository, settingsRepository) }
         },
     )
     HealthContent(

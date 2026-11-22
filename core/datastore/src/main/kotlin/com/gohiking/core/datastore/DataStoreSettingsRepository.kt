@@ -110,6 +110,14 @@ interface SettingsRepository {
      * ⚠ 认不出来的值 ⇒ 由上层落回缺省（**不崩**）。
      */
     suspend fun setWearCollectGranularity(value: String): Unit
+
+    /**
+     * **睡眠阶段优先级**（⚠ 审查整改：**D-151**；wire 串 `A>B>C`）。
+     *
+     * ⚠ **解析与校验在 `core:wearable`**（[sleepStagePriorityOf]）⇒ 这里只存原始 wire 串
+     *   ⇒ ⇒ 认不出的值在**读侧**被挡掉（退回缺省）⇒ **不编造**。
+     */
+    suspend fun setSleepStagePriority(value: String): Unit
     /** 清空绑定登记（解绑）。已写入行程的健康样本不受影响（F-WEAR-19）。 */
     suspend fun clearWearDevice(): Unit
     suspend fun resetToDefault(): Unit // F-SET-03
@@ -211,6 +219,8 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
             // 采集频率档位（`Granularity` 的枚举名；认不出来 ⇒ 落回缺省）
             wearCollectGranularity = this[stringPreferencesKey(k.WEAR_COLLECT_GRANULARITY)]
                 ?: AppSettings().wearCollectGranularity,
+            sleepStagePriority = this[stringPreferencesKey(k.SLEEP_STAGE_PRIORITY)]
+                ?: AppSettings().sleepStagePriority,
             // 数据仲裁设置（PRD F-WEAR-39/41/43）
             arbitration = this.toArbitrationSettings(),
         )
@@ -416,6 +426,10 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
 
     override suspend fun clearWearHuaweiAccountId(): Unit = edit {
         it.remove(stringPreferencesKey(SettingsKeys.WEAR_HUAWEI_ACCOUNT_ID))
+    }
+
+    override suspend fun setSleepStagePriority(value: String): Unit = edit {
+        it[stringPreferencesKey(SettingsKeys.SLEEP_STAGE_PRIORITY)] = value
     }
 
     override suspend fun setWearCollectGranularity(value: String): Unit = edit {

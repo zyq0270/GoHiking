@@ -6,9 +6,12 @@ import com.gohiking.core.data.repository.HealthConnection
 import com.gohiking.core.data.repository.HealthRepository
 import com.gohiking.core.data.repository.HealthSnapshot
 import com.gohiking.core.data.repository.SleepRepository
+import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
+import com.gohiking.core.wearable.domain.DEFAULT_SLEEP_STAGE_PRIORITY
+import com.gohiking.core.wearable.domain.sleepStagePriorityOf
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -97,6 +100,12 @@ class HealthViewModel(
      * ⇒ ⇒ 这里只依赖**接口**（与 [repo] 同款：feature 不碰实现）。
      */
     private val sleepRepository: SleepRepository? = null,
+    /**
+     * **设置仓储**（⚠ 审查整改：**D-151** —— 睡眠阶段优先级）。
+     *
+     * ⚠ **可空** ⇒ 取不到时**退回缺省顺序**（深睡 > 浅睡 > 快速眼动 > 清醒）⇒ **不崩、也不乱排**。
+     */
+    private val settingsRepository: SettingsRepository? = null,
     /**
      * **「当前时区偏移（分钟）」的注入口**（⚠ **必填注入** ⇒ 不在业务逻辑里读系统默认时区）。
      *
@@ -312,8 +321,17 @@ class HealthViewModel(
         // ⚠ **窗口 = `[D-1 本地零点, D+1 本地零点)`**（⚠ 往前多取一天 ⇒ 才读得到昨夜那一觉）
         val windowStartMs = sleepLocalMidnightMsOf(date.minusDays(1), tzOffsetMinutes)
         val windowEndMs = sleepLocalMidnightMsOf(date.plusDays(1), tzOffsetMinutes)
-        return repository.observeNightsOverlapping(windowStartMs, windowEndMs)
-            .map { records -> sleepDayUiModelOfWindow(records, date, tzOffsetMinutes) }
+        // ⚠⚠ **审查整改：D-151** —— **阶段优先级可由用户排**（数据仲裁页）
+        //   ⇒ ⇒ 读设置里的那一份 ⇒ ⇒ 传进合并侧（⚠ 认不出的顺序由
+        //   `core:wearable` 的 `sleepStagePriorityOf` 挡掉 ⇒ **不编造**）
+        // ⚠ **设置流与夜流合并** ⇒ 改了优先级 ⇒ **不用重开页面**就生效。
+        val nights = repository.observeNightsOverlapping(windowStartMs, windowEndMs)
+        val stagePriorityFlow = settingsRepository?.settings
+            ?.map { sleepStagePriorityOf(it.sleepStagePriority) }
+            ?: flowOf(DEFAULT_SLEEP_STAGE_PRIORITY)
+        return combine(nights, stagePriorityFlow) { records, order ->
+            sleepDayUiModelOfWindow(records, date, tzOffsetMinutes, order)
+        }
     }
 
     private companion object {

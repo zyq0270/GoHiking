@@ -2,6 +2,7 @@ package com.gohiking.feature.settings
 
 import com.gohiking.core.designsystem.component.wear.WearArbitrationDefaults
 import com.gohiking.core.resources.R as CoreR
+import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.arbitration.ArbitrationRule
 import com.gohiking.core.wearable.arbitration.ArbitrationStrategy
 import com.gohiking.core.wearable.arbitration.Granularity
@@ -140,4 +141,17 @@ object WearArbitrationFormat {
      */
     fun debounceCustomSeconds(debounceMs: Long): Int? =
         WearArbitrationDefaults.debounceCustomSeconds(debounceMs)
+}
+
+/**
+ * **睡眠阶段 → 图例文案资源**（⚠ 审查整改：**D-151**；⚠ **只用 core:resources 那一份**）。
+ *
+ * ⚠ 「睡眠中（深浅未分）」也有（⚠ 它在仲裁页**不参与排序**⇒ ⇒ 这里只作兜底）。
+ */
+fun sleepStageLabelRes(stage: SleepStage): Int = when (stage) {
+    SleepStage.DEEP -> CoreR.string.health_sleep_stage_deep
+    SleepStage.LIGHT -> CoreR.string.health_sleep_stage_light
+    SleepStage.REM -> CoreR.string.health_sleep_stage_rem
+    SleepStage.AWAKE -> CoreR.string.health_sleep_stage_awake
+    SleepStage.ASLEEP -> CoreR.string.health_sleep_stage_asleep
 }

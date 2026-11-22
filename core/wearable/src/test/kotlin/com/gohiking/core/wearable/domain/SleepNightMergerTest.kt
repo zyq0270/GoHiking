@@ -840,4 +840,41 @@ class SleepNightMergerTest {
         assertEquals(1, merged[0].segments.size)
         assertEquals(1, merged[1].segments.size)
     }
+
+    /**
+     * ⚠⚠ **用户排的阶段优先级真的改变择优结果**（审查整改：**D-151**）。
+     *
+     * ⚠ 缺省顺序 = 深睡 > 浅睡 ⇒ **深睡胜**；
+     * ⚠ 用户把「浅睡」排到「深睡」前面 ⇒ ⇒ **浅睡胜**
+     * ⇒ ⇒ 这个旋钮**真的有用**（⚠ 不是假旋钮）。
+     */
+    @Test
+    fun `用户排的阶段优先级改变重叠区的择优结果`() {
+        val watch = night("WEARABLE|huawei|w1|sleep", seg(0L, 3600_000L, SleepStage.DEEP))
+        val ring = night("WEARABLE|ring|r1|sleep", seg(0L, 3600_000L, SleepStage.LIGHT))
+
+        val byDefault = mergeSleepNights(listOf(watch, ring), tzPlus8)
+        val byUserOrder = mergeSleepNights(
+            listOf(watch, ring),
+            tzPlus8,
+            stagePriority = listOf(
+                SleepStage.LIGHT,
+                SleepStage.DEEP,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
+        )
+
+        assertEquals(
+            "缺省顺序（深睡优先）⇒ 合并结果取深睡",
+            SleepStage.DEEP,
+            byDefault.single().segments.single().stage,
+        )
+        assertEquals(
+            "用户把浅睡排到深睡前面 ⇒ 合并结果取浅睡",
+            SleepStage.LIGHT,
+            byUserOrder.single().segments.single().stage,
+        )
+    }
 }

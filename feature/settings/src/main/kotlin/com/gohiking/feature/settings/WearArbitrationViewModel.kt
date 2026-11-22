@@ -24,11 +24,17 @@ import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.HealthCapability
 import com.gohiking.core.wearable.domain.HealthSample
 import com.gohiking.core.wearable.domain.UNKNOWN_SOURCE_ID
+import com.gohiking.core.wearable.domain.DEFAULT_SLEEP_STAGE_PRIORITY
+import com.gohiking.core.wearable.domain.EDITABLE_SLEEP_STAGES
+import com.gohiking.core.wearable.domain.SleepStage
+import com.gohiking.core.wearable.domain.sleepStagePriorityOf
+import com.gohiking.core.wearable.domain.sleepStagePriorityWireOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -54,6 +60,40 @@ class WearArbitrationViewModel(
     private val health: HealthRepository,
     private val settings: SettingsRepository,
 ) : ViewModel() {
+
+    /**
+     * ⭐⭐ **睡眠阶段优先级**（⚠ 审查整改：**D-151**；**用户可排**）。
+     *
+     * ⚠ **为什么单独一个设置**（⚠ 不放在 `arbitration_` 前缀下）：
+     *   阶段优先级**不分场景**（运动套 / 日常套用同一条）⇒ ⇒ 单独一个键。
+     *
+     * ⚠ **读侧挡不出的顺序会退回缺省**（`core:wearable` 的 [sleepStagePriorityOf]）
+     *   ⇒ ⇒ **不编造**用户没排过的顺序（PRD 红线：不编数据）。
+     */
+    val sleepStagePriority: StateFlow<List<SleepStage>> = settings.settings
+        .map { sleepStagePriorityOf(it.sleepStagePriority) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = DEFAULT_SLEEP_STAGE_PRIORITY,
+        )
+
+    /**
+     * **把睡眠阶段的某一档上移一位**（⚠ 「上移」= 优先级提高 ⇒ 重叠时**它先被选中**）。
+     *
+     * ⚠ **已经是第一档 ⇒ 不动**（⚠ 没有「再上一位」这个位置）。
+     * ⚠ **「睡眠中（深浅未分）」不参与排序**（⚠ 兜底档 ⇒ 恒最弱 ⇒ 恒在最后）。
+     */
+    fun moveSleepStageUp(index: Int) {
+        val editable = sleepStagePriority.value.filter { it in EDITABLE_SLEEP_STAGES }
+        if (index <= 0 || index >= editable.size) return
+        val next = editable.toMutableList()
+        val moved = next.removeAt(index)
+        next.add(index - 1, moved)
+        viewModelScope.launch {
+            settings.setSleepStagePriority(sleepStagePriorityWireOf(next))
+        }
+    }
 
     /** 当前编辑的场景套（两套各自独立）。 */
     private val _scenario = MutableStateFlow(GranularityScenario.SPORT)

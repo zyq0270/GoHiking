@@ -928,6 +928,9 @@
     <string name="wear_arb_granularity_one_minute">1 minute</string>
     <string name="wear_arb_granularity_thirty_minutes">30 minutes</string>
     <string name="wear_arb_source_label">Current source</string>
+    <string name="wear_arb_sleep_priority_title">Sleep stage priority</string>
+    <string name="wear_arb_sleep_priority_move_up">Move up</string>
+    <string name="wear_arb_sleep_priority_note">When several sources report different stages for the same time, the one higher in this list wins.</string>
     <string name="wear_arb_source_none">No source yet</string>
     <string name="wear_arb_modified">Changed</string>
     <string name="wear_arb_reset_one">Restore default</string>
