@@ -61,6 +61,8 @@ git_status.txt
 # .workbuddy-ai/ 是合并前的只读归档，保留忽略只为防误提交。
 .workbuddy/
 .workbuddy-ai/
+# Claude Code 的本地配置（与上面两个同理：工具私有目录，不入库）
+.claude/
 # 内容资料（随取随用，不纳入版本控制；见 docs/archive/README.md 未归档表）
 docs/image-1794293528848.png
 docs/北京爬山攻略.md
