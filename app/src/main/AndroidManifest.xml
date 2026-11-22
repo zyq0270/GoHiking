@@ -15,6 +15,20 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+
+        <!-- 包可见性：厂商官方 App（**解绑指引卡**要跳过去，PRD §6.11.5 / F-WEAR-31）。
+             ⚠ Android 11+（API 30）起**包可见性过滤**生效：不声明下面的 <queries>，
+             本 App **既查不到也跳不过去** 厂商官方 App —— 「去解绑」按钮会变成死的。
+             ⚠⚠ **审查修复：STD-7-11** —— 原本声明在 **feature:settings** 的清单里
+             ⇒ ⇒ ① 与 DEV §6.5.3 ① / D-51 的既有约定（**包可见性放 app 清单**）分家
+             ⇒ ⇒ ② 每接一家厂商都要去改 feature 模块的清单 ⇒ **清单是分散的** ⇒ 容易漏
+             ⇒ ⇒ **统一放 app 清单**（**一处** ⇒ 新增厂商只改这一处）。
+             ⚠ 每新增一家厂商，就在这里补一条 <package>（包名见
+             core/wearable 的 VendorUnbindGuides）。 -->
+        <!-- 华为运动健康（官方 App） -->
+        <package android:name="com.huawei.health" />
+        <!-- LuckRing 官方 App（只能用来解绑：它会占住 Bluetooth peer，取数不能靠它） -->
+        <package android:name="com.kewo.coolring" />
     </queries>
 
     <!-- 网络（地图瓦片 / 规划 / 高程 API）；ACCESS_WIFI_STATE 为高德 SDK 要求（3dmap 10.x 为 jar，权限需 App 自声明） -->

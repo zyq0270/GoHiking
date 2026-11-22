@@ -5,6 +5,7 @@ import com.gohiking.core.wearable.domain.HealthSample
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * **某一天**的健康数据（健康页按天切换时的一页）。
@@ -37,13 +38,21 @@ data class HealthDayGroup(
 fun buildDayGroups(
     stored: Map<HealthCapability, List<HealthSample>>,
     live: Map<HealthCapability, List<HealthSample>>,
+    /**
+     * ⚠⚠ **时区偏移（分钟）**（审查修复：**STD-5-10**）。
+     *
+     * ⚠ **归属日必须与 ViewModel / 界面同一套偏移** ⇒ ⇒ 这里是**注入**的
+     *   ⇒ ⇒ 跨时区时归属日与「测于 HH:mm」**对得上**。
+     */
+    tzOffsetMinutes: Int = currentLocalTzOffsetMinutes(),
 ): List<HealthDayGroup> {
     val capabilities = (stored.keys + live.keys).filter { it != HealthCapability.UNKNOWN }
     val byDay = LinkedHashMap<LocalDate, MutableMap<HealthCapability, MutableList<HealthSample>>>()
     for (capability in capabilities) {
         val merged = mergeHistory(stored[capability].orEmpty(), live[capability].orEmpty())
         for (sample in merged) {
-            val day = sample.measuredAtMs?.toLocalDate() ?: sample.receivedAtMs.toLocalDate()
+            val day = sample.measuredAtMs?.toLocalDate(tzOffsetMinutes)
+                ?: sample.receivedAtMs.toLocalDate(tzOffsetMinutes)
             byDay.getOrPut(day) { LinkedHashMap() }
                 .getOrPut(capability) { mutableListOf() }
                 .add(sample)
@@ -59,6 +68,13 @@ fun buildDayGroups(
         }
 }
 
-/** 毫秒时刻 → 本地日期（手机时区）。 */
-internal fun Long.toLocalDate(): LocalDate =
-    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
+/**
+ * 毫秒时刻 → 本地日期（⚠ **按给定偏移**算 ⇒ 不读系统默认时区）。
+ *
+ * ⚠⚠ **审查修复：STD-5-10** —— 原先读 `ZoneId.systemDefault()`
+ *   ⇒ ⇒ 与 ViewModel 注入的偏移**可能不是一份** ⇒ ⇒ 归属日与显示时刻会错位。
+ */
+internal fun Long.toLocalDate(tzOffsetMinutes: Int): LocalDate =
+    Instant.ofEpochMilli(this)
+        .atOffset(ZoneOffset.ofTotalSeconds(tzOffsetMinutes * 60))
+        .toLocalDate()

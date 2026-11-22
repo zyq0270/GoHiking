@@ -284,7 +284,7 @@ class HealthDaySourceTest {
     fun `夹具复现了真机形态 该天最后一条就是那条没有来源的实时缓冲行`() {
         val group = dayGroup()
 
-        val last = group.lastSampleOf(HealthCapability.STEPS)!!
+        val last = requireNotNull(group.lastSampleOf(HealthCapability.STEPS))
         // ⚠⚠ 界面上「测于 18:45」= 这一行 ⇒ 真机截图上的 18:45 正是它
         assertEquals(at(hm(18, 45)), last.measuredAtMs)
         // ⚠ 它**天生没有来源**（驱动不写来源）⇒ 「取最后一条」必然取不到来源

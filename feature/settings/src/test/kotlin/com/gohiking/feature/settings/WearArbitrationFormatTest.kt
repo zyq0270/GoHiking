@@ -318,6 +318,35 @@ class WearArbitrationFormatTest {
         assertEquals("HUAWEI WATCH", sources[MetricClass.BATTERY]?.sourceName)
     }
 
+    /**
+     * ⚠⚠ **手机侧派生量也必须有「当前生效源」**（审查修复：**SPC-7-10**；PRD `F-WEAR-39` ⑤）。
+     *
+     * ⚠ **为什么**：这些项（气压 / 海拔 / 爬升 / 配速 / 速度 / 步数）**在仲裁页是列出来的**
+     *   ⇒ ⇒ 用户要能一眼看出「**这个数是谁给的**」
+     *   ⇒ ⇒ 此前它们**一律没有来源** ⇒ ⇒ 缺口。
+     * ⚠ 来源由**数据层**给（`snapshot.phoneSources`，⚠ 按本机硬件 / 链路确实存在 ⇒ **不编**）。
+     */
+    @Test
+    fun sources_phoneSideDerivedMetricsHaveTheirSource() {
+        val sources = collectCurrentSources(
+            state = DeviceConnectionState.READY,
+            snapshot = HealthSnapshot(
+                phoneSources = mapOf(
+                    MetricClass.PRESSURE to SampleSource("PHONE_SENSOR|phone||barometer", null),
+                    MetricClass.ALTITUDE to SampleSource("PHONE_SENSOR|phone||gps", null),
+                    MetricClass.PACE to SampleSource("PHONE_SENSOR|phone||gps", null),
+                ),
+            ),
+            history = emptyMap(),
+        )
+        assertEquals(
+            "PHONE_SENSOR|phone||barometer",
+            sources[MetricClass.PRESSURE]?.sourceId,
+        )
+        assertEquals("PHONE_SENSOR|phone||gps", sources[MetricClass.ALTITUDE]?.sourceId)
+        assertEquals("PHONE_SENSOR|phone||gps", sources[MetricClass.PACE]?.sourceId)
+    }
+
     @Test
     fun sources_historyUsesLatestSample() {
         val sources = collectCurrentSources(

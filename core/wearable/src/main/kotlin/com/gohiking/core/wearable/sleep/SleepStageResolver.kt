@@ -196,7 +196,18 @@ object SleepStageResolver {
         val features = extractor.extractIntervals(intervals, data, ppgPeaks)
         val scalars = synthesizer.synthesizeAll(features)
 
-        val stages = scalars.map { SleepStageClassifier.classify(it, calibration) }
+        // ⚠⚠ **审查修复：D-148** —— **未标定时产「睡眠中（深浅未分）」**
+        // ⚠ **旧口径**：未标定 ⇒ 标量全无值 ⇒ 阶段**恒 null**
+        //   ⇒ ⇒ 落库的段**全都没有阶段** ⇒ ⇒ 图走「无阶段」降级形态
+        //   ⇒ ⇒ 用户看到「阶段数据未提供」⇒ ⚠ **其实我们并非什么都不知道**：
+        //   **厂商给的睡眠区间是【实证】的** ⇒ ⇒ **区间内必然在睡** ⇒ ⇒ 只差**深浅**。
+        // ⇒ ⇒ 未标定时每一段都产 [SleepStage.ASLEEP]（⚠ **不产深睡 / 浅睡 / REM / 清醒**
+        //   ⇒ ⇒ 绝不拿「在睡」冒充「浅睡」⇒ ⇒ 守住「数据不编造」）。
+        val stages = if (calibration.isStageCalibrated) {
+            scalars.map { SleepStageClassifier.classify(it, calibration) }
+        } else {
+            scalars.map { SleepStage.ASLEEP }
+        }
         val minuteSegments = buildMinuteSegments(features, stages, intervals)
         val merged = mergeAdjacent(minuteSegments)
 
@@ -222,9 +233,23 @@ object SleepStageResolver {
     )
 
     /**
-     * **把分钟切成段**（每段 = 一个分钟；末分钟**裁到区间末尾**）。
+     * **把区间切成段**（⚠ **按区间逐段切**，每段落在**一个分钟桶**里）。
      *
-     * ⚠ **裁剪的理由**：宁可少算一点睡眠，也**不许**把区间之外的时间算成在睡。
+     * ## ⚠⚠ 为什么按**区间**切（而不是按「分钟」切）—— 审查修复：**D-150**
+     *
+     * ⚠ **旧口径**：遍历**分钟网格**，把每分钟的末尾**裁到「包含该分钟的区间」的末尾**
+     *   ⇒ ⇒ ① 区间的**头部**（`startMs` → 第一个整分钟）**整段丢失**（最多 59 秒/段）；
+     *   ⇒ ⇒ ② 两段相接时（`[0,100s)` + `[100s,200s)`）⇒ 第二段的头（`[100s,120s)`）
+     *   ⇒ **没人认领** ⇒ 落库出现 **20 秒空洞** ⇒ ⇒ 界面把它读成「中途醒来」⇒ **假的**；
+     *   ⇒ ⇒ 落库总时长**偏少**、入睡时刻**被推后**。
+     *
+     * ⚠⚠ **新口径**：**逐区间**走一遍，在**分钟边界**处切开
+     *   ⇒ ⇒ 每个区间被**完整覆盖**（头尾都不丢、段间不留空洞）
+     *   ⇒ ⇒ 落库总时长 = 区间总长（⚠ **不增不减**）⇒ ⇒ 与「区间级」口径**一致**。
+     *
+     * ⚠ **每段落的阶段 = 它所在那个分钟桶的阶段**（⚠ 桶是绝对分钟 ⇒ 与 ACC / PPG 的分桶一致）。
+     * ⚠ **首段可能不足一分钟**（区间头不足整分钟时）⇒ ⚠ 那是**真实存在**的睡眠
+     *   ⇒ ⇒ 保留（⚠ 丢掉才是**少算**）。
      */
     private fun buildMinuteSegments(
         features: List<SleepMinuteFeature>,
@@ -232,15 +257,27 @@ object SleepStageResolver {
         intervals: List<SleepSegment>,
     ): List<SleepSegment> {
         val result = ArrayList<SleepSegment>(features.size)
-        for (index in features.indices) {
-            val start = features[index].startMs
-            val end = minOf(start + MINUTE_MS, intervalEndAt(intervals, start))
-            if (end <= start) continue
-            result += SleepSegment(
-                startMs = start,
-                endMs = end,
-                stage = stages.getOrNull(index),
-            )
+        // ⚠ 分钟桶 → 特征下标（⚠ 网格与特征**一一对应** ⇒ 查表拿阶段）
+        val indexByMinute = HashMap<Long, Int>(features.size * 2)
+        features.forEachIndexed { index, feature -> indexByMinute[feature.startMs] = index }
+        for (interval in intervals) {
+            var cursor = interval.startMs
+            while (cursor < interval.endMs) {
+                // ⚠ 当前时刻所在的那个**整分钟**的起点（⚠ 桶）
+                val bucket = floorToMinute(cursor)
+                // ⚠ 该桶的末尾，但**不许越过区间末尾**（⚠ 不把区间之外的时间算成在睡）
+                val bucketEnd = minOf(bucket + MINUTE_MS, interval.endMs)
+                if (bucketEnd > cursor) {
+                    val index = indexByMinute[bucket]
+                    result += SleepSegment(
+                        startMs = cursor,
+                        endMs = bucketEnd,
+                        // ⚠ 找不到桶 ⇒ **null**（⚠ 编一个阶段就是在骗用户）
+                        stage = stages.getOrNull(index ?: -1),
+                    )
+                }
+                cursor = bucketEnd
+            }
         }
         return result
     }
@@ -260,21 +297,10 @@ object SleepStageResolver {
         return merged
     }
 
-    /**
-     * **包含该分钟的区间里，最晚的那个结束时刻**（用于裁剪分钟末尾）。
-     *
-     * ⚠ 找不到 ⇒ 该分钟的结束 = `start + 60s`（理论上限，不会越界）。
-     */
-    private fun intervalEndAt(intervals: List<SleepSegment>, minuteStartMs: Long): Long {
-        var latest = -1L
-        for (interval in intervals) {
-            if (interval.startMs <= minuteStartMs && minuteStartMs < interval.endMs) {
-                if (interval.endMs > latest) latest = interval.endMs
-            }
-        }
-        if (latest < 0) return minuteStartMs + MINUTE_MS
-        return latest
-    }
+
+    /** **向下取整到整分钟**（毫秒）—— ⚠ **含**该时刻的那一分钟的起点。 */
+    private fun floorToMinute(epochMs: Long): Long =
+        Math.floorDiv(epochMs, MINUTE_MS) * MINUTE_MS
 
     /** **最早的分段开始时刻**（没有分段 ⇒ `0`）。 */
     private fun earliestStart(intervals: List<SleepSegment>): Long =

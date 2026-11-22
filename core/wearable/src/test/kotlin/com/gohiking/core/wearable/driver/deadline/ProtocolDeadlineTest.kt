@@ -11,6 +11,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import timber.log.Timber
 
 /**
  * **协议级截止时间**（**厂商无关**；PRD `F-WEAR-50` ②③④⑤）—— **不依赖全局定时器线程**。
@@ -204,6 +205,44 @@ class ProtocolDeadlineTest {
 
         assertEquals(42, result)
         assertEquals("注入的时钟应当被真正使用", 250L * 1_000_000L, now)
+    }
+
+    /**
+     * ⚠⚠ **自证日志必须存在**（审查修复：**SPC-2-12**；PRD `F-WEAR-50` ④）。
+     *
+     * ⚠ **红线**：「**每个截止时间必须有自证日志**（**实际等了多久 vs 预算**）
+     *   ⇒ ⇒ 真机一眼分清「表没回包」与「定时器没被调度」。
+     * ⚠ **此前这条日志没有任何断言** ⇒ ⇒ 删掉它 / 改掉文案**都不会红**。
+     */
+    @Test
+    fun `截止时间必须打自证日志 实际等了多久 vs 预算`() = runBlocking {
+        var now = 0L
+        val deadline = ScheduledProtocolDeadline(nowNs = { now })
+        val capture = DeadlineLogCapture()
+        Timber.plant(capture)
+        try {
+            deadline.within(1_000, "test=selfproof") {
+                now += 250L * 1_000_000L
+                42
+            }
+        } finally {
+            Timber.uproot(capture)
+        }
+
+        val line = capture.lines.firstOrNull { it.contains("wearable.deadline") } ?: ""
+        assertTrue("必须有自证日志（实际等了多久 vs 预算）：" + capture.lines.toString(), line.isNotEmpty())
+        assertTrue("日志必须含标签 test=selfproof：" + line, line.contains("test=selfproof"))
+        assertTrue("日志必须写明实际等了多久：" + line, line.contains("等待 250 ms"))
+        assertTrue("日志必须写明预算：" + line, line.contains("预算 1000 ms"))
+    }
+
+    /** **自证日志的捕获器**（只收 `wearable.deadline` 那些行）。 */
+    private class DeadlineLogCapture : Timber.Tree() {
+        val lines: MutableList<String> = mutableListOf()
+
+        override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+            lines += message
+        }
     }
 
     // ------------------------------------------------------------------ 辅助

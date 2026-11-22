@@ -1,18 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 包可见性：厂商官方 App（**解绑指引卡**要跳过去，PRD §6.11.5 / F-WEAR-31）。
-         ⚠ Android 11+（API 30）起**包可见性过滤**生效：不声明下面的 <queries>，
-         本 App **既查不到也跳不过去** 厂商官方 App —— 「去解绑」按钮会变成死的。
-         ⚠ 声明放在**本模块**（feature:settings）而不是 app 模块：
-         跳转逻辑在本模块，清单跟着逻辑走；app 模块的清单是别人的写域。
-         ⚠ 每新增一家厂商，就在这里补一条 <package>（包名见
-         core/wearable 的 VendorUnbindGuides）。 -->
-    <queries>
-        <!-- 华为运动健康（官方 App） -->
-        <package android:name="com.huawei.health" />
-        <!-- LuckRing 官方 App（只能用来解绑：它会占住 Bluetooth peer，取数不能靠它） -->
-        <package android:name="com.kewo.coolring" />
-    </queries>
-
 </manifest>

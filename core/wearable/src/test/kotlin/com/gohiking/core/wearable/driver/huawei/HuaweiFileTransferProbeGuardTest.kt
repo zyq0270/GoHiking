@@ -4,6 +4,7 @@ import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceIdentity
 import com.gohiking.core.wearable.domain.HealthDevice
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -257,13 +258,76 @@ class HuaweiFileTransferProbeGuardTest {
             "探针没跑（service 44 的命令一个都没有）：" + fileCommands.toString(),
             fileCommands.count { it == HuaweiFileTransfer.COMMAND_COMMON_FILE_GET } >= 5,
         )
-        // ⚠ 审查修复：SPC-1-02 —— 新文件协议位为真 ⇒ **正式下载也改走 service 44**
-        //   （不再被 `10.10` 挡住）⇒ 现在的口径 = 「正式下载（service 44）+ 探针那 16 步」
+        // ⚠ 审查修复：D-149 —— **正式下载走 service 10**（service 44 默认关），
+        //   而**探针**那 16 步里仍含 `0x2C01` 的 5 个载荷变体 ⇒ ⇒ 探针照跑、照留痕。
         val probeCommands = HuaweiFileTransferProbe.matrix().map { it.command }
         assertEquals(
             "探针的 16 步必须都跑到（在正式下载之后）：" + fileCommands.toString(),
             probeCommands,
             fileCommands.takeLast(probeCommands.size),
+        )
+    }
+
+    // ------------------------------------------------- ③′ 握手顺序（D-104 ① / SPC-2-09）
+
+    /**
+     * ⚠⚠ **真机验证过的消息顺序必须是枚举的首位**（审查修复：**SPC-2-09**）。
+     *
+     * ⚠ **红线**（D-104 ①）：`PEER_SELF_SELF_AUTH_THEN_PEER_AUTH`
+     *   （`randPeer || randSelf || authIdSelf || authIdPeer`）是**真机验证值**
+     *   ⇒ ⇒ **必须放在枚举首位**（⚠ 它是**首选**顺序 ⇒ 排后面 ⇒ 默认就用了错的顺序）。
+     * ⚠ **此前没有任何断言**钉这个「首位」⇒ ⇒ 有人把它挪到中间 / 换掉**都不会红**。
+     */
+    @Test
+    fun `真机验证过的消息顺序必须排在枚举首位`() {
+        assertEquals(
+            "真机验证过的顺序必须排在枚举首位（挪走 ⇒ 默认就用了错的顺序）",
+            HuaweiMessageOrder.PEER_SELF_SELF_AUTH_THEN_PEER_AUTH,
+            HuaweiMessageOrder.entries.first(),
+        )
+
+        // ⚠⚠ 且**拼出来的字节序**必须逐字等于真机验证值
+        val randPeer = byteArrayOf(0x11, 0x22)
+        val randSelf = byteArrayOf(0x33, 0x44)
+        val authIdPeer = byteArrayOf(0x55, 0x66)
+        val authIdSelf = byteArrayOf(0x77.toByte(), 0x88.toByte())
+        assertArrayEquals(
+            "真机验证值：randPeer || randSelf || authIdSelf || authIdPeer",
+            randPeer + randSelf + authIdSelf + authIdPeer,
+            HuaweiMessageOrder.PEER_SELF_SELF_AUTH_THEN_PEER_AUTH.buildMessage(
+                randPeer = randPeer,
+                randSelf = randSelf,
+                authIdPeer = authIdPeer,
+                authIdSelf = authIdSelf,
+            ),
+        )
+    }
+
+    // ------------------------------------------------- ④′ 能力发布边界（D-119 ⑤ / SPC-2-11）
+
+    /**
+     * ⚠⚠ **官方位图读到 ≠ 能力已验证**（审查修复：**SPC-2-11**）。
+     *
+     * ⚠ **红线**（PRD `F-WEAR-33`）：界面「可用指标」**只认「我们真的从这台设备取到了东西」**
+     *   ⇒ ⇒ **官方位图（表侧自述支持）绝不许进「已验证」集合**
+     *   ⇒ ⇒ 否则表侧说支持 ⇒ 界面就列出来 ⇒ **界面开始谎报能力**。
+     * ⚠ **此前没有这条断言** ⇒ ⇒ 把 `verified` / `claimed` 两行对调**也不会红**。
+     */
+    @Test
+    fun `官方位图读到不等于能力已验证`() = runTest {
+        val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, true) })
+        val session = huaweiTestSession(channel, deadline = VirtualHuaweiDeadline())
+
+        // ⚠ 先读**官方位图**（表侧自述支持哪些能力）
+        val bitmap = session.probeCapabilityBitmap(
+            HuaweiCommandOrder.capabilityEntries(HuaweiCommandOrder.OFFICIAL_ASKED_SERVICES),
+        )
+        assertNotNull("官方位图必须读得到（否则这条测不到东西）", bitmap)
+
+        // ⚠⚠ **只读了位图、什么都没真取到 ⇒ 「已验证能力」必须为空**
+        assertTrue(
+            "官方位图里的能力一律不许进「已验证」集合（位图只说明「表侧声称支持」）",
+            session.verifiedCapabilities().isEmpty(),
         )
     }
 
@@ -278,28 +342,47 @@ class HuaweiFileTransferProbeGuardTest {
         driver.connect(device())
 
         val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
-        // ⚠ 审查修复：SPC-1-02 —— 新文件协议位为真 ⇒ **正式下载改走 service 44**
-        //   ⇒ 正式下载 = 每个文件类型「`0x2C01` 取文件 + service 10 的握手 / 查信息」
-        //   ⇒ ⚠ 旧口径（「正式下载以 `0x0A02` 开头」）已不成立。
-        val formalPerType = listOf(
-            HuaweiFileTransfer.COMMAND_COMMON_FILE_GET,
-            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
-            HuaweiFileTransfer.COMMAND_QUERY_FILE_INFO,
-        )
-        val formal = formalPerType + formalPerType
-        assertEquals("正式下载的命令序列不对：" + fileCommands.toString(), formal, fileCommands.take(6))
-        // ⚠⚠ **探针的 16 步必须全在正式下载之后**
+        // ⚠⚠ **审查修复：D-149** —— **service 44 一族默认关**（显式开关）
+        //   ⇒ ⇒ **正式下载走 service 10**（`0x0A02` 取传输参数 → `0x0A03` 查文件信息）
+        //   ⇒ ⇒ **正式下载里不许出现 `0x2C01`**（那是 service 44 的首命令，
+        //   而它整族未确证 ⇒ 切过去会发「混族序列」⇒ 表侧大概率不认 ⇒ 文件取不到）。
         val probeCommands = HuaweiFileTransferProbe.matrix().map { it.command }
+        val formal = fileCommands.take(fileCommands.size - probeCommands.size)
+        assertTrue(
+            "正式下载不许发 service 44 的 0x2C01（默认关）：" + formal.toString(),
+            formal.none { it == HuaweiFileTransfer.COMMAND_COMMON_FILE_GET },
+        )
+        assertEquals(
+            "正式下载必须以取传输参数打头（= 官方睡眠路径）：" + formal.toString(),
+            HuaweiFileTransfer.COMMAND_GET_TRANSFER_PARAM,
+            formal.first(),
+        )
+        // ⚠⚠ **探针的 16 步必须全在正式下载之后**
         assertEquals(
             "探针的命令序列不对：" + fileCommands.toString(),
             probeCommands,
-            fileCommands.drop(6),
+            fileCommands.drop(formal.size),
         )
-        // ⚠⚠ **反向断言**：探针**不许**排在正式下载之前
-        val formalEnd = formal.size - 1
-        assertTrue(
-            "探针必须排在正式下载之后（正式下载最后一条下标 = $formalEnd）",
-            formalEnd < 6,
+    }
+
+    /**
+     * ⚠ **显式打开 service 44 ⇒ 正式下载才改走 `0x2C01` 打头**（真机确认后的那一步）。
+     *
+     * ⚠⚠ 这是**开关的另一半**：默认关（[D-149]）⇒ 正式下载走 service 10；
+     *   显式打开 ⇒ 切 service 44 ⇒ 两条分支都被钉死 ⇒ 将来改默认值时**必须**先看到这里红。
+     */
+    @Test
+    fun `B2 显式打开 service 44 开关时正式下载以 0x2C01 打头`() = runTest {
+        val channel = HuaweiFakeChannel(businessResponder = { frame -> businessResponse(frame, true) })
+        val driver = driver(channel, fileTransferProbeEnabled = true, fileProtocol44Enabled = true)
+
+        driver.connect(device())
+
+        val fileCommands = channel.written.map { it.command }.filter { it in FILE_COMMANDS }
+        assertEquals(
+            "显式打开后正式下载必须以 0x2C01 打头：" + fileCommands.toString(),
+            HuaweiFileTransfer.COMMAND_COMMON_FILE_GET,
+            fileCommands.first(),
         )
     }
 
@@ -478,6 +561,7 @@ class HuaweiFileTransferProbeGuardTest {
     private fun driver(
         channel: HuaweiChannel = ProbeScriptChannel(),
         fileTransferProbeEnabled: Boolean = HuaweiHealthDriver.FILE_TRANSFER_PROBE_ENABLED_DEFAULT,
+        fileProtocol44Enabled: Boolean = HuaweiFileTransfer.FILE_PROTOCOL_44_ENABLED_DEFAULT,
     ) = HuaweiHealthDriver(
         channelFactory = { channel },
         localIdentityProvider = {
@@ -485,6 +569,7 @@ class HuaweiFileTransferProbeGuardTest {
         },
         deadline = VirtualHuaweiDeadline(),
         fileTransferProbeEnabled = fileTransferProbeEnabled,
+        fileProtocol44Enabled = fileProtocol44Enabled,
     )
 
     /** **被测设备**。 */

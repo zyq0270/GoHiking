@@ -106,26 +106,44 @@ class SleepTimelineLogicTest {
         //   ⇒ 领域侧的**声明顺序是「深 → 浅 → REM → 清醒」**（= 落库 / 优先级顺序）
         //   ⇒ ⇒ 层级顺序与声明顺序**故意不同** ⇒ 这里必须失败 ⇒ 图不会悄悄翻面。
         assertEquals(
-            "领域侧的声明顺序（深睡 → 浅睡 → REM → 清醒）",
-            listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
+            "领域侧的声明顺序（深睡 → 浅睡 → REM → 清醒 → 睡眠中）",
+            listOf(
+                SleepStage.DEEP,
+                SleepStage.LIGHT,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
             SleepStage.entries.sortedBy { it.ordinal },
         )
         assertEquals(
-            "按层级排序的结果 = 清醒→浅睡→REM→深睡（⚠ 与声明顺序不同 ⇒ 层级绝不是 ordinal）",
-            listOf(SleepStage.AWAKE, SleepStage.LIGHT, SleepStage.REM, SleepStage.DEEP),
+            "按层级排序的结果 = 清醒→浅睡→睡眠中→REM→深睡（⚠ 与声明顺序不同 ⇒ 层级绝不是 ordinal）",
+            listOf(
+                SleepStage.AWAKE,
+                SleepStage.LIGHT,
+                SleepStage.ASLEEP,
+                SleepStage.REM,
+                SleepStage.DEEP,
+            ),
             SleepStage.entries.sortedBy { it.level },
         )
     }
 
     @Test
-    fun `图例顺序 深睡打头且四个阶段齐全`() {
+    fun `图例顺序 深睡打头且五个阶段齐全`() {
         assertEquals(
-            "图例顺序 = 参考图顺序（深睡 → 浅睡 → 快速眼动 → 清醒）",
-            listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
+            "图例顺序 = 参考图顺序（深睡 → 浅睡 → 快速眼动 → 清醒 → 睡眠中）",
+            listOf(
+                SleepStage.DEEP,
+                SleepStage.LIGHT,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
             SLEEP_STAGE_LEGEND_ORDER,
         )
-        assertEquals("四个阶段一个不落", 4, SLEEP_STAGE_LEGEND_ORDER.size)
-        assertEquals("四个阶段互不重复", 4, SLEEP_STAGE_LEGEND_ORDER.distinct().size)
+        assertEquals("五个阶段一个不落", 5, SLEEP_STAGE_LEGEND_ORDER.size)
+        assertEquals("五个阶段互不重复", 5, SLEEP_STAGE_LEGEND_ORDER.distinct().size)
     }
 
     @Test
@@ -693,7 +711,11 @@ class SleepTimelineLogicTest {
             producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM),
         )
         assertFalse("REM 不灰（产得出）", unavailable.contains(SleepStage.REM))
-        assertEquals("只有清醒不可得（产不出、这一晚也没出现）", setOf(SleepStage.AWAKE), unavailable)
+        assertEquals(
+            "只有清醒与「睡眠中」不可得（产不出、这一晚也没出现）",
+            setOf(SleepStage.AWAKE, SleepStage.ASLEEP),
+            unavailable,
+        )
     }
 
     @Test
@@ -710,8 +732,8 @@ class SleepTimelineLogicTest {
         )
         assertFalse("数据优先 ⇒ 清醒不灰（这一晚真有）", unavailable.contains(SleepStage.AWAKE))
         assertEquals(
-            "⇒ 只有 REM 不可得（产不出、**且**这一晚也没出现）",
-            setOf(SleepStage.REM),
+            "⇒ 只有 REM 与「睡眠中」不可得（产不出、**且**这一晚也没出现）",
+            setOf(SleepStage.REM, SleepStage.ASLEEP),
             unavailable,
         )
     }
@@ -728,7 +750,7 @@ class SleepTimelineLogicTest {
             producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.AWAKE),
         )
         assertTrue("REM 不可得（表侧产不出、这一晚也没有）", unavailable.contains(SleepStage.REM))
-        assertEquals("只有 REM 不可得", setOf(SleepStage.REM), unavailable)
+        assertEquals("只有 REM 与「睡眠中」不可得", setOf(SleepStage.REM, SleepStage.ASLEEP), unavailable)
     }
 
     @Test
@@ -741,8 +763,8 @@ class SleepTimelineLogicTest {
             producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM),
         )
         assertEquals(
-            "戒指夜 ⇒ 清醒不可得（LuckRing 没有「清醒」这一档、这一晚也没出现）",
-            setOf(SleepStage.AWAKE),
+            "戒指夜 ⇒ 清醒与「睡眠中」不可得（LuckRing 没有这两档、这一晚也没出现）",
+            setOf(SleepStage.AWAKE, SleepStage.ASLEEP),
             ringNight,
         )
 
@@ -751,8 +773,8 @@ class SleepTimelineLogicTest {
             producibleStages = setOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.AWAKE),
         )
         assertEquals(
-            "表侧夜 ⇒ REM 不可得（表侧自研分期永不产 REM、这一晚也没出现）",
-            setOf(SleepStage.REM),
+            "表侧夜 ⇒ REM 与「睡眠中」不可得（表侧自研分期永不产 REM、这一晚也没出现）",
+            setOf(SleepStage.REM, SleepStage.ASLEEP),
             watchNight,
         )
     }
@@ -792,17 +814,19 @@ class SleepTimelineLogicTest {
     }
 
     @Test
-    fun `图例 有阶段时恒列四档`() {
-        // ⚠⚠ **恒列四档**（⚠ 睡眠阶段是**标准数据类别** ⇒ 一个都不删
+    fun `图例 有阶段时恒列五档`() {
+        // ⚠⚠ **恒列五档**（⚠ 睡眠阶段是**标准数据类别** ⇒ 一个都不删
         //   ⇒ ⇒ 产不出的那一档 ⇒ **置灰 +「（不可得）」**，⚠ **不是**不列）
+        // ⚠⚠ **第五档 = 「睡眠中（深浅未分）」**（审查修复：D-148）
+        //   ⇒ ⇒ 未标定的夜也**有档可列**（⚠ 产不出 ⇒ 置灰「不可得」）。
         assertEquals(
-            "有阶段 ⇒ 四档齐全",
-            4,
+            "有阶段 ⇒ 五档齐全",
+            5,
             sleepLegendStagesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT))).size,
         )
         assertEquals(
-            "部分时段有阶段 ⇒ 也列四档",
-            4,
+            "部分时段有阶段 ⇒ 也列五档",
+            5,
             sleepLegendStagesOf(
                 listOf(
                     segment(0L, hourMs, SleepStage.LIGHT),
@@ -811,8 +835,14 @@ class SleepTimelineLogicTest {
             ).size,
         )
         assertEquals(
-            "⚠ 图例顺序 = 深睡打头（深睡 / 浅睡 / 快速眼动 / 清醒）",
-            listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
+            "⚠ 图例顺序 = 深睡打头（深睡 / 浅睡 / 快速眼动 / 清醒 / 睡眠中）",
+            listOf(
+                SleepStage.DEEP,
+                SleepStage.LIGHT,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
             sleepLegendStagesOf(listOf(segment(0L, hourMs, SleepStage.LIGHT))),
         )
     }

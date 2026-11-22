@@ -148,6 +148,23 @@ fun sleepDayUiModelOfWindow(
     //   ⇒ ⚠ 历史不被改时区篡改（⚠ 归属判定用当前偏移、渲染用那一夜的偏移 —— 两件事）
     val tzOffsetMinutes = sleepTzOffsetMinutesOf(records)
 
+    // ⚠⚠ **审查修复：SPC-5-09** —— **两端各用自己所属那一夜的偏移**
+    //   （PRD v1.68 ㊱ ④ / DEV D-125 ④「渲染时钟用**那一夜自己的偏移**」）
+    // ⚠⚠ **为什么不能一律用页级偏移**：一天里可能有「夜间觉」与「白天补觉」两段
+    //   ⇒ ⇒ 两段**可能来自不同的夜**（⚠ 甚至不同的时区偏移）
+    //   ⇒ ⇒ 用同一份偏移渲染 ⇒ **其中一段的本地时刻会错**（⚠ 改时区看历史时尤其明显）。
+    // ⚠⚠ **找不到主人就退回页级偏移**（⚠ 不编造 ⇒ 退化而不是瞎填）。
+    val fallAsleepTzOffsetMinutes = sleepTzOffsetMinutesOfOwner(
+        records = records,
+        matches = { segment -> segment.startMs == fallAsleepAtMs },
+        fallback = tzOffsetMinutes,
+    )
+    val wakeUpTzOffsetMinutes = sleepTzOffsetMinutesOfOwner(
+        records = records,
+        matches = { segment -> segment.endMs == wakeUpAtMs },
+        fallback = tzOffsetMinutes,
+    )
+
     // ⚠⚠ ⑦ **来源可产阶段并集**（⚠ **必须在融合前**算 ⇒ 见 [sleepProducibleStagesOf]）
     val producibleStages = sleepProducibleStagesOf(records, segments)
 
@@ -165,6 +182,8 @@ fun sleepDayUiModelOfWindow(
         wakeUpAtMs = wakeUpAtMs,
         totalSleepDurationMs = totalSleepMs,
         tzOffsetMinutes = tzOffsetMinutes,
+        fallAsleepTzOffsetMinutes = fallAsleepTzOffsetMinutes,
+        wakeUpTzOffsetMinutes = wakeUpTzOffsetMinutes,
         producibleStages = producibleStages,
     )
 }
@@ -237,4 +256,34 @@ private fun sleepTzOffsetMinutesOf(records: List<SleepNightRecord>): Int {
         compareBy<SleepNightRecord>({ it.night.sourceId }, { it.updatedAtMs }),
     )
     return picked?.tzOffsetMinutes ?: records.first().tzOffsetMinutes
+}
+
+/**
+ * **某一段所属那一夜**的时区偏移（⚠ **审查修复：SPC-5-09**）。
+ *
+ * ## ⚠⚠ 为什么两端要**各算各的**（而不是共用页级偏移）
+ *
+ * ⚠ 一天里可能有「**夜间觉**」与「**白天补觉**」两段 ⇒ ⇒ 两段**可能来自不同的夜**
+ *   （⚠ 甚至落在**不同的时区偏移**上）⇒ ⇒ 共用一份偏移渲染 ⇒ **其中一段的本地时刻会错**
+ *   ⇒ ⇒ 与 PRD v1.68 ㊱ ④ / DEV D-125 ④「渲染时钟用**那一夜自己的偏移**」不符。
+ *
+ * ⚠⚠ **找不到主人 ⇒ 退回页级偏移**（⚠ **不编造** ⇒ 退化而不是瞎填）。
+ * ⚠ **多个来源同时拥有那一段**（脏数据）⇒ 按 (来源, 落库时刻) 定序取第一条
+ *   ⇒ ⚠ **与输入顺序无关**（⚠ 否则同一份数据可能渲染出两个不同的时刻 ⇒ 界面会跳）。
+ *
+ * @param records 窗口内读到的所有记录（⚠ 非空）。
+ * @param matches 判断「这一段是不是我要的那一段」的谓词。
+ * @param fallback 找不到主人时的退路（= 页级偏移）。
+ * @return 那一夜的时区偏移（分钟）。
+ */
+private fun sleepTzOffsetMinutesOfOwner(
+    records: List<SleepNightRecord>,
+    matches: (com.gohiking.core.wearable.domain.SleepSegment) -> Boolean,
+    fallback: Int,
+): Int {
+    val owners = records.filter { record -> record.night.segments.any(matches) }
+    val picked = owners.minWithOrNull(
+        compareBy<SleepNightRecord>({ it.night.sourceId }, { it.updatedAtMs }),
+    )
+    return picked?.tzOffsetMinutes ?: fallback
 }

@@ -16,6 +16,11 @@ val DEFAULT_SLEEP_STAGE_PRIORITY: List<SleepStage> = listOf(
     SleepStage.LIGHT,
     SleepStage.REM,
     SleepStage.AWAKE,
+    // ⚠⚠ 「睡眠中（深浅未分）」排**最后**（= 最弱）—— 审查修复：**D-148**
+    // ⚠ 理由：它**比任何具体阶段都弱**（「在睡，但深浅未知」）
+    //   ⇒ ⇒ 融合时**永远让位**给更具体的说法（⚠ 深睡 / 浅睡 / REM / 清醒 都说得更细）
+    //   ⇒ ⇒ **不会**用一句「在睡」盖掉一句「深睡」。
+    SleepStage.ASLEEP,
 )
 
 /**

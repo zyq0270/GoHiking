@@ -179,8 +179,11 @@ class WearArbitrationViewModel(
  * - 心率 / 血氧 / 电量 ⇒ [HealthSnapshot] 里各自带的来源（与落库口径**同源**）；
  * - 其余能对应到设备能力的指标 ⇒ 会话内**最新一条样本**的来源
  *   （`HealthRepository.history` = 本次会话收到的样本，按能力分组）；
- * - 手机侧派生量（气压 / 海拔 / 爬升 / 配速 / 速度）⇒ **没有来源** ⇒ 不列
- *   （它们的权威口径属于行程，不在这一页；**不编一个来源**）。
+ * - 手机侧派生量（气压 / 海拔 / 爬升 / 配速 / 速度 / 步数）⇒ **手机侧的来源**
+ *   （⚠ 审查修复：**SPC-7-10**）—— 按「**本机硬件 / 链路确实存在**」给
+ *   （`snapshot.phoneSources`；⚠ 数据层给的，⚠ **不编**）。
+ *   ⚠ 此前这些项**一律没有来源** ⇒ ⇒ 用户在仲裁页**看不到「这个数是谁给的」**
+ *   ⇒ ⇒ 与 PRD `F-WEAR-39` ⑤ 不符。
  *
  * ## ⚠ 非 READY ⇒ 一律没有来源
  *
@@ -211,5 +214,11 @@ internal fun collectCurrentSources(
     snapshot.heartRateSource?.let { out[MetricClass.HEART_RATE] = it }
     snapshot.spo2Source?.let { out[MetricClass.SPO2] = it }
     snapshot.batterySource?.let { out[MetricClass.BATTERY] = it }
+    // ⚠⚠ **审查修复：SPC-7-10** —— **手机侧派生量**的来源也列出来
+    //   （PRD `F-WEAR-39` ⑤「必须显示『当前生效源』」⇒ 用户要能一眼看出「这个数是谁给的」）
+    //   ⇒ ⚠ 这些项**在仲裁页是列出来的**（气压 / 海拔 / 爬升 / 配速 / 速度 / 步数）
+    //   ⇒ ⇒ 此前它们**一律没有来源** ⇒ ⇒ 缺口。
+    // ⚠ 顺序：放在最后 ⇒ **设备侧优先**（同键时设备侧覆盖手机侧）。
+    out.putAll(snapshot.phoneSources)
     return out
 }

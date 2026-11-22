@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -107,6 +108,36 @@ class HuaweiAuthCodeFlowTest {
         assertFalse(
             "有凭据与没凭据的 PSK 不应相同",
             withCredential.keys.psk.contentEquals(withoutCredential.keys.psk),
+        )
+    }
+
+    /**
+     * ⚠⚠ **pin 的十六进制大小写必须试两种**（审查修复：**SPC-2-08**）。
+     *
+     * ⚠ **pin 是 3 个二进制字节**（真机实测 `46 85 10`）⇒ ⇒ 十六进制**约 83% 含 a-f**
+     *   ⇒ ⇒ **大写与小写会得出完全不同的 SHA-256** ⇒ ⇒ **只试一种 ⇒ 握手必失败**。
+     * ⚠ **此前夹具的 pin 是 ASCII `"123456"`** ⇒ 它的 hex **不含 a-f** ⇒ 大小写相同
+     *   ⇒ ⇒ 「只试大写」**测不出来** ⇒ ⇒ 本条先把「两种确实不同」钉死。
+     */
+    @Test
+    fun `pin 的十六进制大小写必须试两种`() {
+        val pinHexLower = HuaweiFakeChannel.DEFAULT_PIN_CODE
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+        val pinHexUpper = HuaweiFakeChannel.DEFAULT_PIN_CODE
+            .joinToString("") { byte -> "%02X".format(byte.toInt() and 0xFF) }
+
+        assertTrue(
+            "夹具的 pin 十六进制必须含 a-f（否则大小写变体测不到）：" + pinHexLower,
+            pinHexLower.any { it in 'a'..'f' },
+        )
+        assertFalse(
+            "大写与小写必须不同（否则「只试大写」测不出来）",
+            pinHexLower == pinHexUpper,
+        )
+        assertFalse(
+            "大写与小写必须得出不同的 SHA-256（⇒ 只试一种 ⇒ 握手必失败）",
+            HuaweiCrypto.sha256(pinHexLower.toByteArray(Charsets.US_ASCII))
+                .contentEquals(HuaweiCrypto.sha256(pinHexUpper.toByteArray(Charsets.US_ASCII))),
         )
     }
 

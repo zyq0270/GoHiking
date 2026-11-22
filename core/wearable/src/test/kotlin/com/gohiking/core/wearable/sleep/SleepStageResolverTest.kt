@@ -78,8 +78,9 @@ class SleepStageResolverTest {
     // ------------------------------------------------------------------ ① 未标定
 
     @Test
-    fun `未标定时所有段的阶段都是空`() {
-        // ⚠⚠ **反向验证**：把「未标定 ⇒ 不产出阶段」改成「产出 LIGHT」⇒ **这条测试必须红**
+    fun `未标定时所有段的阶段都是睡眠中`() {
+        // ⚠⚠ **反向验证**：把「未标定 ⇒ 只产 ASLEEP」改成「产出 LIGHT / DEEP」
+        //   ⇒ ⇒ **这条测试必须红**（⚠ 那才是断言深浅 = 编数据）
         val resolution = SleepStageResolver.resolveNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 3600)),
             data = emptyData(),
@@ -90,13 +91,13 @@ class SleepStageResolverTest {
 
         assertTrue(resolution.night.segments.isNotEmpty())
         assertTrue(
-            "未标定 ⇒ 每一段的 stage 都必须是 null",
-            resolution.night.segments.all { it.stage == null },
+            "未标定 ⇒ 每一段的 stage 都必须是 ASLEEP（不许深睡 / 浅睡 / REM / 清醒）",
+            resolution.night.segments.all { it.stage == SleepStage.ASLEEP },
         )
     }
 
     @Test
-    fun `未标定时阶段覆盖度是完全没有`() {
+    fun `未标定时阶段覆盖度是FULL`() {
         val resolution = SleepStageResolver.resolveNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 3600)),
             data = emptyData(),
@@ -105,7 +106,7 @@ class SleepStageResolverTest {
             sourceId = sourceId,
         )
 
-        assertEquals(SleepStageCoverage.NONE, resolution.night.stageCoverage)
+        assertEquals(SleepStageCoverage.FULL, resolution.night.stageCoverage)
     }
 
     @Test
@@ -207,6 +208,43 @@ class SleepStageResolverTest {
 
         assertEquals("时间连通 ⇒ 只有一夜", 1, nights.size)
         assertEquals("2026-11-19", nights.single().localDate.toString())
+    }
+
+    /**
+     * ⚠⚠ **分钟网格级落库：区间被**完整覆盖**（审查修复：**D-150**）。
+     *
+     * ⚠⚠ **旧口径**的问题（这三条各自都会红）：
+     * ① 区间的**头部**（`startMs` → 第一个整分钟）**整段丢失**（最多 59 秒/段）；
+     * ② 两段相接时 ⇒ 中间出现**人为空洞**（界面读成「中途醒来」）；
+     * ③ ⇒ 落库**总时长偏少**、入睡时刻**被推后**。
+     *
+     * ⚠ **本例**：两段相接 `[100s, 200s)` + `[200s, 300s)`（⚠ 起点都不在整分钟上）
+     *   ⇒ ⇒ 落库分段必须**首尾相接、无空洞、覆盖完整 200 秒**。
+     */
+    @Test
+    fun `分钟网格级落库完整覆盖区间且段间无空洞`() {
+        val nights = SleepStageResolver.resolveStagedNights(
+            segments = listOf(
+                segment(100L, 200L),
+                segment(200L, 300L),
+            ),
+            data = emptyData(),
+            calibration = SleepStageCalibration.uncalibrated(),
+            tzOffsetMinutes = tzPlus8,
+            sourceId = sourceId,
+        )
+
+        val segments = nights.single().segments
+        // ⚠⚠ **总时长 = 区间总长**（200 秒）⇒ 既不丢头部、也不出空洞
+        assertEquals("总时长必须等于区间总长（200 秒）", 200_000L, nights.single().totalSleepMs)
+        // ⚠⚠ **分段首尾相接**（不许有空洞）
+        segments.zipWithNext { a, b ->
+            assertEquals("分段之间不许有空洞", a.endMs, b.startMs)
+        }
+        // ⚠⚠ **第一段必须从区间起点开始**（头部不许被截掉）
+        assertEquals("头部不许被截掉", 100_000L, segments.first().startMs)
+        // ⚠⚠ **最后一段必须到区间末尾**
+        assertEquals("尾部不许被截掉", 300_000L, segments.last().endMs)
     }
 
     // ------------------------------------------------------------------ ③ 特征与段
@@ -350,7 +388,7 @@ class SleepStageResolverTest {
     }
 
     @Test
-    fun `生产入口在未标定时阶段恒为空`() {
+    fun `生产入口在未标定时阶段恒为睡眠中`() {
         val nights = SleepStageResolver.resolveStagedNights(
             segments = listOf(segment(utc2310Local, utc2310Local + 180)),
             data = emptyData(),
@@ -360,7 +398,7 @@ class SleepStageResolverTest {
         )
 
         assertEquals(1, nights.size)
-        assertTrue(nights.single().segments.all { it.stage == null })
-        assertEquals(SleepStageCoverage.NONE, nights.single().stageCoverage)
+        assertTrue(nights.single().segments.all { it.stage == SleepStage.ASLEEP })
+        assertEquals(SleepStageCoverage.FULL, nights.single().stageCoverage)
     }
 }

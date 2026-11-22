@@ -258,4 +258,33 @@ class SleepPpgPeakDetectorTest {
         assertEquals(first.size, second.size)
         assertEquals(first, second)
     }
+
+    // ---------------------------------------- ⑦ 防御分支的自检（审查修复：核验报告 §4.6）
+
+    /**
+     * ⚠ **采样率非法 ⇒ 直接返回空峰列表**（**防御分支的自检**，⚠ **不是**生产契约）。
+     *
+     * ⚠⚠ **为什么补这一条**（审查修复：核验报告 §4.6）：
+     *   整改时把「采样率非法时直接返回空峰列表」那条用例**整条删掉**了
+     *   （⚠ 理由是「它把遗留路径钉成了契约」⇒ 方向对）
+     *   ⇒ ⇒ 但连**防御分支本身**也一起没了 ⇒ `sampleRateHz <= 0` 那个分支**零覆盖**
+     *   ⇒ ⇒ 而该路径经 [SleepStageDiagnostics] 在生产**可达**
+     *   ⇒ ⇒ 现在**只补这一条防御分支的自检**（⚠ 不把整条遗留路径钉成契约）。
+     *
+     * ⚠ **反向验证**：把 `if (n < 3 || sampleRateHz <= 0)` 的后半段删掉
+     *   ⇒ ⇒ 采样率为 0 时会走进除法 ⇒ **这条必红**。
+     */
+    @Test
+    fun `采样率非法时防御分支直接返回空峰列表`() {
+        val waveform = syntheticPpg(startEpochSeconds = 1_795_046_400L)
+
+        assertTrue(
+            "采样率 = 0 ⇒ 必须直接返回空（不许走进除法）",
+            SleepPpgPeakDetector.detectPeaks(waveform, 0, params).isEmpty(),
+        )
+        assertTrue(
+            "采样率为负 ⇒ 同样直接返回空",
+            SleepPpgPeakDetector.detectPeaks(waveform, -25, params).isEmpty(),
+        )
+    }
 }

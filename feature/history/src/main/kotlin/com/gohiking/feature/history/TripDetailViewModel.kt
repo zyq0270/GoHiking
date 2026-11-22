@@ -20,6 +20,7 @@ import com.gohiking.core.database.entity.MediaIndexEntity
 import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.model.LatLngValue
+import com.gohiking.core.data.repository.HealthSummaryBySource
 import com.gohiking.core.wearable.domain.HealthSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -81,6 +82,17 @@ data class TripDetailUiState(
      * **null = 该行程没有健康样本 ⇒ 界面整块不画**（不留空壳、不显示「—」）。
      */
     val healthSummary: HealthSummary? = null,
+    /**
+     * **按来源分组**的健康统计（PRD `F-WEAR-25`「按来源分组统计」—— **权威口径**）。
+     *
+     * ⚠⚠ **审查修复：SPC-7-04** —— 此前这个分组数据**只在数据层存在、界面零消费**
+     *   ⇒ ⇒ 界面只能拿**扁平汇总**（`healthSummary`）⇒ ⇒ 多源并存时
+     *   详情页显示的是「**当前生效源**」那一份（⚠ 另一份来源被整个藏起来）。
+     *
+     * ⚠⚠ **空列表 = 读不到分组数据**（⚠ 或该行程没有样本）⇒ ⇒ 界面**退回扁平汇总**
+     *   （⚠ **不编造**分组数据 ⇒ 拿不到就退化，不是填一份假的）。
+     */
+    val healthSummaryBySource: List<HealthSummaryBySource> = emptyList(),
 )
 
 class TripDetailViewModel(
@@ -249,6 +261,14 @@ class TripDetailViewModel(
                 .onFailure { Timber.w(it, "健康数据汇总读取失败 tripId=%s", tripId) }
                 .getOrNull()
         }
+        // ⚠⚠ **审查修复：SPC-7-04** —— **按来源分组**的统计也要读（PRD `F-WEAR-25`）
+        //   ⇒ ⇒ 详情页能显示「**每个来源各自的**统计」（⚠ 绝不混算成用户没测过的平均值）。
+        // ⚠ 读失败 ⇒ **空列表**（⚠ 界面退回扁平汇总 ⇒ **不编造**分组数据）。
+        val healthSummaryBySource = healthRepository?.let { repo ->
+            runCatching { repo.healthSummaryBySource(tripId) }
+                .onFailure { Timber.w(it, "健康数据按来源分组统计读取失败 tripId=%s", tripId) }
+                .getOrDefault(emptyList())
+        } ?: emptyList()
 
         _state.update {
             it.copy(
@@ -265,6 +285,7 @@ class TripDetailViewModel(
                 blindTargetLat = blindLat,
                 blindTargetLng = blindLng,
                 healthSummary = healthSummary,
+                healthSummaryBySource = healthSummaryBySource,
             )
         }
         loadPhotos(basePts)

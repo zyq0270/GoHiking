@@ -92,7 +92,7 @@ class HealthDayTotalTest {
             ),
         )
 
-        assertEquals(390.0, total!!, 1e-9)
+        assertEquals(390.0, requireNotNull(total), 1e-9)
     }
 
     @Test
@@ -111,7 +111,7 @@ class HealthDayTotalTest {
         assertEquals(
             "原始行是会话累计值 ⇒ 一律不参与合计（否则就是「累计值之和」）",
             300.0,
-            total!!,
+            requireNotNull(total),
             1e-9,
         )
     }

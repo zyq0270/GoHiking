@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -217,6 +218,10 @@ fun SettingsScreen(
                                     }
                                 }
                                 is SettingItemUi.Select -> SelectRow(item) { selectTarget = item }
+                                // ⚠⚠ **审查修复：SPC-7-02** —— 文本输入行（华为账号 ID）
+                                is SettingItemUi.Text -> TextRow(item) { value ->
+                                    viewModel.textChanged(item.key, value)
+                                }
                                 is SettingItemUi.Number -> NumberRow(item) { delta ->
                                     viewModel.numberChanged(
                                         item.key,
@@ -498,6 +503,34 @@ private fun InfoRow(item: SettingItemUi.Info) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 3.dp),
+        )
+    }
+}
+
+/**
+ * **文本输入行**（审查修复：**SPC-7-02** —— 华为账号 ID 的录入）。
+ *
+ * ⚠ **每次改键都即时回写**（⚠ 失焦才写 ⇒ 用户改完直接退出页面就**丢了**）。
+ * ⚠ **校验在写入前做**（ViewModel 侧 ⇒ ⇒ **非法值不写进库**）；
+ *   ⚠ 错误提示由 ViewModel 侧回填（`errorRes`）⇒ ⇒ 界面只负责显示。
+ */
+@Composable
+private fun TextRow(item: SettingItemUi.Text, onValueChange: (String) -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)) {
+        Text(
+            text = stringResource(item.titleRes),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        OutlinedTextField(
+            value = item.value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            isError = item.errorRes != null,
+            supportingText = item.errorRes?.let { errorRes ->
+                { Text(stringResource(errorRes), color = MaterialTheme.colorScheme.error) }
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         )
     }
 }

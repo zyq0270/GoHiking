@@ -230,8 +230,16 @@ class SleepSessionTest {
 
     @Test
     fun `默认优先级是深睡优先`() {
+        // ⚠⚠ 「睡眠中（深浅未分）」排**最后**（= 最弱）—— 审查修复：D-148
+        //   ⇒ ⇒ 融合时**永远让位**给更具体的阶段（⚠ 不会用「在睡」盖掉「深睡」）
         assertEquals(
-            listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
+            listOf(
+                SleepStage.DEEP,
+                SleepStage.LIGHT,
+                SleepStage.REM,
+                SleepStage.AWAKE,
+                SleepStage.ASLEEP,
+            ),
             DEFAULT_SLEEP_STAGE_PRIORITY,
         )
         // ⚠ 下标越小优先级越高

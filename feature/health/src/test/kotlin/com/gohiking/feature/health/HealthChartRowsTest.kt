@@ -70,7 +70,7 @@ class HealthChartRowsTest {
             rawRow(t0 + 4 * halfHour, 2000.0),
         )
 
-        val step = chartStepMsOf(samples)!!
+        val step = requireNotNull(chartStepMsOf(samples))
         val rows = chartRowsOf(samples, step)
 
         assertEquals("只喂 30 分钟那组窗口行", 3, rows.size)
@@ -97,11 +97,11 @@ class HealthChartRowsTest {
         val samples = listOf(windowRow(t0, 300.0)) +
             (0 until 120).map { rawRow(t0 + (it + 1) * oneMinute, 1000.0 + it * 10.0) }
 
-        val step = chartStepMsOf(samples)!!
+        val step = requireNotNull(chartStepMsOf(samples))
         val rows = chartRowsOf(samples, step)
 
         assertEquals("只剩那一个窗口行", 1, rows.size)
-        assertEquals(300.0, rows.single().value!!, 1e-9)
+        assertEquals(300.0, requireNotNull(rows.single().value), 1e-9)
     }
 
     @Test
@@ -113,13 +113,13 @@ class HealthChartRowsTest {
             rawRow(t0 + 3 * halfHour, 2000.0),
         )
 
-        val step = chartStepMsOf(samples)!!
+        val step = requireNotNull(chartStepMsOf(samples))
         val series = buildChartSeries(chartRowsOf(samples, step), step)
 
         assertEquals(3, series.size)
-        assertEquals(120.0, series[0].value!!, 1e-9)
-        assertEquals(180.0, series[1].value!!, 1e-9)
-        assertEquals(90.0, series[2].value!!, 1e-9)
+        assertEquals(120.0, requireNotNull(series[0].value), 1e-9)
+        assertEquals(180.0, requireNotNull(series[1].value), 1e-9)
+        assertEquals(90.0, requireNotNull(series[2].value), 1e-9)
         assertEquals("三个窗口点连成一条线", 1, series.splitAtGaps().size)
     }
 
@@ -130,7 +130,7 @@ class HealthChartRowsTest {
         //   ⇒ 这是**数据不足**，不是取数 / 画图的缺陷。
         val samples = listOf(windowRow(t0, 300.0))
 
-        val step = chartStepMsOf(samples)!!
+        val step = requireNotNull(chartStepMsOf(samples))
         val series = buildChartSeries(chartRowsOf(samples, step), step)
 
         assertEquals(1, series.size)

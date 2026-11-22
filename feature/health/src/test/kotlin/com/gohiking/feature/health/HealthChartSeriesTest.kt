@@ -37,9 +37,9 @@ class HealthChartSeriesTest {
         )
 
         assertEquals(3, series.size)
-        assertEquals(70.0, series[0].value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(series[0].value), 1e-9)
         assertNull("缺测那一格必须是 null（⇒ 断线）", series[1].value)
-        assertEquals(80.0, series[2].value!!, 1e-9)
+        assertEquals(80.0, requireNotNull(series[2].value), 1e-9)
     }
 
     @Test
@@ -61,8 +61,8 @@ class HealthChartSeriesTest {
         )
 
         assertEquals(2, series.size)
-        assertEquals(70.0, series[0].value!!, 1e-9)
-        assertEquals(80.0, series[1].value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(series[0].value), 1e-9)
+        assertEquals(80.0, requireNotNull(series[1].value), 1e-9)
     }
 
     @Test
@@ -76,7 +76,7 @@ class HealthChartSeriesTest {
         // ⚠ 且**时间轴跨度只由「有值」的样本决定** ⇒ 末尾那条 null 不会把曲线拖长
         //   （曲线就该停在最后一个真实测量处 —— 后面没有数据，不是「缺测的一段」）
         assertEquals(1, series.size)
-        assertEquals(70.0, series[0].value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(series[0].value), 1e-9)
     }
 
     @Test

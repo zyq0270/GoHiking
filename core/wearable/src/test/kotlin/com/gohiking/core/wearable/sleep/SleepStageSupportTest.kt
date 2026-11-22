@@ -64,15 +64,17 @@ class SleepStageSupportTest {
     // ——————————————————————————— ② 表侧：未标定 / 已标定 ———————————————————————————
 
     @Test
-    fun `表侧 未标定时产不出任何一档`() {
-        // ⚠⚠ **今天就是未标定** ⇒ ⇒ 阶段恒 `null` ⇒ ⇒ **图例一档都不列**
+    fun `表侧 未标定时只产得出睡眠中`() {
+        // ⚠⚠ **今天就是未标定** ⇒ ⇒ **只产得出「睡眠中（深浅未分）」**（审查修复：D-148）
+        //   ⇒ ⇒ 深睡 / 浅睡 / 快速眼动 / 清醒**都产不出**（⚠ 那才是断言深浅）
         assertTrue("今天的标定 = 未标定", !HuaweiSleepStageSupport.stageCalibration.isStageCalibrated)
-        assertTrue(
-            "未标定 ⇒ 可产阶段 = ∅",
-            HuaweiSleepStageSupport.producibleStages.isEmpty(),
+        assertEquals(
+            "未标定 ⇒ 可产阶段 = {睡眠中}",
+            setOf(SleepStage.ASLEEP),
+            HuaweiSleepStageSupport.producibleStages,
         )
         assertEquals(
-            "表值与表侧的可产阶段一致（∅）",
+            "表值与表侧的可产阶段一致（{睡眠中}）",
             HuaweiSleepStageSupport.producibleStages,
             sleepStageSupportOfVendor("huawei-watch")?.producibleStages,
         )
@@ -148,8 +150,8 @@ class SleepStageSupportTest {
             sleepStageSupportOf("WEARABLE|luckring|dev-1|sleep")?.producibleStages,
         )
         assertEquals(
-            "WEARABLE|huawei-watch|<deviceId>|sleep ⇒ 厂商段 = huawei-watch",
-            emptySet<SleepStage>(),
+            "WEARABLE|huawei-watch|<deviceId>|sleep ⇒ 厂商段 = huawei-watch（未标定 ⇒ 只产睡眠中）",
+            setOf(SleepStage.ASLEEP),
             sleepStageSupportOf("WEARABLE|huawei-watch|dev-1|sleep")?.producibleStages,
         )
         assertEquals(

@@ -2,6 +2,7 @@ package com.gohiking.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gohiking.core.data.health.HuaweiAccountIdGate
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.resources.R
@@ -71,6 +72,26 @@ sealed interface SettingItemUi {
         override val titleRes: Int,
         val options: List<OptionUi>,
         val selected: String,
+    ) : SettingItemUi
+
+    /**
+     * **文本输入行**（审查修复：**SPC-7-02** —— 华为账号 ID 的录入）。
+     *
+     * ⚠ **为什么需要它**：⚠ 华为账号 ID 的**存储键**（`wear_huawei_account_id`）与
+     *   **校验器**（`core/wearable` 的 `HuaweiAccountId`）**早就有**，
+     *   ⚠ 但**界面没有任何输入框** ⇒ ⇒ 键**永远写不进去** ⇒ ⇒ 驱动侧
+     *   `accountIdOf()` 恒为 `null` ⇒ ⇒ `0x1A01` 永远不发（PRD `F-WEAR-38` ① 断链）。
+     *
+     * @property value 当前值（**空串 = 未录入**）。
+     * @property hintRes 输入框的提示文案（可空）。
+     * @property errorRes **校验不通过**时的提示（可空 ⇒ 不显示错误）。
+     */
+    data class Text(
+        override val key: String,
+        override val titleRes: Int,
+        val value: String,
+        val hintRes: Int? = null,
+        val errorRes: Int? = null,
     ) : SettingItemUi
 
     /** F-SET-04：数字输入（滑块 + 输入框双方式的 v1 简化：±步进按钮 + 输入框） */
@@ -346,6 +367,27 @@ class SettingsViewModel(
                     descRes = R.string.wear_privacy_collect_desc,
                     descOffRes = R.string.wear_privacy_collect_desc_off,
                 ),
+                // ⚠⚠ **审查修复：SPC-7-01** —— **采集频率档位**（PRD `F-WEAR-35`）
+                //   「提供**关闭常态采集**的开关与**采集频率档位**」⇒ ⇒ 档位必须有 UI
+                //   ⇒ ⚠ 数据层的键 `wear_collect_granularity` 早就在（`AppSettings` /
+                //   `DataStoreSettingsRepository`），但**界面零消费** ⇒ **设了也没用**。
+                //   ⇒ ⇒ 现在接上：1 分钟 / 30 分钟 两档（⚠ 与 `F-WEAR-43` 的输出颗粒度同款）。
+                //   ⇒ ⚠ **从属开关**：主开关（采集）关着时置灰（与「保存到行程」同款口径）。
+                SettingItemUi.Select(
+                    key = "wear_collect_granularity",
+                    titleRes = R.string.wear_privacy_collect_granularity,
+                    options = listOf(
+                        OptionUi(
+                            AppSettings.WEAR_GRANULARITY_ONE_MINUTE,
+                            R.string.wear_privacy_collect_granularity_1m,
+                        ),
+                        OptionUi(
+                            AppSettings.WEAR_GRANULARITY_THIRTY_MINUTES,
+                            R.string.wear_privacy_collect_granularity_30m,
+                        ),
+                    ),
+                    selected = s.wearCollectGranularity,
+                ),
                 SettingItemUi.Switch(
                     key = "wear_save",
                     titleRes = R.string.wear_privacy_retention,
@@ -361,6 +403,22 @@ class SettingsViewModel(
                     key = "wear_identifier",
                     titleRes = R.string.wear_privacy_identifier,
                     descRes = R.string.wear_privacy_identifier_desc,
+                ),
+                // ⚠⚠ **审查修复：SPC-7-02** —— **华为账号 ID 的录入入口**（PRD `F-WEAR-38` ①
+                //   「优先支持**手动录入**华为账号 ID（**设置里一个输入框**，校验格式）」）
+                //   ⇒ ⚠ 存储键与校验器早就有，**只缺这个输入框** ⇒ ⇒ 链路断在这里。
+                SettingItemUi.Text(
+                    key = "wear_huawei_account_id",
+                    titleRes = R.string.wear_account_id_title,
+                    value = s.wearHuaweiAccountId,
+                    hintRes = R.string.wear_account_id_hint,
+                    errorRes = if (
+                        s.wearHuaweiAccountId.isNotBlank() && !HuaweiAccountIdGate.isValid(s.wearHuaweiAccountId)
+                    ) {
+                        R.string.wear_account_id_invalid
+                    } else {
+                        null
+                    },
                 ),
                 // ⚠ **常态采集**（PRD F-WEAR-35）：**全局行为**（不是某台设备专属）
                 //   ⇒ 放在设置最外层的隐私组（所有者 2026-11-19 指示）。
@@ -466,6 +524,28 @@ class SettingsViewModel(
                 "io_conflict_policy" -> repository.setIoImportConflictPolicy(value)
                 // 盲步（盲步 F-BLIND-21）
                 "blind_default_mode" -> repository.setBlindDefaultMode(value)
+                // ⚠⚠ **审查修复：SPC-7-01** —— **常态采集的频率档位**（PRD `F-WEAR-35`）
+                //   ⇒ ⚠ 键早就在（`wear_collect_granularity`），此前**界面零消费** ⇒ 设了也不生效
+                "wear_collect_granularity" -> repository.setWearCollectGranularity(value)
+            }
+        }
+    }
+
+    /**
+     * **文本输入行**的写入（审查修复：**SPC-7-02**）。
+     *
+     * ⚠ **每次改键都写**（⚠ 失焦才写 ⇒ 用户改完直接退出页面就丢了）。
+     * ⚠ **校验在写入前做**（⚠ 非法值**不写进库** ⇒ 库里永远只有合法值）。
+     */
+    fun textChanged(key: String, value: String) {
+        viewModelScope.launch {
+            when (key) {
+                "wear_huawei_account_id" -> {
+                    val normalized = HuaweiAccountIdGate.normalize(value).orEmpty()
+                    if (normalized.isEmpty() || HuaweiAccountIdGate.isValid(normalized)) {
+                        repository.setWearHuaweiAccountId(normalized)
+                    }
+                }
             }
         }
     }

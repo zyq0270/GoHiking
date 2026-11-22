@@ -186,6 +186,9 @@ class RingSleepStageClassifier(
         SleepStage.LIGHT -> LIGHT_DEPTH
         SleepStage.REM -> REM_DEPTH
         SleepStage.DEEP -> DEEP_DEPTH
+        // ⚠⚠ `ASLEEP`（「睡眠中·深浅未分」）**本类永不产**（戒指侧是三档：醒 / 浅 / 深）
+        //   ⇒ ⇒ 这里只是**把序数补全**（⚠ 反正它永远不会被本类产出 ⇒ 走不到）
+        SleepStage.ASLEEP -> AWAKE_DEPTH
     }
 
     companion object {

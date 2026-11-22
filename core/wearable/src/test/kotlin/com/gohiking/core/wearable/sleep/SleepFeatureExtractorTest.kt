@@ -101,16 +101,27 @@ class SleepFeatureExtractorTest {
         assertEquals(baseMs + 600_000L, features[3].startMs)
     }
 
+    /**
+     * ⚠⚠ **分钟起点对齐整分钟，且**区间头部**不许被截掉**（审查修复：**D-150**）。
+     *
+     * ⚠ **旧口径**（向上取整）：区间 `[30s, 90s)` ⇒ 网格里只有 `60s` 那一分钟
+     *   ⇒ ⇒ 区间的头（`[30s, 60s)`）**整段丢失** ⇒ 落库少算 30 秒
+     *   ⇒ ⇒ 而且两段相接时会造成**人为空洞**（界面读成「中途醒来」）。
+     *
+     * ⚠ **新口径**（向下取整）：网格里是 `0s` 与 `60s` **两**分钟
+     *   ⇒ ⇒ 区间被**完整覆盖**（分段时按区间逐段切开 ⇒ 头尾都不丢）。
+     */
     @Test
-    fun `分钟起点对齐整分钟且不越界`() {
+    fun `分钟起点对齐整分钟且区间头部不被截掉`() {
         val extractor = SleepFeatureExtractor(uncalibrated())
-        // ⚠ 区间不是整分钟开始 ⇒ 首分钟向上取整 ⇒ 不会造出「半截分钟」
+        // ⚠ 区间不是整分钟开始 ⇒ 首分钟**向下**取整 ⇒ 区间头部的那一分钟**也在网格里**
         val segments = listOf(segment(baseSecond + 30, baseSecond + 90))
 
         val features = extractor.extract(segments, dataOf())
 
-        assertEquals(1, features.size)
-        assertEquals((baseSecond + 60) * 1000L, features[0].startMs)
+        assertEquals(2, features.size)
+        assertEquals(baseSecond * 1000L, features[0].startMs)
+        assertEquals((baseSecond + 60) * 1000L, features[1].startMs)
     }
 
     @Test

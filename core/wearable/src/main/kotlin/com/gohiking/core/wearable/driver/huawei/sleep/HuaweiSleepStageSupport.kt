@@ -35,7 +35,7 @@ object HuaweiSleepStageSupport {
     /**
      * **标定后的可产阶段**（⚠ **永不产 REM** —— 红线二）。
      *
-     * ⚠ 这是**已标定**时的取值；⚠ **未标定**时 [producibleStages] = **∅**。
+     * ⚠ 这是**已标定**时的取值；⚠ **未标定**时 [producibleStages] = **{睡眠中}**（见下）。
      */
     private val CALIBRATED_STAGES: Set<SleepStage> = setOf(
         SleepStage.DEEP,
@@ -60,8 +60,15 @@ object HuaweiSleepStageSupport {
      *
      * | 标定状态 | 可产阶段 |
      * |---|---|
-     * | **未标定**（今天） | **∅**（一个都产不出 ⇒ 图例一档都不列） |
+     * | **未标定**（今天） | **{睡眠中（深浅未分）}**（⚠ 审查修复：**D-148**） |
      * | **已标定** | **{深睡, 浅睡, 清醒}**（⚠ **永不产 REM**） |
+     *
+     * ⚠⚠ **未标定 ≠ 产不出任何东西**（审查修复：**D-148**）
+     *
+     * ⚠ **旧口径**：未标定 ⇒ **∅** ⇒ ⇒ 图例把四档**全灰**、图走「无阶段」降级形态
+     *   ⇒ ⇒ 用户看到的是「灰蒙蒙一整条 + 阶段数据未提供」
+     *   ⇒ ⇒ ⚠ **其实我们并不是什么都不知道**：厂商给的**睡眠区间**是【实证】的
+     *   ⇒ ⇒ **区间内必然在睡** ⇒ ⇒ 只是**深浅**分不出来 ⇒ ⇒ 单开一档「睡眠中」如实表达。
      */
     val producibleStages: Set<SleepStage>
         get() = producibleStagesOf(stageCalibration)
@@ -79,5 +86,13 @@ object HuaweiSleepStageSupport {
      * @return 可产阶段（⚠ **永不产 REM** —— 红线二）。
      */
     fun producibleStagesOf(calibration: SleepStageCalibration): Set<SleepStage> =
-        if (calibration.isStageCalibrated) CALIBRATED_STAGES else emptySet()
+        if (calibration.isStageCalibrated) CALIBRATED_STAGES else UNCALIBRATED_STAGES
+
+    /**
+     * **未标定时能产出的那一档**（= 「在睡，但深浅未分」）。
+     *
+     * ⚠⚠ **只产这一档**（⚠ 深睡 / 浅睡 / REM / 清醒**都产不出**
+     *   ⇒ ⇒ 未标定的夜**不会**出现「浅睡」这种**断言深浅**的阶段）。
+     */
+    private val UNCALIBRATED_STAGES: Set<SleepStage> = setOf(SleepStage.ASLEEP)
 }

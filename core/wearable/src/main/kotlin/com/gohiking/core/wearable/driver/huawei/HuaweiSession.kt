@@ -1232,7 +1232,14 @@ class HuaweiSession(
                     fileType,
                 )
             } else {
-                Timber.i("wearable.huawei.file rx cmd=2c01 raw=%s", commonReply.payload.toHex())
+                // ⚠⚠ **结构化留痕**（审查修复：D-149）—— service 44 的回包形态**未知**
+                //   ⇒ ⇒ **如实标注「未解析」**（不假装解析成功）+ 把**长度**与**原始字节**都留下
+                //   ⇒ ⇒ 下一轮探针拿真机回包就能**反推形态**（不靠猜）。
+                Timber.i(
+                    "wearable.huawei.file rx cmd=2c01 len=%d 未解析（service 44 回包形态未知）raw=%s",
+                    commonReply.payload.size,
+                    commonReply.payload.toHex(),
+                )
             }
         }
 

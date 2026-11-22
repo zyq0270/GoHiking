@@ -120,7 +120,16 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
     private fun minuteStarts(intervals: List<SleepSegment>): List<Long> {
         val starts = sortedSetOf<Long>()
         for (interval in intervals) {
-            var minute = ceilToMinute(interval.startMs)
+            // ⚠⚠ **向下取整**（审查修复：D-150）—— 段的头部**不许被截掉**
+            // ⚠ **旧口径（向上取整）**：区间的头部（`startMs` → 第一个整分钟）**整段丢失**
+            //   ⇒ 每段最多丢 **59 秒**（真机的一晚上 = 十几段 ⇒ **累计可丢十几分钟**）
+            //   ⇒ ⇒ 而且它还会**制造人为空洞**：两段相接时（[0,100s) + [100s,200s)）
+            //   ⇒ 第二段的头（[100s,120s)）没人认领 ⇒ 落库出现 **20 秒的空洞**
+            //   ⇒ ⇒ 界面把它读成「中途醒来」⇒ **假的**。
+            // ⚠ 改向下取整 ⇒ 网格里**始终有**「包含区间起点的那一分钟」
+            //   ⇒ ⇒ 分段时按区间**逐段切开**（见 `SleepStageResolver.buildMinuteSegments`）
+            //   ⇒ ⇒ 区间被**完整覆盖**（既不丢头部、也不出空洞）。
+            var minute = floorToMinute(interval.startMs)
             while (minute < interval.endMs) {
                 starts.add(minute)
                 minute += MINUTE_MS
@@ -128,10 +137,6 @@ class SleepFeatureExtractor(private val calibration: SleepStageCalibration) {
         }
         return starts.toList()
     }
-
-    /** **向上取整到整分钟**（毫秒）。 */
-    private fun ceilToMinute(epochMs: Long): Long =
-        Math.floorDiv(epochMs + MINUTE_MS - 1L, MINUTE_MS) * MINUTE_MS
 
     /** **厂商区间 → 通用区间段**（**只搬时间** ⇒ 阶段恒 `null`）。 */
     private fun SleepStateSegment.toIntervalSegment(): SleepSegment = SleepSegment(

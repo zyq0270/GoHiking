@@ -118,6 +118,20 @@ class HuaweiHealthDriver(
      *   ⇒ ⇒ 这里只是把它**提升为构造参数**（⇒ 单测不用先建对象再改字段）。
      */
     var fileTransferProbeEnabled: Boolean = FILE_TRANSFER_PROBE_ENABLED_DEFAULT,
+    /**
+     * ⭐⭐ **生产取文件要不要走 service 44 一族**（`0x2C01`）—— **实例级、不可变**（⚠ **默认关**）。
+     *
+     * ⚠⚠ **审查修复：D-149 / SPC-1-02** —— 原先只要表侧 `0x0131` 的「新睡眠文件协议」位为真
+     *   就**自动切族** ⇒ ⇒ 但 **service 44 整族只确证了 `0x2C01` 这一条命令**
+     *   （块阶段的命令号**从未探过**）⇒ ⇒ 自动切 ⇒ 生产发的是「**service 44 首命令 +
+     *   service 10 后续命令**」的**混族序列** ⇒ ⇒ 表侧大概率不认 ⇒ ⇒ **睡眠文件取不到**；
+     *   ⇒ 且真机已读到 `flags=0x0e ⇒ newFile=true` ⇒ **这条路径就是生产默认路径** ⇒ 风险**必现**。
+     *
+     * ⇒ ⇒ 改成**显式开关、默认关**（与探针、「文件名命令」同一套「未确证能力默认关」口径）
+     *   ⇒ ⇒ **要开就显式开**（单测 / 真机确认后）。
+     */
+    private val fileProtocol44Enabled: Boolean =
+        HuaweiFileTransfer.FILE_PROTOCOL_44_ENABLED_DEFAULT,
 ) : HealthDriver {
 
     /**
@@ -337,13 +351,29 @@ class HuaweiHealthDriver(
                     HuaweiCapabilityMap.MAINTENANCE_GET_DATA_KEY,
                 )
             } else {
-                // ⚠⚠⚠ **审查修复：SPC-1-02** —— **新睡眠文件协议位为真 ⇒ 生产切到 service 44 一族**
-                //   （`0x2C01` 通用文件请求）⇒ ⇒ 探针的 P12~P16 结论**有回灌生产的通路**了。
-                // ⚠⚠ **service 44 的线格式未确证** ⇒ ⇒ 块阶段仍沿用**已确证**的 service 10 命令
-                //   （见 [HuaweiFileTransfer.COMMON_FILE_COMMAND_SEQUENCE]）⇒ ⇒ **不臆造字节**。
-                if (supportsNewFileProtocol) {
-                    session.setFileProtocolFamily(
-                        HuaweiFileTransfer.HuaweiFileProtocolFamily.SERVICE_44,
+                // ⚠⚠⚠ **审查修复：D-149 / SPC-1-02** —— **service 44 一族默认关**（显式开关）
+                //
+                // ⚠ **旧做法**：新睡眠文件协议位为真 ⇒ **自动切族** ⇒ ⇒ 生产发的是
+                //   「`0x2C01`（service 44 首命令）+ `0x0A02`/`0x0A03`/…（service 10 后续命令）」
+                //   的**混族序列** ⇒ ⇒ **service 44 的块阶段命令号从未探过**
+                //   ⇒ ⇒ 表侧大概率不认 ⇒ ⇒ **睡眠文件取不到**；
+                //   ⇒ 且真机已读到 `flags=0x0e ⇒ newFile=true` ⇒ **这就是生产默认路径** ⇒ 风险**必现**。
+                //
+                // ⇒ ⇒ 改成**显式开关**（[fileProtocol44Enabled]，默认关）
+                //   ⇒ ⇒ 「**未确证能力默认关**」（与探针、「文件名命令」同一套口径）。
+                // ⚠⚠ **闸门仍然放宽**（SPC-1-01 的修复保留）：新协议位为真时**照样尝试下载**
+                //   ⇒ ⇒ 失败也只是取不到（不丢数据、不阻断）⇒ 且日志能看出原因。
+                val family = HuaweiFileTransfer.fileProtocolFamilyToUse(
+                    supportsNewFileProtocol = supportsNewFileProtocol,
+                    service44Enabled = fileProtocol44Enabled,
+                )
+                if (family == HuaweiFileTransfer.HuaweiFileProtocolFamily.SERVICE_44) {
+                    session.setFileProtocolFamily(family)
+                } else if (supportsNewFileProtocol) {
+                    Timber.i(
+                        "wearable.huawei.file 新睡眠文件协议位=true ⇒ 但 service 44 整族未确证" +
+                            "（块阶段命令号从未探过）⇒ 仍走 service 10（生产默认关；" +
+                            "要切请显式打开 fileProtocol44Enabled）",
                     )
                 }
                 // ⚠⭐ **睡眠原始字节先攒起来**（type → 字节）⇒ 循环结束后**一次性解析**

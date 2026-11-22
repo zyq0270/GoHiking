@@ -76,6 +76,10 @@ val SleepStage.level: Int
     get() = when (this) {
         SleepStage.AWAKE -> 0
         SleepStage.LIGHT -> 1
+        // ⚠⚠ 「睡眠中（深浅未分）」与「浅睡」**占同一层**（审查修复：D-148）
+        //   ⇒ ⇒ 二者**互斥**（一个来自已标定、另一个来自未标定）⇒ ⇒ 永不同时出现
+        //   ⇒ ⇒ 共用一层 ⇒ ⇒ 纵轴的层数**不变**（形状稳定）。
+        SleepStage.ASLEEP -> 1
         SleepStage.REM -> 2
         SleepStage.DEEP -> 3
     }
@@ -93,6 +97,8 @@ val SLEEP_STAGE_LEGEND_ORDER: List<SleepStage> = listOf(
     SleepStage.LIGHT,
     SleepStage.REM,
     SleepStage.AWAKE,
+    // ⚠⚠ 「睡眠中（深浅未分）」（审查修复：D-148）⇒ **图例恒列**（⚠ 不因为「这一晚没出现」就不列）
+    SleepStage.ASLEEP,
 )
 
 /**
@@ -105,6 +111,7 @@ val SLEEP_STAGE_LEGEND_ORDER: List<SleepStage> = listOf(
 val SLEEP_STAGE_TOP_DOWN_ORDER: List<SleepStage> = listOf(
     SleepStage.AWAKE,
     SleepStage.LIGHT,
+    SleepStage.ASLEEP,
     SleepStage.REM,
     SleepStage.DEEP,
 )
@@ -220,6 +227,8 @@ data class SleepStageColors(
     val light: Color,
     val rem: Color,
     val awake: Color,
+    /** 「睡眠中（深浅未分）」的颜色（审查修复：**D-148**）。 */
+    val asleep: Color,
     val neutral: Color,
 ) {
     /** 取某个阶段的颜色（纯函数 ⇒ 可单测）。 */
@@ -228,6 +237,7 @@ data class SleepStageColors(
         SleepStage.LIGHT -> light
         SleepStage.REM -> rem
         SleepStage.AWAKE -> awake
+        SleepStage.ASLEEP -> asleep
     }
 }
 
@@ -265,6 +275,9 @@ fun sleepStageColorsOf(palette: List<Color>): SleepStageColors {
         light = slot(ChartColorSlot.SECONDARY),
         rem = slot(ChartColorSlot.TERTIARY),
         awake = slot(ChartColorSlot.ERROR),
+        // ⚠⚠ 「睡眠中（深浅未分）」⇒ 用**第六个槽位**（审查修复：D-148）
+        //   ⇒ ⇒ **不新增视觉语言**（PRD F-WEAR-09：沿用既有调色板 ⇒ 不自己造色）
+        asleep = slot(ChartColorSlot.ON_TERTIARY_CONTAINER),
         neutral = slot(ChartColorSlot.ON_SURFACE),
     )
 }
@@ -522,6 +535,9 @@ data class SleepDurationParts(
 val SLEEP_LANE_WEIGHTS: Map<SleepStage, Float> = mapOf(
     SleepStage.AWAKE to 6f,
     SleepStage.LIGHT to 15f,
+    // ⚠⚠ 「睡眠中（深浅未分）」与「浅睡」**同厚**（审查修复：D-148）
+    //   ⇒ ⇒ 二者互斥 ⇒ ⇒ 纵轴的厚度分布**不变**。
+    SleepStage.ASLEEP to 15f,
     SleepStage.REM to 15f,
     SleepStage.DEEP to 20f,
 )
@@ -557,10 +573,17 @@ val SLEEP_LANE_WEIGHTS: Map<SleepStage, Float> = mapOf(
 fun sleepDrawnLanesOf(segments: List<SleepSegmentUi>): List<SleepStage> {
     val present = segments.mapNotNull { it.stage }.toSet()
     val drawn = LinkedHashSet<SleepStage>()
-    // ⚠ **固定层**：清醒 / 浅睡 / 深睡（⚠ 形状稳定）
+    // ⚠ **固定层**：清醒 / 深睡（⚠ 形状稳定）
     drawn += SleepStage.AWAKE
-    drawn += SleepStage.LIGHT
     drawn += SleepStage.DEEP
+    // ⚠⚠ **浅睡**与**「睡眠中（深浅未分）」**互斥**（审查修复：D-148）
+    //   ⇒ ⇒ **谁出现画谁** ⇒ ⇒ **不留空层**（⚠ 空层 = 白占地方）
+    //   ⇒ ⇒ 已标定的夜 ⇒ 浅睡层；未标定的夜 ⇒ 「睡眠中」层（**层数不变**）
+    if (SleepStage.ASLEEP in present) {
+        drawn += SleepStage.ASLEEP
+    } else {
+        drawn += SleepStage.LIGHT
+    }
     // ⚠⚠ **REM 只在数据里真有它时才占一层**（⇒ 将来有 REM 源 ⇒ 自动出现）
     if (SleepStage.REM in present) drawn += SleepStage.REM
     return SLEEP_STAGE_TOP_DOWN_ORDER.filter { it in drawn }
@@ -1093,6 +1116,9 @@ private fun sleepStageLabelOf(stage: SleepStage): String = when (stage) {
     SleepStage.LIGHT -> stringResource(CoreR.string.health_sleep_stage_light)
     SleepStage.REM -> stringResource(CoreR.string.health_sleep_stage_rem)
     SleepStage.AWAKE -> stringResource(CoreR.string.health_sleep_stage_awake)
+    // ⚠⚠ 「睡眠中（深浅未分）」（审查修复：D-148）⇒ 文案**如实说「深浅未分」**
+    //   ⇒ ⇒ 绝不显示成「浅睡」（⚠ 那是在断言深浅）。
+    SleepStage.ASLEEP -> stringResource(CoreR.string.health_sleep_stage_asleep)
 }
 
 /**

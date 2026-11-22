@@ -172,6 +172,8 @@ class RingSleepStageClassifierTest {
                 SleepStage.LIGHT -> 1
                 SleepStage.REM -> 2
                 SleepStage.DEEP -> 3
+                // ⚠ 「睡眠中（深浅未分）」**本类永不产**（审查修复：D-148）⇒ 只补全序数
+                SleepStage.ASLEEP -> 1
                 null -> -1
             }
         }

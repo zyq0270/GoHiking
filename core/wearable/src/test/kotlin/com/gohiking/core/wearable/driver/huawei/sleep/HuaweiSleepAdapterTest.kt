@@ -1,5 +1,6 @@
 package com.gohiking.core.wearable.driver.huawei.sleep
 
+import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.arbitration.DataSourceId
 import com.gohiking.core.wearable.arbitration.SourceKind
 import com.gohiking.core.wearable.domain.SLEEP_FUSED_SOURCE_ID
@@ -122,13 +123,15 @@ class HuaweiSleepAdapterTest {
     }
 
     @Test
-    fun `表侧映射后阶段恒为没有阶段`() {
+    fun `表侧映射后阶段是睡眠中没有深浅`() {
         val night = coordinate().nights.single()
 
         assertTrue(night.segments.isNotEmpty())
-        // ⚠⚠ **红线**：表侧拿不到阶段（闭源 `libCPC.so`）⇒ **一段都不许有阶段**
-        assertTrue(night.segments.all { it.stage == null })
-        assertEquals(SleepStageCoverage.NONE, night.stageCoverage)
+        // ⚠⚠ **红线**：表侧拿不到**深浅**（闭源 `libCPC.so`）⇒ **只产「睡眠中」**
+        //   ⇒ ⇒ **绝不产深睡 / 浅睡 / 快速眼动 / 清醒**（⚠ 那才是断言深浅 = 编数据）
+        //   ⇒ ⇒ 但「在睡」是【实证】的（厂商给的睡眠区间）⇒ 如实表达（审查修复：D-148）
+        assertTrue(night.segments.all { it.stage == SleepStage.ASLEEP })
+        assertEquals(SleepStageCoverage.FULL, night.stageCoverage)
     }
 
     // ------------------------------------------------------------------ ② 数值逐字一致

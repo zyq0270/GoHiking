@@ -176,7 +176,7 @@ class HealthChartCanvasTest {
         val point = row.toChartSourcePoint()
 
         assertEquals("时刻 = 测量时刻", at(hm(10, 30)), point.timestampMs)
-        assertEquals("值", 80.4, point.value!!, 0.0)
+        assertEquals("值", 80.4, requireNotNull(point.value), 0.0)
         assertEquals("来源标识", sourceA, point.sourceId)
         assertEquals("来源名", "HUAWEI WATCH GT 3 Pro", point.sourceName)
     }
@@ -224,7 +224,7 @@ class HealthChartCanvasTest {
         assertEquals("只有一个来源", 1, lines.size)
         assertEquals("缺测处切成两段", 2, lines.first().series.size)
         // ⚠⚠ **每条线完全落在某一段里**（绝不跨段 ⇒ 绝不把缺测连成直线）
-        val segments = heartRateRows.map { it.measuredAtMs!! }.sorted()
+        val segments = heartRateRows.map { requireNotNull(it.measuredAtMs) }.sorted()
         val runs = lines.first().series.map { series ->
             series.xs.map { it.toLong() }
         }
@@ -401,11 +401,11 @@ class HealthChartCanvasTest {
         // ⚠⚠⚠ **新口径**（PRD `F-WEAR-44` ⑰；所有者 2026-11-19 裁定）：
         //   **每个窗口选一行**（最新落库那条赢）⇒ **换策略之前的旧来源行照常计入**
         //   ⇒ **不再只算「生效来源」那批行**（真机：步数 58 而不是 116）。
-        assertEquals("三个窗口各一行 ⇒ 全部计入", 35.0, dayTotalOf(rows)!!, 0.0)
+        assertEquals("三个窗口各一行 ⇒ 全部计入", 35.0, requireNotNull(dayTotalOf(rows)), 0.0)
         // ⚠⚠ **曲线末点 = 行上那个「当天合计」**（**逐位相等** ⇒ 界面内部自洽）
         assertEquals(
             35.0,
-            cumulativeChartSeriesOf(rows, halfHour).last { it.value != null }.value!!,
+            requireNotNull(cumulativeChartSeriesOf(rows, halfHour).last { it.value != null }.value),
             0.0,
         )
         // ⚠⚠ 每一个点都带着它的来源（画布层按「来源切换处切段、每段用该来源色」）
@@ -428,6 +428,6 @@ class HealthChartCanvasTest {
 
         assertEquals("只有来源 A", setOf(sourceA), points.map { it.sourceId }.toSet())
         assertEquals(listOf(10.0, 30.0, 35.0), points.mapNotNull { it.value })
-        assertEquals(35.0, dayTotalOf(rows)!!, 0.0)
+        assertEquals(35.0, requireNotNull(dayTotalOf(rows)), 0.0)
     }
 }

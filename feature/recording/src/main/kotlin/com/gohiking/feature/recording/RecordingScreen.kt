@@ -132,38 +132,6 @@ private const val BATTERY_PREFS = "gh_rec_prefs"
 private const val PLAN_OFF_ROUTE_M = 200.0
 private const val KEY_BATTERY_PROMPT_DONE = "battery_prompt_done"
 
-/**
- * 记录页的**真实海拔来源**（审查修复：STD-7-08）。
- *
- * ## 为什么不能「按本机有没有气压计」猜
- *
- * ⚠ 此前指标卡的来源名按 `hasBarometer` 猜 ⇒ **来源名可能说谎**
- *   （本仓红线：「来源说谎了（比数值本身更糟）」；CONTRIBUTING §2.6「数据不编造」）。
- * ⇒ 这里给出**与 `AltitudeFuser.source` 同一套规则**的来源枚举。
- *
- * ## 规则（与 `core:location` 的 `AltitudeFuser.source` **一一对应**）
- *
- * | 条件 | 来源 |
- * |---|---|
- * | 用户在**本次记录**里手动校准过海拔（F-REC-64） | `MANUAL_CALIBRATED`（基准仍是 GPS + 手动偏移） |
- * | 本机有气压计 | `BAROMETER_FUSED` |
- * | 本机没有气压计 | `GPS_ONLY` |
- *
- * ⚠ **手动校准这一档由本页自己记**（校准动作就发生在本页 ⇒ 本页是唯一知道的人）；
- *   崩溃恢复路径上 `AltitudeFuser.restoreRef` 会把来源重置回「有气压计 ⇒ 气压融合」⇒ 与本页的记录一致。
- *
- * ⚠ **待 core/data 配合**（见交付说明）：`SessionState.Active` 增一个 `altitudeSource` 字段
- *   ⇒ 页面直接读**数据层算出来的**来源（不再由 UI 复述规则）。
- */
-internal fun recordingAltitudeSource(
-    hasBarometer: Boolean,
-    manuallyCalibrated: Boolean,
-): AltitudeSource = when {
-    manuallyCalibrated -> AltitudeSource.MANUAL_CALIBRATED
-    hasBarometer -> AltitudeSource.BAROMETER_FUSED
-    else -> AltitudeSource.GPS_ONLY
-}
-
 @Composable
 fun RecordingScreen(
     session: RecordingSession,
@@ -193,13 +161,6 @@ fun RecordingScreen(
     var showAltitudeCalibrate by remember { mutableStateOf(false) }
     var altitudeInput by remember { mutableStateOf("") }
     var altitudeInputError by remember { mutableStateOf(false) }
-    // ⚠ 审查修复：STD-7-08 —— 「手动校准过」是**本页**才知道的事实（校准动作发生在本页）
-    //   ⇒ 记下来 ⇒ 海拔的来源名不再按「本机有没有气压计」猜。
-    var altitudeManuallyCalibrated by rememberSaveable { mutableStateOf(false) }
-    val altitudeSource = recordingAltitudeSource(
-        hasBarometer = session.hasBarometerSensor(),
-        manuallyCalibrated = altitudeManuallyCalibrated,
-    )
     var planRemainingM by remember { mutableStateOf<Double?>(null) }
     var planOffRouteM by remember { mutableStateOf(0.0) }
     var stepWarnDismissed by remember { mutableStateOf(session.stepWarnAcceptedOnce()) }
@@ -255,6 +216,12 @@ fun RecordingScreen(
     }
 
     val active = state as? SessionState.Active
+    // ⚠⚠ **审查修复：STD-7-08** —— 海拔来源**由数据层如实发布**（`active.altitudeSource`）
+    //   ⇒ ⇒ **不再按「本机有没有气压计」自己猜**（⚠ 猜 = **来源说谎**，比数值本身更糟）
+    //   ⇒ ⇒ 「手动校准过」也**不用本页记**（⚠ 校准动作会写进 `AltitudeFuser.source`
+    //   ⇒ 本页自己那份 `altitudeManuallyCalibrated` 是**第二套口径** ⇒ 已删）
+    //   ⚠ **null = 还没标定** ⇒ ⇒ 界面**不显示来源**（⚠ **不猜** ⇒ PRD 4.4 降级链）
+    val altitudeSource = altitudeSourceOf(active?.altitudeSource)
     // C-01：draft 优先用显式 pendingDraft，缺失时回落到会话的 Finished 状态，
     // 这样旋转/Activity 重建后确认弹窗仍在，不会出现「state=Finished 但界面空白」的死界面。
     val draftToConfirm = pendingDraft ?: (state as? SessionState.Finished)?.draft
@@ -1020,10 +987,10 @@ fun RecordingScreen(
                     if (v == null || v < -500.0 || v > 9000.0) {
                         altitudeInputError = true
                     } else {
+                        // ⚠⚠ **审查修复：STD-7-08** —— 校准动作会写进 `AltitudeFuser.source`
+                        //   （⇒ 来源变成「手动校准」）⇒ ⇒ **本页不用再记一份**
+                        //   （⚠ 两份口径会打架 ⇒ 界面可能显示与数据层不一致的来源）
                         session.calibrateAltitude(v)
-                        // ⚠ 审查修复：STD-7-08 —— 手动校准后来源变成「手动校准」⇒ 记下来，
-                        //   指标卡的来源名才不会继续说「本机气压计」（那是在说谎）。
-                        altitudeManuallyCalibrated = true
                         showAltitudeCalibrate = false
                     }
                 }) { Text(stringResource(CoreR.string.common_action_confirm)) }
@@ -1247,3 +1214,23 @@ private fun CtrlButton(
         }
     }
 }
+
+/**
+ * **数据层发布的海拔来源（wire 名）→ 界面枚举**（审查修复：**STD-7-08**）。
+ *
+ * ## ⭐ 为什么**不再按「本机有没有气压计」猜**
+ *
+ * ⚠⚠ 此前界面**自己**按 `hasBarometer` 推来源 ⇒ ⇒ **来源名可能说谎**
+ *   （本仓红线：「**来源说谎了（比数值本身更糟）**」；CONTRIBUTING §2.6「数据不编造」）。
+ * ⇒ ⇒ 现在**只读数据层如实发布的** `AltitudeFuser.source`（`SessionState.Active.altitudeSource`）。
+ *
+ * ## ⚠ 未知值 ⇒ **`null`**（⚠ **不猜**）
+ *
+ * ⚠ `null` = 「还没标定」⇒ PRD 4.4 降级链（`AltitudeFuser.source` 在标定完成前是 `null`）
+ *   ⇒ ⇒ 界面**不显示来源**（⚠ 显示一个猜的来源 = 编数据）。
+ *
+ * @param wire 数据层发布的 wire 名（`BAROMETER_FUSED` / `GPS_ONLY` / `MANUAL_CALIBRATED`）。
+ * @return 对应的界面枚举；**未知 / null ⇒ `null`**。
+ */
+internal fun altitudeSourceOf(wire: String?): AltitudeSource? =
+    wire?.let { name -> AltitudeSource.entries.firstOrNull { it.name == name } }

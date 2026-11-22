@@ -1,5 +1,6 @@
 package com.gohiking.core.wearable.driver.huawei.sleepflow
 
+import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.domain.SleepStageCoverage
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -273,18 +274,21 @@ class HuaweiSleepCoordinatorTest {
     // ------------------------------------------------------------------ ④ 阶段（红线）
 
     /**
-     * ⚠⚠ **阶段恒为 null**（未标定 ⇒ 不许有阶段；PRD 红线：不编数据）。
+     * ⚠⚠ **未标定 ⇒ 阶段 = 「睡眠中（深浅未分）」**（审查修复：**D-148**）。
+     *
+     * ⚠ **红线未破**：表侧**产不出深睡 / 浅睡 / 快速眼动 / 清醒**
+     *   ⇒ ⇒ 「在睡」是【实证】的（厂商给的睡眠区间）⇒ ⇒ 如实表达，**不编深浅**。
      */
     @Test
-    fun `阶段恒为null且覆盖度是NONE`() {
+    fun `未标定时阶段是睡眠中且覆盖度是FULL`() {
         val outcome = coordinate(
             stateBytes = stateRecord(utc2310Local, utc2310Local + 1800),
             dataBytes = accRecord(utc2310Local, 0),
         )
 
         val night = outcome.nights.single()
-        assertTrue("不许有阶段", night.segments.all { it.stage == null })
-        assertEquals(SleepStageCoverage.NONE, night.stageCoverage)
+        assertTrue("只许有「睡眠中」", night.segments.all { it.stage == SleepStage.ASLEEP })
+        assertEquals(SleepStageCoverage.FULL, night.stageCoverage)
     }
 
     // ------------------------------------------------------------------ ⑤ 来源

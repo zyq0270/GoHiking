@@ -152,7 +152,7 @@ class HealthChartLastSourceExemptionTest {
                 sourceName = null,
             ),
         )
-        val total = dayTotalOf(rows)!!
+        val total = requireNotNull(dayTotalOf(rows))
 
         val lines = buildChartSourceLines(
             samples = rows,
@@ -162,7 +162,7 @@ class HealthChartLastSourceExemptionTest {
             domainEndMs = dayEnd,
         )
         val flat = flatOf(lines)
-        val lastPoint = flat.maxByOrNull { it.first }!!
+        val lastPoint = requireNotNull(flat.maxByOrNull { it.first })
 
         // ⚠⚠⚠ **末点的 y = 当天合计**（逐位相等 ⇒ 界面上同一个数出现两处必须完全一样）
         assertEquals("⚠⚠ 可见曲线末点必须等于当天合计", total, lastPoint.second, 0.0)
@@ -315,7 +315,7 @@ class HealthChartLastSourceExemptionTest {
             byCanvas.map { it.value },
         )
         // ⚠⚠ 末点 = 当天合计（逐位相等）
-        assertEquals(dayTotalOf(rows)!!, bySpec.last { it.value != null }.value!!, 0.0)
-        assertEquals(dayTotalOf(rows)!!, byCanvas.last { it.value != null }.value!!, 0.0)
+        assertEquals(requireNotNull(dayTotalOf(rows)), requireNotNull(bySpec.last { it.value != null }.value), 0.0)
+        assertEquals(requireNotNull(dayTotalOf(rows)), requireNotNull(byCanvas.last { it.value != null }.value), 0.0)
     }
 }

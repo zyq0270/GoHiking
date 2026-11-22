@@ -21,7 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import com.gohiking.core.data.arbitration.PhoneHealthSources
+import com.gohiking.core.wearable.arbitration.PhoneHealthSources
 import com.gohiking.core.model.AltitudeSource
 import com.gohiking.core.resources.R as CoreR
 import com.gohiking.core.wearable.arbitration.DataSourceId
@@ -195,7 +195,7 @@ fun MetricClass.metricIcon(): ImageVector = when (this) {
  *
  * ⚠ 与仲裁层 `DataSourceRef.channel` 同口径（"barometer" / "step-counter" / "gps" …）。
  * ⚠⚠ **审查修复：SPC-7-15 —— 值不再在本文件里抄一遍**：
- *   **权威出处是 `core:data` 的 [PhoneHealthSources]**（数据层拼来源标识的地方）
+ *   **权威出处是 `core:wearable` 的 [PhoneHealthSources]**（源身份模型的所在地）
  *   ⇒ 这里**直接引用**它（`const val` ⇒ 编译期内联 ⇒ 运行期零依赖）
  *   ⇒ **值漂移不可能发生**（DEV §1.1 / D-37「一份口径」）。
  * ⚠ **设备侧**的通道不用这里 —— 用仲裁层的 `MetricClass.deviceChannel`（唯一出处）。
@@ -213,7 +213,7 @@ object WearPhoneChannel {
     /**
      * 手机心率传感器（少数机型 / 第三方 App 链路）。
      *
-     * ⚠ `core:data` 的 [PhoneHealthSources] **没有**这一条（手机心率链没有进仲裁）⇒
+     * ⚠ [PhoneHealthSources] **没有**这一条（手机心率链没有进仲裁）⇒
      *   这里**自成一档**（**不是**第二份拷贝 —— 它在对侧根本不存在）。
      */
     const val HEART_RATE: String = "heart-rate"
@@ -250,6 +250,17 @@ fun altitudeSourceChannel(source: AltitudeSource): String = when (source) {
     AltitudeSource.BAROMETER_FUSED -> WearPhoneChannel.BAROMETER
     AltitudeSource.GPS_ONLY, AltitudeSource.MANUAL_CALIBRATED -> WearPhoneChannel.GPS
 }
+
+/**
+ * **海拔来源的通道**（⚠ **可空** ⇒ 「来源未知」时**没有通道**）。
+ *
+ * ⚠⚠ **审查修复：STD-7-08** —— 海拔来源**由数据层如实发布**
+ *   （`AltitudeFuser.source` ⇒ **标定完成前是 `null`** ⇒ PRD 4.4 降级链）
+ *   ⇒ ⇒ 「还没标定」时**没有通道** ⇒ ⇒ 界面**不显示来源**（⚠ **不猜**）
+ *   ⇒ ⇒ 猜一个（「本机有气压计 ⇒ 气压融合」）= **来源说谎**。
+ */
+fun altitudeSourceChannelOrNull(source: AltitudeSource?): String? =
+    source?.let { altitudeSourceChannel(it) }
 
 /**
  * 手机侧的**来源标识**（wire 串）。

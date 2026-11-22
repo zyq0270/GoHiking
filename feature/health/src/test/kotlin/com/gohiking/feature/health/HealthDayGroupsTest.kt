@@ -69,8 +69,8 @@ class HealthDayGroupsTest {
         assertEquals(1, groups.size)
         val samples = groups[0].samples.getValue(HealthCapability.HEART_RATE)
         assertEquals(2, samples.size)
-        assertEquals(70.0, samples[0].value!!, 1e-9)
-        assertEquals(72.0, samples[1].value!!, 1e-9)
+        assertEquals(70.0, requireNotNull(samples[0].value), 1e-9)
+        assertEquals(72.0, requireNotNull(samples[1].value), 1e-9)
     }
 
     @Test
@@ -82,7 +82,7 @@ class HealthDayGroupsTest {
 
         val samples = groups[0].samples.getValue(HealthCapability.HEART_RATE)
         assertEquals(1, samples.size)
-        assertEquals(99.0, samples[0].value!!, 1e-9)
+        assertEquals(99.0, requireNotNull(samples[0].value), 1e-9)
     }
 
     @Test
@@ -118,9 +118,9 @@ class HealthDayGroupsTest {
         val samples = groups[0].samples.getValue(HealthCapability.STEPS)
         assertEquals(1, samples.size)
         // ⚠⚠ **窗口行必须活下来**（它才是落库口径 = 当天合计 / 曲线的口径）
-        assertEquals(25.0, samples[0].value!!, 1e-9)
+        assertEquals(25.0, requireNotNull(samples[0].value), 1e-9)
         assertTrue("必须是窗口行", samples[0].isWindowRow())
-        assertEquals(25.0, dayTotalOf(samples)!!, 1e-9)
+        assertEquals(25.0, requireNotNull(dayTotalOf(samples)), 1e-9)
     }
 
     @Test

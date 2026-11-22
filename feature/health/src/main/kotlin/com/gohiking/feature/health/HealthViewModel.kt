@@ -51,6 +51,21 @@ data class HealthUiState(
     val storedHistory: Map<HealthCapability, List<HealthSample>> = emptyMap(),
     val days: List<HealthDayGroup> = emptyList(),
     val lastSampleAtMs: Long? = null,
+    /**
+     * ⚠⚠ **当前的时区偏移（分钟）**（审查修复：**STD-5-10**）。
+     *
+     * ⚠ **界面不许再读系统默认时区**（`ZoneId.systemDefault()` / `LocalDate.now()`）
+     *   ⇒ ⇒ 否则**界面与 ViewModel 各算各的** ⇒ ⇒ 跨时区时
+     *   「测于 HH:mm」与归属日可能**对不上**（⚠ D-138 明文要求「界面与 ViewModel 同一套时区口径」）。
+     * ⇒ ⇒ 偏移由 ViewModel 计算（[currentTzOffsetMinutes]）⇒ **界面只消费这一份**。
+     */
+    val tzOffsetMinutes: Int = currentLocalTzOffsetMinutes(),
+    /**
+     * ⚠⚠ **「今天」（按 [tzOffsetMinutes] 算）**（审查修复：**STD-5-10**）。
+     *
+     * ⚠ 空态与日期标签都要用它 ⇒ ⇒ 不许在界面里另算一份（⚠ 两份口径会打架）。
+     */
+    val today: LocalDate = localDateOfOffset(tzOffsetMinutes),
 )
 
 /**
@@ -230,6 +245,9 @@ class HealthViewModel(
             repo.history,
             storedHistory,
         ) { connection, snapshot, samples, history, stored ->
+            // ⚠⚠ **时区口径只有这一份**（审查修复：STD-5-10）
+            //   ⇒ ⇒ 界面与 ViewModel **同一套**（⚠ D-138 的要求）
+            val tzOffsetMinutes = currentTzOffsetMinutes()
             HealthUiState(
                 connection = connection,
                 snapshot = snapshot,
@@ -237,8 +255,15 @@ class HealthViewModel(
                 history = history,
                 storedHistory = stored,
                 // ⚠ **按天分组**（今天在前）：一次能拉回 6 天的数据 ⇒ 全画一张图会把今天压成细线
-                days = buildDayGroups(stored = stored, live = history),
+                // ⚠⚠ **归属日用同一份偏移**（审查修复：STD-5-10）
+                days = buildDayGroups(
+                    stored = stored,
+                    live = history,
+                    tzOffsetMinutes = tzOffsetMinutes,
+                ),
                 lastSampleAtMs = samples.values.maxOfOrNull { it.receivedAtMs },
+                // ⚠⚠ **时区口径只有这一份**（审查修复：STD-5-10）⇒ 界面不许再读系统默认时区
+                tzOffsetMinutes = tzOffsetMinutes,
             )
         }.stateIn(
             scope = viewModelScope,
@@ -347,5 +372,18 @@ class HealthViewModel(
  * ⚠ **边界**：真正需要确定性的地方（窗口两端 / 归属判定）都走 [HealthViewModel] 的**注入口**
  * ⇒ ⇒ 单测可以换偏移 ⇒ 结果确定。
  */
-private fun currentLocalTzOffsetMinutes(): Int =
+internal fun currentLocalTzOffsetMinutes(): Int =
     java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+
+/**
+ * **按给定偏移**算「今天的本地日期」（审查修复：**STD-5-10**）。
+ *
+ * ⚠⚠ **不许用 [LocalDate.now]**（⚠ 它读**系统默认时区** ⇒ 与 ViewModel 的偏移可能不一致
+ *   ⇒ ⇒ 界面与数据层**两套口径** ⇒ ⇒ 跨时区时归属日与显示时刻会错位）。
+ *
+ * @param tzOffsetMinutes 时区偏移（分钟；东八区 = `480`）。
+ */
+internal fun localDateOfOffset(tzOffsetMinutes: Int): LocalDate =
+    java.time.Instant.ofEpochMilli(System.currentTimeMillis())
+        .atOffset(java.time.ZoneOffset.ofTotalSeconds(tzOffsetMinutes * 60))
+        .toLocalDate()

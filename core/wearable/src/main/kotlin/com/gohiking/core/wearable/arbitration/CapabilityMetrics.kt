@@ -115,7 +115,7 @@ fun MetricClass.toHealthCapability(): HealthCapability? = when (this) {
  * ⚠ `DataSourceId.wire` 的四段是 `KIND|vendorId|deviceId|channel` ⇒ **channel 是第四段，不能漏**
  * （漏了 ⇒ 同一家设备的两种量会被并成同一个源 ⇒ 分组统计错乱）。
  *
- * 手机侧的通道见 `core:data` 的 `PhoneHealthSources`（"barometer" / "step-counter" / "gps"）。
+ * 手机侧的通道见 `core:wearable` 的 `PhoneHealthSources`（"barometer" / "step-counter" / "gps"）。
  */
 val MetricClass.deviceChannel: String? get() = when (this) {
     MetricClass.HEART_RATE -> "heart-rate"

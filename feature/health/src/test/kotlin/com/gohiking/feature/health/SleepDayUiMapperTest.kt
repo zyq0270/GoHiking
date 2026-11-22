@@ -136,7 +136,7 @@ class SleepDayUiMapperTest {
         assertEquals(
             "⚠ 两段觉的**全部段**都在（⚠ 画在一条时间轴上）",
             listOf(nightFallMs, nightWakeMs, napFallMs, napWakeMs),
-            model!!.segments.flatMap { listOf(it.startMs, it.endMs) },
+            requireNotNull(model).segments.flatMap { listOf(it.startMs, it.endMs) },
         )
         assertEquals(
             "⚠ 总时长 = 夜间觉 + 补觉（⚠ 各分量互不重叠 ⇒ 之和 = 并集）",
@@ -159,7 +159,7 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         val domain = sleepTimelineDomainOf(model.segments, model.fallAsleepAtMs, model.wakeUpAtMs)
         assertNotNull("⚠ 有段 ⇒ 有域", domain)
@@ -208,7 +208,7 @@ class SleepDayUiMapperTest {
         )
 
         assertNotNull("⚠⚠ 夜间觉（开始于 D-1）必须归 D（⚠ 证明不是按归属日过滤）", model)
-        assertEquals("⚠ 醒来 = 07:05(D)", nightWakeMs, model!!.wakeUpAtMs)
+        assertEquals("⚠ 醒来 = 07:05(D)", nightWakeMs, requireNotNull(model).wakeUpAtMs)
         assertEquals("⚠ 入睡 = 23:10(D-1)", nightFallMs, model.fallAsleepAtMs)
     }
 
@@ -237,7 +237,7 @@ class SleepDayUiMapperTest {
         assertEquals(
             "⚠⚠ 重叠区归**深睡**那一侧（⚠ 「无阶段」= 最低档 ⇒ 让位）",
             SleepStage.DEEP,
-            model!!.stageAt(bFallMs),
+            requireNotNull(model).stageAt(bFallMs),
         )
         assertNull(
             "⚠ 非重叠的那头原样保留（⚠ 源 A 的那截仍是无阶段）",
@@ -263,7 +263,7 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         // ⚠ 两个重叠的源 ⇒ 融合后的**并集** = [22:00(D-1), 07:00(D)]（⚠ 重叠区只算一次）
         val overlapUnionMs = bWakeMs - aFallMs
@@ -309,7 +309,7 @@ class SleepDayUiMapperTest {
         assertEquals(
             "⚠ 不冲突 ⇒ **两源的段都在**（⚠ 一段都不许丢）",
             listOf(nightFallMs, nightWakeMs, napFallMs, napWakeMs),
-            model!!.segments.flatMap { listOf(it.startMs, it.endMs) },
+            requireNotNull(model).segments.flatMap { listOf(it.startMs, it.endMs) },
         )
         assertEquals(
             "⚠ 不冲突 ⇒ 总时长 = **两源之和**",
@@ -336,7 +336,7 @@ class SleepDayUiMapperTest {
             records = listOf(record(segments = listOf(segment(nightFallMs, nightWakeMs)))),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         model.segments.forEach { segment ->
             assertNull("⚠ 没有阶段必须原样为 null（绝不编成浅睡）", segment.stage)
@@ -363,7 +363,7 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         assertEquals(
             listOf(SleepStage.DEEP, SleepStage.LIGHT, SleepStage.REM, SleepStage.AWAKE),
@@ -389,7 +389,7 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         assertEquals(
             "⚠ 部分有阶段 ⇒ 覆盖度 = PARTIAL（界面要说「部分时段未提供阶段」）",
@@ -399,15 +399,15 @@ class SleepDayUiMapperTest {
     }
 
     @Test
-    fun `阶段枚举四档全覆盖且原样透传`() {
+    fun `阶段枚举五档全覆盖且原样透传`() {
         // ⚠⚠⚥ **领域枚举** = 界面的枚举（⚠ **只有一份** ⇒ 没有映射 ⇒ 不可能写错）
         assertEquals(
-            "⚠ 阶段就四档（深睡 / 浅睡 / 快速眼动 / 清醒）",
-            4,
+            "⚠ 阶段就五档（深睡 / 浅睡 / 快速眼动 / 清醒 / 睡眠中）",
+            5,
             SleepStage.entries.size,
         )
         assertEquals(
-            "⚠ 四档就是图例与纵轴顺序的那四档（⚠ 一份枚举 ⇒ 天然一致）",
+            "⚠ 五档就是图例与纵轴顺序的那五档（⚠ 一份枚举 ⇒ 天然一致）",
             SleepStage.entries.toSet(),
             SLEEP_STAGE_LEGEND_ORDER.toSet(),
         )
@@ -418,7 +418,7 @@ class SleepDayUiMapperTest {
                 ),
                 day = day,
                 tzOffsetMinutesNow = tzOffsetMinutes,
-            )!!
+            ).let { requireNotNull(it) }
             assertEquals(
                 "⚠ 阶段原样透传（绝不重映射）",
                 stage,
@@ -446,10 +446,57 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
         assertEquals(
             "⚠ 渲染本地时刻用**拥有窗口首段的那个夜**的偏移（⚠ 历史不被改时区篡改）",
+            480,
+            model.tzOffsetMinutes ?: -1,
+        )
+    }
+
+    /**
+     * ⚠⚠ **审查修复：SPC-5-09** —— **两端各用自己所属那一夜的偏移**。
+     *
+     * ⚠⚠ **为什么不能一律用页级偏移**：一天里可能有「夜间觉」与「白天补觉」两段
+     *   ⇒ ⇒ 两段**可能来自不同的夜**（⚠ 甚至不同的时区偏移）
+     *   ⇒ ⇒ 共用一份偏移 ⇒ **其中一段的本地时刻会错**。
+     *
+     * ⚠ 本例：夜间觉（偏移 480）+ 白天补觉（偏移 60）
+     *   ⇒ ⇒ **入睡**属于夜间觉 ⇒ 480；**醒来**属于补觉 ⇒ 60
+     *   ⇒ ⇒ 而页级偏移仍是「拥有窗口首段的那个夜」= 480 ⇒ **三个值各不相同** ⇒ 钉死。
+     */
+    @Test
+    fun `入睡与醒来各用自己所属那一夜的偏移`() {
+        val model = sleepDayUiModelOfWindow(
+            records = listOf(
+                record(
+                    segments = listOf(segment(nightFallMs, nightWakeMs)),
+                    localDate = previousDay,
+                    tzOffsetMinutes = 480,
+                ),
+                record(
+                    segments = listOf(segment(napFallMs, napWakeMs)),
+                    sourceId = "WEARABLE|ring|ring-1|sleep",
+                    tzOffsetMinutes = 60,
+                ),
+            ),
+            day = day,
+            tzOffsetMinutesNow = tzOffsetMinutes,
+        ).let { requireNotNull(it) }
+
+        assertEquals(
+            "入睡属于夜间觉 ⇒ 用夜间觉那一夜的偏移",
+            480,
+            model.fallAsleepTzOffsetMinutes ?: -1,
+        )
+        assertEquals(
+            "醒来属于白天补觉 ⇒ 用补觉那一夜的偏移",
+            60,
+            model.wakeUpTzOffsetMinutes ?: -1,
+        )
+        assertEquals(
+            "页级偏移仍是「拥有窗口首段的那个夜」",
             480,
             model.tzOffsetMinutes ?: -1,
         )
@@ -486,10 +533,10 @@ class SleepDayUiMapperTest {
             ),
             day = day,
             tzOffsetMinutesNow = tzOffsetMinutes,
-        )!!
+        ).let { requireNotNull(it) }
 
-        val fallAsleepLocal = Instant.ofEpochMilli(model.fallAsleepAtMs!!).atZone(tz).toLocalDateTime()
-        val wakeUpLocal = Instant.ofEpochMilli(model.wakeUpAtMs!!).atZone(tz).toLocalDateTime()
+        val fallAsleepLocal = Instant.ofEpochMilli(requireNotNull(model.fallAsleepAtMs)).atZone(tz).toLocalDateTime()
+        val wakeUpLocal = Instant.ofEpochMilli(requireNotNull(model.wakeUpAtMs)).atZone(tz).toLocalDateTime()
         assertEquals(
             "⚠ 用那一晚的偏移 ⇒ 入睡是当地 23:10",
             LocalDateTime.of(2026, 11, 19, 23, 10),

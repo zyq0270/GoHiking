@@ -71,7 +71,7 @@ class HealthChartCumulativeTest {
 
         val points = cumulativeChartSeriesOf(samples, halfHour)
 
-        assertEquals(listOf(25.0, 73.0, 107.0), points.filter { it.value != null }.map { it.value!! })
+        assertEquals(listOf(25.0, 73.0, 107.0), points.filter { it.value != null }.map { requireNotNull(it.value) })
     }
 
     @Test
@@ -82,8 +82,8 @@ class HealthChartCumulativeTest {
             windowRow(t0 + 2 * halfHour, 34.0),
         )
 
-        val total = dayTotalOf(samples)!!
-        val last = cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(samples))
+        val last = requireNotNull(cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value)
 
         // ⚠⚠ **逐位相等**（不是「约等于」）⇒ 界面上同一个数出现两处必须完全一样
         assertEquals(total, last, 0.0)
@@ -99,8 +99,8 @@ class HealthChartCumulativeTest {
             windowRow(t0 + 3 * halfHour, 8.57),
         )
 
-        val total = dayTotalOf(samples)!!
-        val last = cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(samples))
+        val last = requireNotNull(cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value)
 
         assertEquals(total, last, 0.0)
         assertEquals(15.53, total, 1e-9)
@@ -121,8 +121,8 @@ class HealthChartCumulativeTest {
         assertNull(points[1].value)
         assertNull(points[2].value)
         // ⚠ 断口之后的累计**继续**（累计只认「已经发生的增量」）
-        assertEquals(25.0, points[0].value!!, 1e-9)
-        assertEquals(59.0, points[3].value!!, 1e-9)
+        assertEquals(25.0, requireNotNull(points[0].value), 1e-9)
+        assertEquals(59.0, requireNotNull(points[3].value), 1e-9)
         assertEquals("缺测处断线 ⇒ 两段", 2, points.splitAtGaps().size)
     }
 
@@ -137,8 +137,8 @@ class HealthChartCumulativeTest {
             windowRow(t0 + 2 * halfHour, 34.0, sourceId = "FUSED|fused||median"),
         )
 
-        val total = dayTotalOf(samples)!!
-        val last = cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(samples))
+        val last = requireNotNull(cumulativeChartSeriesOf(samples, halfHour).last { it.value != null }.value)
 
         assertEquals("三个窗口各一行 ⇒ 全部计入", 107.0, total, 0.0)
         assertEquals(total, last, 0.0)
@@ -174,8 +174,8 @@ class HealthChartCumulativeTest {
 
         val points = cumulativeChartSeriesOf(samples, halfHour)
 
-        assertEquals(listOf(25.0, 59.0), points.filter { it.value != null }.map { it.value!! })
-        assertEquals(59.0, dayTotalOf(samples)!!, 1e-9)
+        assertEquals(listOf(25.0, 59.0), points.filter { it.value != null }.map { requireNotNull(it.value) })
+        assertEquals(59.0, requireNotNull(dayTotalOf(samples)), 1e-9)
     }
 
     // ------------------------------------------------------------------ 按指标分口径
@@ -198,12 +198,12 @@ class HealthChartCumulativeTest {
 
         assertEquals(
             listOf(25.0, 73.0, 107.0),
-            stepsBundle.points.filter { it.value != null }.map { it.value!! },
+            stepsBundle.points.filter { it.value != null }.map { requireNotNull(it.value) },
         )
         // ⚠ 率值类**不累计** ⇒ 还是窗口均值
         assertEquals(
             listOf(76.0, 80.0, 72.0),
-            heartRateBundle.points.filter { it.value != null }.map { it.value!! },
+            heartRateBundle.points.filter { it.value != null }.map { requireNotNull(it.value) },
         )
     }
 

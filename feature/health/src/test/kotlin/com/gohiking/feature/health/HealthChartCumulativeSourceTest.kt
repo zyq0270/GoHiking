@@ -165,7 +165,7 @@ class HealthChartCumulativeSourceTest {
 
     @Test
     fun `同一窗口两个来源 只取最新落库那条 合计不双倍`() {
-        val total = dayTotalOf(sameWindowTwoSources)!!
+        val total = requireNotNull(dayTotalOf(sameWindowTwoSources))
 
         // ⚠⚠ **不是两行之和**（301.0 + 150.5 = 451.5）⇒ 同一个窗口**只算一行**
         assertEquals(150.5, total, 0.0)
@@ -179,9 +179,9 @@ class HealthChartCumulativeSourceTest {
 
     @Test
     fun `同一窗口两个来源 曲线末点也是那一条 不是两行之和`() {
-        val total = dayTotalOf(sameWindowTwoSources)!!
+        val total = requireNotNull(dayTotalOf(sameWindowTwoSources))
         val points = chartSourceCumulativePointsOf(sameWindowTwoSources, halfHour)
-        val last = points.last { it.value != null }.value!!
+        val last = requireNotNull(points.last { it.value != null }.value)
 
         assertEquals(total, last, 0.0)
         assertNotEquals("⚠⚠ 曲线末点也不能是双倍", 451.5, last, 0.0)
@@ -204,7 +204,7 @@ class HealthChartCumulativeSourceTest {
 
     @Test
     fun `上午只有手表行的窗口 照常计入 合计是上午加下午`() {
-        val total = dayTotalOf(mixedDay)!!
+        val total = requireNotNull(dayTotalOf(mixedDay))
 
         // ⚠⚠ **上午的手表行不丢**（真机：116 而不是 58）
         assertEquals(366.5, total, 0.0)
@@ -219,10 +219,10 @@ class HealthChartCumulativeSourceTest {
 
     @Test
     fun `累计曲线末点等于当天合计 逐位相等`() {
-        val total = dayTotalOf(mixedDay)!!
+        val total = requireNotNull(dayTotalOf(mixedDay))
         val last = chartSourceCumulativePointsOf(mixedDay, halfHour)
             .last { it.value != null }
-            .value!!
+            .value.let { requireNotNull(it) }
 
         // ⚠⚠ **逐位相等**（不是「约等于」）⇒ 界面上同一个数出现两处必须完全一样
         assertEquals(total, last, 0.0)
@@ -249,8 +249,8 @@ class HealthChartCumulativeSourceTest {
             ),
         )
 
-        val total = dayTotalOf(rows)!!
-        val last = chartSourceCumulativePointsOf(rows, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(rows))
+        val last = requireNotNull(chartSourceCumulativePointsOf(rows, halfHour).last { it.value != null }.value)
 
         assertEquals(total, last, 0.0)
         assertEquals(15.53, total, 1e-9)
@@ -281,10 +281,10 @@ class HealthChartCumulativeSourceTest {
     fun `累计值本身跨源连续 上午累加到下午`() {
         val points = chartSourceCumulativePointsOf(mixedDay, halfHour)
 
-        assertEquals(50.0, points.first { it.value != null }.value!!, 0.0)
-        assertEquals(116.0, points.first { it.timestampMs == at(hm(9, 30)) }.value!!, 0.0)
-        assertEquals(266.5, points.first { it.timestampMs == at(hm(15, 0)) }.value!!, 0.0)
-        assertEquals(366.5, points.last { it.value != null }.value!!, 0.0)
+        assertEquals(50.0, requireNotNull(points.first { it.value != null }.value), 0.0)
+        assertEquals(116.0, requireNotNull(points.first { it.timestampMs == at(hm(9, 30)) }.value), 0.0)
+        assertEquals(266.5, requireNotNull(points.first { it.timestampMs == at(hm(15, 0)) }.value), 0.0)
+        assertEquals(366.5, requireNotNull(points.last { it.value != null }.value), 0.0)
     }
 
     // ————————————————————————————————————————————————————————————————————————————
@@ -424,8 +424,8 @@ class HealthChartCumulativeSourceTest {
             assertEquals("第 ${index + 1} 个累计值", expected, values[index], 1e-9)
         }
         // ⚠⚠ 但「旧行为的末点」与「现在的末点」必须**逐位相等**（加法顺序不变）
-        assertEquals(oldBehaviour, points.last { it.value != null }.value!!, 0.0)
-        assertEquals(oldBehaviour, dayTotalOf(rows)!!, 0.0)
+        assertEquals(oldBehaviour, requireNotNull(points.last { it.value != null }.value), 0.0)
+        assertEquals(oldBehaviour, requireNotNull(dayTotalOf(rows)), 0.0)
         assertEquals("只有一个来源", setOf(watchSourceId), points.map { it.sourceId }.toSet())
     }
 
@@ -544,7 +544,7 @@ class HealthChartCumulativeSourceTest {
     @Test
     fun `步长与口径层一致 网格不错位`() {
         // ⚠ 步长 = 该天该指标落库行里「占多数」的窗口长度（见 chartStepMsOf）
-        val stepMs = chartStepMsOf(mixedDay)!!
+        val stepMs = requireNotNull(chartStepMsOf(mixedDay))
 
         assertEquals(halfHour, stepMs)
 
@@ -587,13 +587,13 @@ class HealthChartCumulativeSourceTest {
         assertNotEquals(
             "⚠⚠ 必须计入上午那批行（只算生效来源会得到 250.5）",
             effectiveOnlySum,
-            dayTotalOf(mixedDay)!!,
+            requireNotNull(dayTotalOf(mixedDay)),
             0.0,
         )
         assertNotEquals(
             "⚠⚠ 曲线末点也必须计入上午那批行",
             effectiveOnlySum,
-            chartSourceCumulativePointsOf(mixedDay, halfHour).last { it.value != null }.value!!,
+            requireNotNull(chartSourceCumulativePointsOf(mixedDay, halfHour).last { it.value != null }.value),
             0.0,
         )
     }

@@ -147,7 +147,7 @@ class HealthEffectiveSourceTest {
 
     @Test
     fun `当天合计按每个窗口选一行 上午的旧来源行照常计入`() {
-        val total = dayTotalOf(mixedSources)!!
+        val total = requireNotNull(dayTotalOf(mixedSources))
 
         assertEquals(
             "⚠⚠ 每个窗口各选一行 ⇒ 五个窗口**全都**计入（上午的手表行不丢）",
@@ -171,7 +171,7 @@ class HealthEffectiveSourceTest {
                 rawRow(atMs = at(hm(9, 0)), value = 1000.0),
                 rawRow(atMs = at(hm(9, 1)), value = 1500.0),
             ),
-        )!!
+        ).let { requireNotNull(it) }
 
         assertEquals(selectedSum, total, 0.0)
     }
@@ -193,12 +193,12 @@ class HealthEffectiveSourceTest {
 
     @Test
     fun `累计曲线末点等于当天合计 逐位相等`() {
-        val total = dayTotalOf(mixedSources)!!
+        val total = requireNotNull(dayTotalOf(mixedSources))
         // ⚠⚠ 口径层（`cumulativeChartSeriesOf`）= 画布层那条累计曲线的**数据来源**
         //   ⇒ 画布层怎么切段都不影响「末点 = 合计」这个不变量。
         val last = cumulativeChartSeriesOf(mixedSources, halfHour)
             .last { it.value != null }
-            .value!!
+            .value.let { requireNotNull(it) }
 
         // ⚠⚠ **逐位相等**（不是「约等于」）⇒ 界面上同一个数出现两处必须完全一样
         assertEquals(total, last, 0.0)
@@ -236,8 +236,8 @@ class HealthEffectiveSourceTest {
         )
         // ⚠⚠ 末点 = 行上那个「当天合计」
         assertEquals(
-            dayTotalOf(mixedSources)!!,
-            points.last { it.value != null }.value!!,
+            requireNotNull(dayTotalOf(mixedSources)),
+            requireNotNull(points.last { it.value != null }.value),
             0.0,
         )
     }
@@ -279,10 +279,10 @@ class HealthEffectiveSourceTest {
         assertEquals(
             "单来源时必须与旧行为**逐位相等**（加法顺序不变）",
             oldBehaviour,
-            dayTotalOf(rows)!!,
+            requireNotNull(dayTotalOf(rows)),
             0.0,
         )
-        assertEquals(15.53, dayTotalOf(rows)!!, 1e-9)
+        assertEquals(15.53, requireNotNull(dayTotalOf(rows)), 1e-9)
     }
 
     @Test
@@ -294,8 +294,8 @@ class HealthEffectiveSourceTest {
             windowRow(atMs = at(hm(12, 30)), value = 8.57),
         )
 
-        val total = dayTotalOf(rows)!!
-        val last = chartSourceCumulativePointsOf(rows, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(rows))
+        val last = requireNotNull(chartSourceCumulativePointsOf(rows, halfHour).last { it.value != null }.value)
 
         assertEquals(total, last, 0.0)
     }
@@ -368,7 +368,7 @@ class HealthEffectiveSourceTest {
         //   ⇒ 上面的「当天合计按每个窗口选一行」等断言**全部失败** ⇒ 改坏了立刻被抓住。
         val earliestSourceTotal = 25.0 + 48.0
 
-        val total = dayTotalOf(mixedSources)!!
+        val total = requireNotNull(dayTotalOf(mixedSources))
 
         assertNotEquals(
             "⚠⚠ 必须计入全部被选中的窗口（只算最早那批会得到 73）",
@@ -379,7 +379,7 @@ class HealthEffectiveSourceTest {
         assertNotEquals(
             "⚠⚠ 必须计入全部被选中的窗口（只算最早那批会得到 73）",
             earliestSourceTotal,
-            cumulativeChartSeriesOf(mixedSources, halfHour).last { it.value != null }.value!!,
+            requireNotNull(cumulativeChartSeriesOf(mixedSources, halfHour).last { it.value != null }.value),
             0.0,
         )
         assertNotEquals(

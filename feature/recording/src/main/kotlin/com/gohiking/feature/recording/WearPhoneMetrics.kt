@@ -7,7 +7,7 @@ import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.data.recording.SessionState
 import com.gohiking.core.designsystem.component.wear.WearMetricEntry
 import com.gohiking.core.designsystem.component.wear.WearPhoneChannel
-import com.gohiking.core.designsystem.component.wear.altitudeSourceChannel
+import com.gohiking.core.designsystem.component.wear.altitudeSourceChannelOrNull
 import com.gohiking.core.designsystem.component.wear.unitRes
 import com.gohiking.core.designsystem.component.wear.wearPhoneSourceId
 import com.gohiking.core.designsystem.component.wear.wearSourceLabel
@@ -54,10 +54,12 @@ import com.gohiking.core.wearable.arbitration.MetricClass
 @Composable
 fun phoneMetricEntries(
     active: SessionState.Active?,
-    altitudeSource: AltitudeSource,
+    altitudeSource: AltitudeSource?,
 ): List<WearMetricEntry> {
+    // ⚠⚠ **来源可空**（审查修复：STD-7-08）⇒ 「还没标定」⇒ **没有来源 id、没有来源名**
+    //   ⇒ ⇒ 界面**不显示来源**（⚠ **不猜**：猜 = 来源说谎，比数值本身更糟）
     val altitudeSourceId = remember(altitudeSource) {
-        wearPhoneSourceId(altitudeSourceChannel(altitudeSource))
+        altitudeSourceChannelOrNull(altitudeSource)?.let { wearPhoneSourceId(it) }
     }
     // ⚠ 手机步数链：只有「真的在报」的那几级才配当候选（UNAVAILABLE ⇒ 手机没有步数源）。
     val stepChannel = when (active?.stepWire) {
@@ -72,7 +74,7 @@ fun phoneMetricEntries(
     val stepSourceId = remember(stepChannel) { stepChannel?.let { wearPhoneSourceId(it) } }
     val gpsSourceId = remember { wearPhoneSourceId(WearPhoneChannel.GPS) }
     val barometerSourceId = remember { wearPhoneSourceId(WearPhoneChannel.BAROMETER) }
-    val altitudeLabel = wearSourceLabel(altitudeSourceId, null)
+    val altitudeLabel = altitudeSourceId?.let { wearSourceLabel(it, null) }
     val stepLabel = stepSourceId?.let { wearSourceLabel(it, null) }
     val gpsSource = wearSourceLabel(gpsSourceId, null)
     val stepsUnit = MetricClass.STEPS.unitRes()?.let { stringResource(it) }

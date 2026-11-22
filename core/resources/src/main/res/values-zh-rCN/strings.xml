@@ -870,6 +870,12 @@
     <string name="wear_privacy_collect">采集健康数据</string>
     <string name="wear_privacy_collect_desc">关闭后不再连接手环、戒指或手表，也不会采集心率和血氧。</string>
     <string name="wear_privacy_collect_desc_off">当前已关闭，不会连接任何设备。</string>
+    <string name="wear_privacy_collect_granularity">采集频率档位</string>
+    <string name="wear_account_id_title">华为账号 ID</string>
+    <string name="wear_account_id_hint">填写华为运动健康里显示的账号 ID</string>
+    <string name="wear_account_id_invalid">这个账号 ID 看起来不合法</string>
+    <string name="wear_privacy_collect_granularity_1m">每 1 分钟（更细，更耗电）</string>
+    <string name="wear_privacy_collect_granularity_30m">每 30 分钟（更省电）</string>
     <string name="wear_privacy_retention">保存到运动记录</string>
     <string name="wear_privacy_retention_desc">记录时把心率、血氧等设备数据写进这次运动记录，之后能在记录详情里查看，并随记录一起导出。关掉后只在 App 打开时显示，不保存。</string>
     <string name="wear_privacy_retention_desc_off">当前已关闭，设备数据不会写进运动记录。</string>
@@ -963,6 +969,7 @@
     <string name="health_sleep_stage_light">浅睡</string>
     <string name="health_sleep_stage_rem">快速眼动</string>
     <string name="health_sleep_stage_awake">清醒</string>
+    <string name="health_sleep_stage_asleep">睡眠（深浅未分）</string>
     <string name="health_sleep_stage_unavailable_suffix">（不可得）</string>
     <string name="health_sleep_stage_locally_computed">阶段为本机自算</string>
     <string name="health_sleep_stage_note_none">未提供阶段</string>

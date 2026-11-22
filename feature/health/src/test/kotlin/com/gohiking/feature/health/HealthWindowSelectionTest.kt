@@ -133,7 +133,7 @@ class HealthWindowSelectionTest {
             fusedSourceId,
             merged.single().sourceId,
         )
-        assertEquals(150.5, merged.single().value!!, 0.0)
+        assertEquals(150.5, requireNotNull(merged.single().value), 0.0)
     }
 
     @Test
@@ -145,7 +145,7 @@ class HealthWindowSelectionTest {
         )
 
         assertEquals(1, merged.size)
-        assertEquals("窗口行必须活下来", 301.0, merged.single().value!!, 0.0)
+        assertEquals("窗口行必须活下来", 301.0, requireNotNull(merged.single().value), 0.0)
     }
 
     // ——————————————————————————————— ② 每个窗口只留一行 ———————————————————————————————
@@ -161,7 +161,7 @@ class HealthWindowSelectionTest {
 
     @Test
     fun `同一个窗口不双倍 合计不是两行之和`() {
-        val total = dayTotalOf(sameWindowTwoSources)!!
+        val total = requireNotNull(dayTotalOf(sameWindowTwoSources))
 
         assertEquals("只算一行", 150.5, total, 0.0)
         assertNotEquals(
@@ -195,7 +195,7 @@ class HealthWindowSelectionTest {
         assertEquals(
             "⚠⚠ 上午的手表行**不许**被丢掉（所有者最在意的点）",
             174.0,
-            dayTotalOf(rows)!!,
+            requireNotNull(dayTotalOf(rows)),
             0.0,
         )
     }
@@ -231,7 +231,7 @@ class HealthWindowSelectionTest {
             ),
         )
 
-        assertEquals("⚠⚠ 原始行是会话累计值 ⇒ 一律不参与", 116.0, total!!, 0.0)
+        assertEquals("⚠⚠ 原始行是会话累计值 ⇒ 一律不参与", 116.0, requireNotNull(total), 0.0)
     }
 
     @Test
@@ -264,7 +264,7 @@ class HealthWindowSelectionTest {
 
         assertEquals("无值的那行不参与 ⇒ 只剩有值的那一行", 1, selected.size)
         assertEquals(watchSourceId, selected.single().sourceId)
-        assertEquals(25.0, dayTotalOf(rows)!!, 0.0)
+        assertEquals(25.0, requireNotNull(dayTotalOf(rows)), 0.0)
     }
 
     @Test
@@ -277,7 +277,7 @@ class HealthWindowSelectionTest {
         )
 
         assertEquals(listOf(25.0, 34.0), selectedWindowRowsOf(rows).map { it.delta })
-        assertEquals(59.0, dayTotalOf(rows)!!, 1e-9)
+        assertEquals(59.0, requireNotNull(dayTotalOf(rows)), 1e-9)
     }
 
     // ——————————————————————————————— ⑥ 顺序 ———————————————————————————————
@@ -311,8 +311,8 @@ class HealthWindowSelectionTest {
             windowRow(atMs = at(hm(12, 30)), value = 8.57),
         )
 
-        val total = dayTotalOf(rows)!!
-        val last = cumulativeChartSeriesOf(rows, halfHour).last { it.value != null }.value!!
+        val total = requireNotNull(dayTotalOf(rows))
+        val last = requireNotNull(cumulativeChartSeriesOf(rows, halfHour).last { it.value != null }.value)
 
         assertEquals(total, last, 0.0)
         assertEquals(15.53, total, 1e-9)
@@ -433,7 +433,7 @@ class HealthWindowSelectionTest {
         assertEquals(
             "单来源时必须与旧行为**逐位相等**（加法顺序不变）",
             oldBehaviour,
-            dayTotalOf(rows)!!,
+            requireNotNull(dayTotalOf(rows)),
             0.0,
         )
         assertEquals(4, selectedWindowRowsOf(rows).size)
@@ -456,7 +456,7 @@ class HealthWindowSelectionTest {
             ),
         )
 
-        val total = dayTotalOf(rows)!!
+        val total = requireNotNull(dayTotalOf(rows))
 
         assertNotEquals(
             "⚠ 绝不能只算「生效来源」那批行（真机看到的 58 就是这么来的）",

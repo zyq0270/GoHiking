@@ -132,7 +132,7 @@ class HealthChartStepTest {
             windowed(t0 + 90 * 60_000L, 60_000L, 76.0),
         )
 
-        val step = chartStepMsOf(samples)!!
+        val step = requireNotNull(chartStepMsOf(samples))
         assertEquals(30 * 60_000L, step)
         val series = buildChartSeries(samples, step)
         val segments = series.splitAtGaps()
@@ -148,7 +148,7 @@ class HealthChartStepTest {
         )
 
         // ⚠ **正确步长**（= 落库窗口）⇒ 三个点连成**一条线**
-        val right = buildChartSeries(samples, chartStepMsOf(samples)!!)
+        val right = buildChartSeries(samples, requireNotNull(chartStepMsOf(samples)))
         assertEquals(3, right.size)
         assertEquals(1, right.splitAtGaps().size)
 

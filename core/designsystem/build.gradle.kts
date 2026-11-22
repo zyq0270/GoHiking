@@ -44,7 +44,7 @@ dependencies {
     // `PhoneHealthSources`（数据层拼来源标识的地方）⇒ 设计系统**不再抄第二份字面量**，
     // 改为**直接引用**它（`const val` ⇒ 编译期内联 ⇒ 运行期不产生依赖）。
     // ⚠ 依赖方向无环：`:core:data` 不依赖 `:core:designsystem`。
-    implementation(project(":core:data"))
+
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

@@ -872,6 +872,12 @@
     <string name="wear_privacy_collect">Collect health data</string>
     <string name="wear_privacy_collect_desc">When this is off, GoHiking stops connecting to your band, ring or watch and collects no heart rate or blood oxygen.</string>
     <string name="wear_privacy_collect_desc_off">Currently off. No device is connected.</string>
+    <string name="wear_privacy_collect_granularity">Collection frequency</string>
+    <string name="wear_account_id_title">Huawei account ID</string>
+    <string name="wear_account_id_hint">Enter the account ID shown in Huawei Health</string>
+    <string name="wear_account_id_invalid">That account ID does not look valid</string>
+    <string name="wear_privacy_collect_granularity_1m">Every 1 minute (more detail, more battery)</string>
+    <string name="wear_privacy_collect_granularity_30m">Every 30 minutes (longer battery life)</string>
     <string name="wear_privacy_retention">Save to hike</string>
     <string name="wear_privacy_retention_desc">While recording, write heart rate, blood oxygen and other device data into this hike so you can review it in the trip details and export it with the trip. Turn this off to see the data only while the app is open, without saving it.</string>
     <string name="wear_privacy_retention_desc_off">Currently off. Device data is not written into hike records.</string>
@@ -965,6 +971,7 @@
     <string name="health_sleep_stage_light">Light</string>
     <string name="health_sleep_stage_rem">REM</string>
     <string name="health_sleep_stage_awake">Awake</string>
+    <string name="health_sleep_stage_asleep">Sleep (depth unknown)</string>
     <string name="health_sleep_stage_unavailable_suffix"> (not available)</string>
     <string name="health_sleep_stage_locally_computed">Stages computed locally</string>
     <string name="health_sleep_stage_note_none">Stage data not provided</string>

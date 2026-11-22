@@ -53,7 +53,7 @@ class HealthRealDataChartTest {
     private val halfHour = 30 * oneMinute
 
     /** 推不出窗口长度时的兜底步长（与界面同一套：1 分钟）。 */
-    private val FALLBACK_STEP_MS = oneMinute
+    private val fallbackStepMs = oneMinute
 
     /** 距零点的分钟数 → 毫秒。 */
     private fun at(minuteOfDay: Int): Long = dayStart + minuteOfDay * oneMinute
@@ -269,7 +269,7 @@ class HealthRealDataChartTest {
     ): HealthChartBundle {
         val samples = group.samples[capability].orEmpty()
         // ⚠ 与界面同一套兜底：推不出窗口长度 ⇒ 按分钟兜底（老版本留下的原始行）
-        val stepMs = chartStepMsOf(samples) ?: FALLBACK_STEP_MS
+        val stepMs = chartStepMsOf(samples) ?: fallbackStepMs
         return buildChartBundle(samples = samples, metric = metric, stepMs = stepMs)
     }
 
@@ -289,7 +289,7 @@ class HealthRealDataChartTest {
 
         val total = dayTotalOf(group.samples.getValue(HealthCapability.STEPS))
 
-        assertEquals(527.0, total!!, 1e-9)
+        assertEquals(527.0, requireNotNull(total), 1e-9)
     }
 
     @Test
@@ -306,7 +306,7 @@ class HealthRealDataChartTest {
         assertEquals(
             "当天合计必须还是 527（不被实时分钟行顶成别的数）",
             527.0,
-            dayTotalOf(steps)!!,
+            requireNotNull(dayTotalOf(steps)),
             1e-9,
         )
     }
@@ -330,11 +330,11 @@ class HealthRealDataChartTest {
         val group = dayGroup(includeWindowStarts = false)
 
         val bundle = bundleOf(group, HealthCapability.STEPS, MetricClass.STEPS)
-        val total = dayTotalOf(group.samples.getValue(HealthCapability.STEPS))!!
+        val total = requireNotNull(dayTotalOf(group.samples.getValue(HealthCapability.STEPS)))
 
         // ⚠⚠ 界面内部必须自洽：同一个数在两处出现必须**逐位相等**
-        assertEquals(total, bundle.points.last { it.value != null }.value!!, 0.0)
-        assertEquals(527.0, bundle.points.last { it.value != null }.value!!, 1e-9)
+        assertEquals(total, requireNotNull(bundle.points.last { it.value != null }.value), 0.0)
+        assertEquals(527.0, requireNotNull(bundle.points.last { it.value != null }.value), 1e-9)
     }
 
     @Test
@@ -342,7 +342,7 @@ class HealthRealDataChartTest {
         val group = dayGroup(includeWindowStarts = false)
 
         val bundle = bundleOf(group, HealthCapability.STEPS, MetricClass.STEPS)
-        val values = bundle.points.filter { it.value != null }.map { it.value!! }
+        val values = bundle.points.filter { it.value != null }.map { requireNotNull(it.value) }
 
         // ⚠ 25 → 73 → 107 → 135 → 251 → 516 → 527（**累计**）
         //   ⇒ 若画的是「每窗口增量」⇒ 会是 25 / 48 / 34 / 28 / 116 / 265 / 11
@@ -384,7 +384,7 @@ class HealthRealDataChartTest {
         val group = dayGroup(includeWindowStarts = false)
 
         val bundle = bundleOf(group, HealthCapability.HEART_RATE, MetricClass.HEART_RATE)
-        val values = bundle.points.filter { it.value != null }.map { it.value!! }
+        val values = bundle.points.filter { it.value != null }.map { requireNotNull(it.value) }
 
         // ⚠ 率值类**不累计** ⇒ 最后一点 = 最后一个窗口的**均值**（76.9），不是累加和
         assertEquals(76.9, values.last(), 1e-9)
@@ -401,8 +401,8 @@ class HealthRealDataChartTest {
         val distance = bundleOf(group, HealthCapability.DISTANCE, MetricClass.DISTANCE)
         val calories = bundleOf(group, HealthCapability.CALORIES, MetricClass.CALORIES)
 
-        assertEquals(417.0, distance.points.last { it.value != null }.value!!, 1e-9)
-        assertEquals(26.78, calories.points.last { it.value != null }.value!!, 1e-9)
+        assertEquals(417.0, requireNotNull(distance.points.last { it.value != null }.value), 1e-9)
+        assertEquals(26.78, requireNotNull(calories.points.last { it.value != null }.value), 1e-9)
         assertEquals(7, distance.valuePointCount)
         assertEquals(7, calories.valuePointCount)
     }
@@ -420,7 +420,7 @@ class HealthRealDataChartTest {
 
         // ⚠⚠ 行上写「527 步」、曲线最后一点也必须是 527 ⇒ 同一个数，两处相等
         assertEquals("527", steps.value)
-        assertEquals(527.0, bundle.points.last { it.value != null }.value!!, 1e-9)
+        assertEquals(527.0, requireNotNull(bundle.points.last { it.value != null }.value), 1e-9)
     }
 
     @Test
@@ -431,11 +431,11 @@ class HealthRealDataChartTest {
         val bundle = bundleOf(group, HealthCapability.STEPS, MetricClass.STEPS)
 
         // ⚠ 75 行老原始行（会话累计值 1000~1074）**一条都不许**进合计 / 进曲线
-        assertEquals(527.0, dayTotalOf(steps)!!, 1e-9)
+        assertEquals(527.0, requireNotNull(dayTotalOf(steps)), 1e-9)
         assertEquals(7, bundle.fedRowCount)
         assertTrue(
             "曲线里不许出现会话累计值",
-            bundle.points.none { it.value != null && it.value!! > 1000.0 },
+            bundle.points.none { it.value != null && requireNotNull(it.value) > 1000.0 },
         )
     }
 

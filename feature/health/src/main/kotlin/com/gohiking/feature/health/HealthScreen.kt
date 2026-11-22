@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -177,7 +178,11 @@ private fun HealthContent(
     val pagerScope = rememberCoroutineScope()
     // ⚠⚠ 审查修复：SPC-5-01 「空的今天」分组（⚠ 一天数据都没有时用）
     //   ⇒ PRD §6.11.6 ① / D-109 ②：没有数据的项默认收起（折叠行……**不是不列**）
-    val emptyTodayGroup = remember { HealthDayGroup(day = LocalDate.now(), samples = emptyMap()) }
+    // ⚠⚠ **「今天」按 ViewModel 给的偏移算**（审查修复：STD-5-10）
+    //   ⇒ ⇒ 界面**不读系统默认时区** ⇒ ⇒ 与归属日 /「测于 HH:mm」**同一套口径**
+    val emptyTodayGroup = remember(state.today) {
+        HealthDayGroup(day = state.today, samples = emptyMap())
+    }
 
     Column(
         modifier = modifier
@@ -194,6 +199,8 @@ private fun HealthContent(
                 days = days,
                 currentPage = pagerState.currentPage,
                 onSelect = { page -> pagerScope.launch { pagerState.scrollToPage(page) } },
+                // ⚠⚠ **时区口径只有这一份**（审查修复：STD-5-10）
+                tzOffsetMinutes = state.tzOffsetMinutes,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
         }
@@ -209,6 +216,7 @@ private fun HealthContent(
             DayPage(
                 group = days.getOrNull(page) ?: emptyTodayGroup,
                 display = display,
+                tzOffsetMinutes = state.tzOffsetMinutes,
                 // ⚠⚠ **「当前选中日期」就是这一页的日期** ⇒ 睡眠按它取那一夜
                 //   （⚠ 不猜、不另存一份「选中日期」状态 ⇒ 页面与数据天然对齐）。
                 sleepFor = viewModel::sleepFor,
@@ -313,6 +321,10 @@ private fun DateSelector(
     days: List<HealthDayGroup>,
     currentPage: Int,
     onSelect: (Int) -> Unit,
+    /**
+     * ⚠⚠ **时区偏移（分钟）**（审查修复：**STD-5-10**）⇒ 「今天 / 昨天」按它算。
+     */
+    tzOffsetMinutes: Int,
     modifier: Modifier = Modifier,
 ): Unit {
     LazyRow(
@@ -323,7 +335,7 @@ private fun DateSelector(
         items(days.size) { index ->
             val day = days[index].day
             val selected = index == currentPage
-            val label = dayLabelOf(day)
+            val label = dayLabelOf(day, tzOffsetMinutes)
             val spoken = dayLabelSpokenOf(day)
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -354,8 +366,10 @@ private fun DateSelector(
 
 /** 日期的**短标签**（今天 / 昨天 / M月d日）。 */
 @Composable
-private fun dayLabelOf(day: LocalDate): String {
-    val today = LocalDate.now()
+private fun dayLabelOf(day: LocalDate, tzOffsetMinutes: Int): String {
+    // ⚠⚠ **「今天」按 ViewModel 给的偏移算**（审查修复：STD-5-10）
+    //   ⇒ ⇒ 界面**不读系统默认时区** ⇒ ⇒ 与归属日**同一套口径**
+    val today = localDateOfOffset(tzOffsetMinutes)
     return when (ChronoUnit.DAYS.between(day, today)) {
         0L -> stringResource(CoreR.string.health_day_today)
         1L -> stringResource(CoreR.string.health_day_yesterday)
@@ -387,6 +401,12 @@ private fun dayLabelSpokenOf(day: LocalDate): String =
 private fun DayPage(
     group: HealthDayGroup,
     display: MetricDisplay,
+    /**
+     * ⚠⚠ **时区偏移（分钟）**（审查修复：**STD-5-10**）。
+     *
+     * ⚠ 界面**不读系统默认时区** ⇒ ⇒ 与 ViewModel / 归属日**同一套口径**。
+     */
+    tzOffsetMinutes: Int,
     sleepFor: (LocalDate) -> Flow<SleepDayUiModel?>,
     contentPadding: PaddingValues,
     refreshing: Boolean,
@@ -408,12 +428,12 @@ private fun DayPage(
     //   ⚠⚠⚠ **「测于 HH:mm」必须保留** —— 那是**测量时刻**（不是来源）
     //   ⇒ 用户才知道「心率 73」是**什么时候**测的（按需查询型设备取到的可能是历史读数）。
     val dayDisplay = display.copy(
-        heartRateDetail = if (heartRateAtMs != null) measuredAtText(heartRateAtMs) else null,
-        spo2Detail = if (spo2AtMs != null) measuredAtText(spo2AtMs) else null,
-        stepsDetail = if (stepsAtMs != null) measuredAtText(stepsAtMs) else null,
+        heartRateDetail = if (heartRateAtMs != null) measuredAtText(heartRateAtMs, tzOffsetMinutes) else null,
+        spo2Detail = if (spo2AtMs != null) measuredAtText(spo2AtMs, tzOffsetMinutes) else null,
+        stepsDetail = if (stepsAtMs != null) measuredAtText(stepsAtMs, tzOffsetMinutes) else null,
         // ⚠ 活动距离 / 活动卡路里**同款**（此前这两项漏了 ⇒ 行上没有「测于 HH:mm」）
-        distanceDetail = if (distanceAtMs != null) measuredAtText(distanceAtMs) else null,
-        caloriesDetail = if (caloriesAtMs != null) measuredAtText(caloriesAtMs) else null,
+        distanceDetail = if (distanceAtMs != null) measuredAtText(distanceAtMs, tzOffsetMinutes) else null,
+        caloriesDetail = if (caloriesAtMs != null) measuredAtText(caloriesAtMs, tzOffsetMinutes) else null,
     )
     // ⚠⚠⚠ **睡眠：按「当前这一页的日期」取那一夜**（⚠ 归属日 = 页面那一天的日期）
     //   ⇒ ⚠ 流要 **remember**（⚠ 每次重组都新建流 ⇒ 收集会被反复重启 ⇒ 白查数据库）。
@@ -427,8 +447,18 @@ private fun DayPage(
     val sleepDurationText = sleepModel?.totalSleepDurationMs?.let {
         sleepDurationTextOf(it, sleepHoursLabel, sleepMinutesLabel)
     }
-    val entries = remember(group, dayDisplay, sleepDurationText) {
-        buildDayEntries(group = group, display = dayDisplay, sleepDurationText = sleepDurationText)
+    // ⚠⚠ **审查修复：SPC-5-02** —— 睡眠也是**快照类数据** ⇒ 必须标**测量时刻**
+    //   （PRD §6.11.7 ④「保留『测于 HH:mm』」）⇒ 睡眠那一行的副信息 = **醒来时刻**。
+    // ⚠⚠ **拿不到确切时刻 ⇒ 给 null**（界面按「无数据」处理）⇒ **绝不编造一个时刻**
+    //   （红线：数据不编造）。
+    val sleepDetail = sleepModel?.wakeUpAtMs?.let { measuredAtText(it, tzOffsetMinutes) }
+    val entries = remember(group, dayDisplay, sleepDurationText, sleepDetail) {
+        buildDayEntries(
+            group = group,
+            display = dayDisplay,
+            sleepDurationText = sleepDurationText,
+            sleepDetail = sleepDetail,
+        )
     }
     // ⚠ **该天的曲线**（按指标预先算好）。
     //   ⚠ 必须在**组合体里**算：`LazyColumn` 的 item 构造 lambda 不是组合上下文 ⇒ 不能在里面 `remember`。
@@ -700,9 +730,11 @@ private fun DayPage(
  * ⚠ 用**手机本地时区**显示（表侧时钟在关联收尾里被我们对过 ⇒ 两边时间轴可对齐）。
  */
 @Composable
-private fun measuredAtText(atMs: Long): String {
+private fun measuredAtText(atMs: Long, tzOffsetMinutes: Int): String {
+    // ⚠⚠ **按 ViewModel 给的偏移**显示（审查修复：STD-5-10）
+    //   ⇒ ⇒ 不读系统默认时区 ⇒ ⇒ 与归属日**同一套口径**（⚠ D-138 的要求）
     val timeText = TIME_FORMAT.format(
-        Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()),
+        Instant.ofEpochMilli(atMs).atOffset(ZoneOffset.ofTotalSeconds(tzOffsetMinutes * 60)),
     )
     return stringResource(CoreR.string.health_measured_at, timeText)
 }

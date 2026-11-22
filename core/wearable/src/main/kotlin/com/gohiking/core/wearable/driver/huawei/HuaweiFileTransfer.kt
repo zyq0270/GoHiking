@@ -267,7 +267,7 @@ object HuaweiFileTransfer {
      * ⭐⭐ **service 44 一族的命令序列**（`0x2C01` 打头）。
      *
      * ```
-     * 0x2C01 取文件（通用文件请求）→ 0x0A03 查文件信息
+     * 0x2C01 取文件（通用文件请求）→ 0x0A02 取传输参数 → 0x0A03 查文件信息
      *   → 循环 0x0A04（请求块）→ 收 0x0A05（分片）→ 0x0A06 传输结束
      * ```
      *
@@ -278,9 +278,16 @@ object HuaweiFileTransfer {
      *   ⇒ ⇒ **不臆造命令号** ⇒ ⇒ 块阶段**沿用已确证的 service 10 命令**；
      * - ⇒ ⇒ 若真机显示 `0x2C01` 之后 service 44 有自己的命令号
      *   ⇒ ⇒ **再登记新命令字**（⚠ **别在生产里猜**）。
+     *
+     * ## ⚠⚠ **这张表必须与「实际发送的顺序」逐字一致**（审查修复：SPC-1-02 / D-149）
+     *
+     * ⚠ 它是**日志里那一行流程**的来源（[commandSequenceLabel]）⇒ 声明与实发不一致
+     *   ⇒ ⇒ 真机日志会**骗人**（「日志说没发 `0x0A02`，实际发了」）
+     *   ⇒ ⇒ **表格 = 实发顺序**（`0x2C01` 之后**确实**先发 `0x0A02` 取传输参数）。
      */
     val COMMON_FILE_COMMAND_SEQUENCE: List<Int> = listOf(
         COMMAND_COMMON_FILE_GET,
+        COMMAND_GET_TRANSFER_PARAM,
         COMMAND_QUERY_FILE_INFO,
         COMMAND_REQUEST_BLOCK,
         COMMAND_FILE_BLOCK,
@@ -568,6 +575,50 @@ object HuaweiFileTransfer {
      * ⇒ ⇒ **只如实标注冲突**，等所有者裁定后再改这一行。
      */
     const val FILE_NAME_COMMAND_ENABLED_DEFAULT: Boolean = false
+
+    /**
+     * ⭐⭐ **「service 44 一族」在生产要不要用** —— **开关的默认值 = 关**（审查修复：**D-149**）。
+     *
+     * ## ⚠⚠ **为什么默认关**（而不是「`0x0131` 的新协议位为真就自动切」）
+     *
+     * ⚠ **service 44 整族只确证了 `0x2C01` 这一条命令**
+     *   （探针只探了它的 5 个**载荷**变体 ⇒ **块阶段的命令号从未探过**）
+     *   ⇒ ⇒ 若自动切族 ⇒ 生产会发出「**service 44 首命令 + service 10 后续命令**」的
+     *   **混族序列** ⇒ ⇒ 表侧大概率不认 ⇒ ⇒ **睡眠文件取不到**（且真机已读到
+     *   `flags=0x0e ⇒ newFile=true` ⇒ **这条路径就是生产默认路径** ⇒ 风险是「必现」的）。
+     *
+     * ⚠ **「未确证能力默认关」是本仓一贯口径**
+     *   （探针默认关 [FILE_TRANSFER_PROBE_ENABLED_DEFAULT]、「文件名命令」默认关
+     *   [FILE_NAME_COMMAND_ENABLED_DEFAULT]）⇒ ⇒ service 44 也照此办理。
+     *
+     * ⚠ **要打开就显式打开**（构造参数 [HuaweiHealthDriver.fileProtocol44Enabled]）
+     *   ⇒ ⇒ 单测能钉住两条分支、真机确认后再开。
+     */
+    const val FILE_PROTOCOL_44_ENABLED_DEFAULT: Boolean = false
+
+    /**
+     * ⭐⭐ **生产取文件走哪一族**（**纯函数** ⇒ 可 JVM 单测钉死）。
+     *
+     * ## ⚠⚠ **规则：service 44 只在「显式打开」时用**
+     *
+     * | 新睡眠文件协议位 | service 44 开关 | 结果 |
+     * |---|---|---|
+     * | false | 任意 | **service 10**（默认） |
+     * | true | **false**（默认） | **service 10** |
+     * | true | true | **service 44** |
+     *
+     * ⚠⚠ **为什么「新协议位为真」也不能自动切**（审查修复：**D-149**）：
+     *   service 44 整族只确证了 `0x2C01` ⇒ 切过去会发「service 44 首命令 + service 10 后续命令」
+     *   的**混族序列** ⇒ 表侧大概率不认 ⇒ **睡眠文件取不到**。
+     */
+    fun fileProtocolFamilyToUse(
+        supportsNewFileProtocol: Boolean,
+        service44Enabled: Boolean = FILE_PROTOCOL_44_ENABLED_DEFAULT,
+    ): HuaweiFileProtocolFamily = if (supportsNewFileProtocol && service44Enabled) {
+        HuaweiFileProtocolFamily.SERVICE_44
+    } else {
+        DEFAULT_FILE_PROTOCOL_FAMILY
+    }
 
     /**
      * ⭐ **正式流程的命令序列**（按开关 **+ 按命令族**）。

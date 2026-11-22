@@ -356,7 +356,21 @@ internal class HuaweiFakeChannel(
         const val DEVICE_AUTH_ID =
             "172767E303601339D98F48979C1977DFCE600434A5A5E3F6D2A37CC3A67EA877"
 
-        val DEFAULT_PIN_CODE: ByteArray = "123456".toByteArray(Charsets.US_ASCII)
+        /**
+         * **表侧的 pin code**（⚠ **3 个二进制字节**，⚠ **不是** ASCII 数字串）。
+         *
+         * ⚠⚠ **审查修复：SPC-2-08** —— 原值是 ASCII `"123456"`
+         *   ⇒ ⇒ 它的十六进制 `"313233343536"` **不含 a-f**
+         *   ⇒ ⇒ **大写与小写完全相同** ⇒ ⇒ 「大小写两种都试」这条逻辑**测不到**
+         *   ⇒ ⇒ 把它缩成「只试大写」**也不会红**。
+         * ⚠ **真机实测**：pin 是**每会话随机的 3 个二进制字节**（两轮分别是 `11 15 05`、`46 85 10`）
+         *   ⇒ ⇒ 十六进制**约 83% 的概率含 a-f** ⇒ ⇒ **大写 / 小写会得出完全不同的 SHA-256**。
+         * ⇒ 这里取一组**含 a-f 的** 3 字节 **`AB 0F 46`**（hex = `"ab0f46"` ⇒ 含 `a` / `b` / `f`
+         *   ⇒ 大写 `"AB0F46"` **真的不同**）。
+         * ⚠ 这组值是**为测大小写变体特意挑的**（⚠ 真机那两组 `11 15 05` / `46 85 10`
+         *   的 hex **恰好都不含 a-f** ⇒ 用它们**测不到**大小写分支）。
+         */
+        val DEFAULT_PIN_CODE: ByteArray = HuaweiCaptureVectors.hex("AB0F46")
 
         val PIN_IV: ByteArray = ByteArray(16) { it.toByte() }
 
