@@ -257,6 +257,12 @@ jobs:
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
       - name: detekt (with type resolution)
         run: ./gradlew detektMain --continue
+      # ⚠⚠ 审查修复：STD-4-03 —— **测试源集也要扫**。
+      #   ⚠ `detekt.yml` 与 DEV §1.2 都声明「**清空 detekt 默认的『排除测试树』⇒ 测试树同样禁 `!!`**」
+      #   ⇒ ⇒ 此前 CI 只跑 `detektMain` ⇒ **测试树零覆盖** ⇒ 那句声明是**空头承诺**。
+      #   ⇒ ⇒ `detektTest` 覆盖各变体的测试源集（unit test + android test）。
+      - name: detekt (test sources)
+        run: ./gradlew detektTest --continue
       - name: ktlint
         run: ./gradlew ktlintCheck --continue
       - name: Upload detekt report
