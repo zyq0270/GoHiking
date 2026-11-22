@@ -33,6 +33,18 @@ sealed interface SessionState {
         val pausedAtMs: Long?, // PAUSED 时的暂停起点
         val pointCount: Int,
         val currentAltitudeM: Double? = null, // AltitudeFuser 滤波输出；null → UI「—」
+        /**
+         * **海拔的来源**（wire 名：`BAROMETER_FUSED` / `GPS_ONLY` / `MANUAL_CALIBRATED`）。
+         *
+         * ⚠⚠ **审查修复：STD-7-08** —— 此前**界面**按「本机有没有气压计」**自己猜**来源
+         *   ⇒ ⇒ **可能说谎**（气压计在、但 GPS 在用 ⇒ 界面仍写「气压融合」）
+         *   ⇒ ⇒ 与本仓自订红线「**来源说谎了（比数值本身更糟）**」相悖。
+         * ⇒ ⇒ 改由**数据层算出来**（`AltitudeFuser.source`）**如实发布**。
+         *
+         * ⚠ **null = 还没标定**（`AltitudeFuser.source` 在标定完成前是 `null` ⇒ PRD 4.4 降级链）
+         *   ⇒ ⇒ 界面据此显示「来源未知」，**不猜**（⚠ 猜 = 编数据）。
+         */
+        val altitudeSource: String? = null,
         val stepCount: Int = -1, // 计步；-1 = 不可用（四级降级）
         // SENSOR_COUNTER / SENSOR_DETECTOR / ACCEL_ALGORITHM / WEARABLE / MANUAL / UNAVAILABLE
         val stepWire: String = "UNAVAILABLE",

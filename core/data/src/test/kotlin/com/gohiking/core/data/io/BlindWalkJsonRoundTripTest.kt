@@ -82,7 +82,7 @@ class BlindWalkJsonRoundTripTest {
         val bundle = importBack(export("GCJ-02"))
         val bw = bundle.blindWalk
         assertNotNull("盲步信息必须被还原", bw)
-        assertEquals(blind.tripId, bw!!.tripId)
+        assertEquals(blind.tripId, requireNotNull(bw).tripId)
         assertEquals(blind.targetLat, bw.targetLat, 1e-9)
         assertEquals(blind.targetLng, bw.targetLng, 1e-9)
         assertEquals(blind.targetLabel, bw.targetLabel)
@@ -103,7 +103,7 @@ class BlindWalkJsonRoundTripTest {
         val bw = bundle.blindWalk
         assertNotNull(bw)
         // 导出转 WGS-84、导入转回 GCJ-02 → 与原值一致（误差在 1e-6 度内）
-        assertEquals(blind.targetLat, bw!!.targetLat, 1e-6)
+        assertEquals(blind.targetLat, requireNotNull(bw).targetLat, 1e-6)
         assertEquals(blind.targetLng, bw.targetLng, 1e-6)
         assertEquals(blind.startLat, bw.startLat, 1e-6)
         assertEquals(blind.startLng, bw.startLng, 1e-6)

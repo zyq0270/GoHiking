@@ -1,5 +1,6 @@
 package com.gohiking.core.data.repository
 
+import com.gohiking.core.wearable.arbitration.MetricClass
 import com.gohiking.core.wearable.arbitration.SampleSource
 import com.gohiking.core.wearable.domain.DeviceConnectionState
 import com.gohiking.core.wearable.domain.DeviceReason
@@ -409,6 +410,23 @@ data class HealthSnapshot(
     val spo2AtMs: Long? = null,
     /** 电量的测量时刻（同 [heartRateAtMs]）。 */
     val batteryAtMs: Long? = null,
+    /**
+     * **手机侧派生量的来源**（⚠ 审查修复：**SPC-7-10**）。
+     *
+     * ⚠⚠ **为什么要有这一组**（PRD `F-WEAR-39` ⑤「**必须显示『当前生效源』**」）：
+     *   仲裁页逐行列出指标 ⇒ **气压 / 海拔 / 爬升 / 配速 / 速度 / 步数** 这些**手机侧**的项
+     *   也在其中 ⇒ ⇒ 用户要能一眼看出「**这个数是谁给的**」
+     *   ⇒ ⇒ 此前这些项**一律没有来源**（⇒ 用户看不到 ⇒ 缺口）。
+     *
+     * ⚠ **来源按「本机硬件 / 链路确实存在」给**（⚠ **不编**）：
+     * - 气压 ⇒ **本机有气压计**才有（`FEATURE_SENSOR_BAROMETER`）；
+     * - 海拔 / 爬升 ⇒ 有气压计 ⇒ 气压融合；没有 ⇒ 纯 GPS；
+     * - 配速 / 速度 ⇒ 本机 GPS；
+     * - 步数 ⇒ 本机计步器。
+     *
+     * ⚠ `sourceName` 留 `null`（⇒ 界面按 `sourceId` 本地化显示 ⇒ **core 层不写死中文**）。
+     */
+    val phoneSources: Map<MetricClass, SampleSource> = emptyMap(),
 )
 
 /**

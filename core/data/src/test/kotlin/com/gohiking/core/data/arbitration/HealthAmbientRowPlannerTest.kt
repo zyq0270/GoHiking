@@ -76,12 +76,12 @@ class HealthAmbientRowPlannerTest {
         assertNotNull("windowStartMs 不能为空", row.windowStartMs)
         assertNotNull("windowEndMs 不能为空", row.windowEndMs)
         assertNotNull("sampleCount 不能为空", row.sampleCount)
-        assertEquals(t0, row.windowStartMs!!)
-        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, row.windowEndMs!!)
-        assertEquals(2, row.sampleCount!!)
+        assertEquals(t0, requireNotNull(row.windowStartMs))
+        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, requireNotNull(row.windowEndMs))
+        assertEquals(2, requireNotNull(row.sampleCount))
         // ⚠ 均值窗口才有最高 / 最低
-        assertEquals(70.0, row.minValue!!, 1e-9)
-        assertEquals(80.0, row.maxValue!!, 1e-9)
+        assertEquals(70.0, requireNotNull(row.minValue), 1e-9)
+        assertEquals(80.0, requireNotNull(row.maxValue), 1e-9)
         // ⚠ 时间戳 = 窗口起点（按天分组靠它）
         assertEquals(t0, row.timestamp)
         // ⚠ 常态行：不挂行程
@@ -140,11 +140,11 @@ class HealthAmbientRowPlannerTest {
 
         // ⚠⚠ **2 行**（两个窗口），**不是 61 行**（样本数）
         assertEquals(2, rows.size)
-        assertEquals(t0, rows[0].windowStartMs!!)
-        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, rows[1].windowStartMs!!)
+        assertEquals(t0, requireNotNull(rows[0].windowStartMs))
+        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, requireNotNull(rows[1].windowStartMs))
         // ⚠ 窗口内样本条数 = 30 / 30
-        assertEquals(30, rows[0].sampleCount!!)
-        assertEquals(30, rows[1].sampleCount!!)
+        assertEquals(30, requireNotNull(rows[0].sampleCount))
+        assertEquals(30, requireNotNull(rows[1].sampleCount))
         // ⚠ 行数 ≠ 样本数（这条断言是本测试存在的理由）
         assertTrue("行数必须是窗口数，不是样本数", rows.size < 61)
     }
@@ -166,8 +166,11 @@ class HealthAmbientRowPlannerTest {
 
         // ⚠ 前 4 个窗口已定稿（最后 1 个还没结束 ⇒ 不落库）
         assertEquals(4, rows.size)
-        assertEquals(Granularity.ONE_MINUTE.windowMs, rows[0].windowEndMs!! - rows[0].windowStartMs!!)
-        assertEquals(1, rows[0].sampleCount!!)
+        assertEquals(
+            Granularity.ONE_MINUTE.windowMs,
+            requireNotNull(rows[0].windowEndMs) - requireNotNull(rows[0].windowStartMs),
+        )
+        assertEquals(1, requireNotNull(rows[0].sampleCount))
     }
 
     // ------------------------------------------------------------------ 聚合语义
@@ -226,8 +229,8 @@ class HealthAmbientRowPlannerTest {
         planner.hr(70.0, at(7 * 60_000L))
         val row = planner.rows(planner.hr(80.0, at(30 * 60_000L))).single()
 
-        assertEquals(t0, row.windowStartMs!!)
-        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, row.windowEndMs!!)
+        assertEquals(t0, requireNotNull(row.windowStartMs))
+        assertEquals(t0 + Granularity.THIRTY_MINUTES.windowMs, requireNotNull(row.windowEndMs))
     }
 
     // ------------------------------------------------------------------ 迟到样本
@@ -253,7 +256,10 @@ class HealthAmbientRowPlannerTest {
         val planner = planner()
         planner.hr(70.0, at(0))
         val row = planner.rows(planner.hr(80.0, at(1_800_000))).single()
-        assertEquals(Granularity.THIRTY_MINUTES.windowMs, row.windowEndMs!! - row.windowStartMs!!)
+        assertEquals(
+            Granularity.THIRTY_MINUTES.windowMs,
+            requireNotNull(row.windowEndMs) - requireNotNull(row.windowStartMs),
+        )
 
         // ⚠ 用户把颗粒度改成 1 分钟
         planner.applySettings(
@@ -265,8 +271,11 @@ class HealthAmbientRowPlannerTest {
         )
 
         // ⚠ **旧行不动**
-        assertEquals(Granularity.THIRTY_MINUTES.windowMs, row.windowEndMs!! - row.windowStartMs!!)
-        assertEquals(t0, row.windowStartMs!!)
+        assertEquals(
+            Granularity.THIRTY_MINUTES.windowMs,
+            requireNotNull(row.windowEndMs) - requireNotNull(row.windowStartMs),
+        )
+        assertEquals(t0, requireNotNull(row.windowStartMs))
         // ⚠ 新数据按新颗粒度走
         assertEquals(Granularity.ONE_MINUTE, planner.granularityOf(MetricClass.HEART_RATE))
     }
@@ -286,7 +295,7 @@ class HealthAmbientRowPlannerTest {
         assertEquals(values.single().windowStartMs, rows.single().windowStartMs)
         assertEquals(values.single().windowEndMs, rows.single().windowEndMs)
         assertEquals(values.single().sampleCount, rows.single().sampleCount)
-        assertEquals(values.single().value!!, rows.single().value, 1e-9)
+        assertEquals(requireNotNull(values.single().value), rows.single().value, 1e-9)
         // ⚠ 定稿值**不是**进行中
         assertTrue(!values.single().inProgress)
     }

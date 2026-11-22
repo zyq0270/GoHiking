@@ -148,8 +148,10 @@ class HealthAmbientPersistDedupTest {
  * **[HealthSampleDao] 的内存假实现**（只实现落库去重这一段）。
  *
  * ⚠ `insertIgnore` / `insertAllIgnore` **照抄生产语义**：`INSERT OR IGNORE` + 唯一索引
- *   `(capability, sourceId, windowStartMs)` ⇒ 撞键 ⇒ **不写**（返回 -1）。
+ *   `(tripId, capability, sourceId, windowStartMs)` ⇒ 撞键 ⇒ **不写**（返回 -1）。
  *   ⇒ ⇒ **老原始行**（`windowStartMs IS NULL`）**撞不了键** ⇒ **不挡路**。
+ *   ⚠⚠ **D-147：唯一键含归属域 `tripId`** ⇒ **行程行与常态行互不撞键**、
+ *   **不同行程之间也不撞键**（旧键不含归属域 ⇒ 会互相挡路 ⇒ 静默丢数据）。
  *   （真实 SQL 由 `:core:database` 的 Robolectric 测试用**真实 SQLite** 验。）
  */
 private class FakeHealthSampleDao : HealthSampleDao {
@@ -180,21 +182,23 @@ private class FakeHealthSampleDao : HealthSampleDao {
     override suspend fun insertAllIgnore(items: List<HealthSampleEntity>): List<Long> =
         items.map { insertIgnore(it) }
 
-    /** ⚠ **只认窗口行**（= 生产 SQL 的语义；老原始行**不算存在**）。 */
-    override suspend fun existsWindowAt(
+    /** ⚠ **只认常态窗口行**（= 生产 SQL 的语义；老原始行**不算存在**、行程行**不挡常态行**）。 */
+    override suspend fun existsAmbientWindowAt(
         capability: String,
         sourceId: String,
         windowStartMs: Long,
     ): Int = rows.count {
-        it.capability == capability &&
+        it.tripId == null &&
+            it.capability == capability &&
             it.sourceId == sourceId &&
             it.windowStartMs != null &&
             it.windowStartMs == windowStartMs
     }
 
-    /** ⚠ **唯一键** = (能力, 来源, 窗口起点)（只对窗口行生效）。 */
+    /** ⚠ **唯一键** = (归属域, 能力, 来源, 窗口起点)（只对窗口行生效）。 */
     private fun HealthSampleEntity.hitsWindowKeyOf(other: HealthSampleEntity): Boolean =
-        capability == other.capability &&
+        tripId == other.tripId &&
+            capability == other.capability &&
             sourceId == other.sourceId &&
             windowStartMs != null &&
             windowStartMs == other.windowStartMs

@@ -66,7 +66,7 @@ class WearDeviceCredentialTest {
 
         val credential = source.credentialOf(DEVICE_ID)
 
-        assertEquals(DEVICE_ID, credential!!.deviceId)
+        assertEquals(DEVICE_ID, requireNotNull(credential).deviceId)
         assertArrayEquals(hexToBytes(AUTH_CODE_HEX), credential.secret)
         // ⚠ **别的设备拿不到**（authCode 只对签发它的那台表有效）
         assertNull(source.credentialOf("other-device"))

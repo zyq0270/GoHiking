@@ -149,7 +149,7 @@ class SleepNightDaoReplaceTest {
         dao.replaceNight(night(), listOf(segment(startMs = 1_000L, endMs = 2_000L)))
         dao.replaceNight(night(), listOf(segment(startMs = 5_000L, endMs = 6_000L)))
 
-        val nightId = dao.nightByKey(src, 1_000L)!!.id
+        val nightId = requireNotNull(dao.nightByKey(src, 1_000L)).id
         val segments = dao.segmentsOf(listOf(nightId))
         assertEquals("只应剩第二份的一段", 1, segments.size)
         assertEquals(5_000L, segments.single().startMs)
@@ -469,6 +469,6 @@ class SleepNightDaoReplaceTest {
         dao.replaceNight(night(), listOf(segment()))
         val stored = dao.nightByKey(src, 1_000L)
         assertNotNull(stored)
-        assertEquals(480, stored!!.tzOffsetMinutes)
+        assertEquals(480, requireNotNull(stored).tzOffsetMinutes)
     }
 }

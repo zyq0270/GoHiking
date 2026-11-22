@@ -75,8 +75,8 @@ class TripJsonRoundTripTest {
         val parsed = IoParser.parse("t.json", export("WGS-84").toByteArray())
         val envelope = (parsed as ParsedFile.TripFile).envelope
         // 导出端 lat 已转换为 WGS-84（与库内 GCJ 值不同）
-        val row = envelope.trip.trackPoints!!.values[0]
-        val exportedLat = IoCodecs.rowDouble(row, 3)!!
+        val row = requireNotNull(envelope.trip.trackPoints).values[0]
+        val exportedLat = requireNotNull(IoCodecs.rowDouble(row, 3))
         assertTrue(kotlin.math.abs(exportedLat - 39.900) > 1e-4)
         // 导入端 wgs→gcj 回转，与原值近似（迭代逼近误差 < 1e-6 度）
         val bundle = ImportEngine(FakeSink()).toTripBundle(envelope)
@@ -87,7 +87,7 @@ class TripJsonRoundTripTest {
     @Test
     fun `trackPoints fields and segments roundtrip`() {
         val envelope = TripJsonExporter.export(trip, points, emptyList(), emptyList(), crs = "GCJ-02")
-        assertEquals(TrackPointsJson.DEFAULT_FIELDS, envelope.trip.trackPoints!!.fields)
+        assertEquals(TrackPointsJson.DEFAULT_FIELDS, requireNotNull(envelope.trip.trackPoints).fields)
         assertEquals(2, envelope.trip.segments.size) // 两个 segment
         assertEquals(2, envelope.trip.segments.first { it.index == 0 }.pointCount)
     }
@@ -106,12 +106,12 @@ class TripJsonRoundTripTest {
         val seg0 = bundle.points.filter { it.segmentIndex == 0 }
         assertTrue(seg0[0].distanceM == 0.0) // 首点 0
         val expect = IoCodecs.haversineM(39.900, 116.400, 39.901, 116.401)
-        assertEquals(expect, seg0[1].distanceM!!, expect * 1e-6)
+        assertEquals(expect, requireNotNull(seg0[1].distanceM), expect * 1e-6)
         val seg1 = bundle.points.filter { it.segmentIndex == 1 }
         // 新段首点沿用整程累计值（不为 0），且不与上段末点连线
-        assertEquals(seg0.last().distanceM!!, seg1[0].distanceM!!, 1e-9)
+        assertEquals(requireNotNull(seg0.last().distanceM), requireNotNull(seg1[0].distanceM), 1e-9)
         // 段内继续累加
-        assertTrue(seg1.last().distanceM!! >= seg1[0].distanceM!!)
+        assertTrue(requireNotNull(seg1.last().distanceM) >= requireNotNull(seg1[0].distanceM))
     }
 
     @Test
@@ -129,7 +129,7 @@ class TripJsonRoundTripTest {
             (IoParser.parse("t", text.toByteArray()) as ParsedFile.TripFile).envelope,
         )
         assertEquals("UNKNOWN", bundle.markers[0].type)
-        assertTrue(bundle.markers[0].extraJson!!.contains("\"rawType\":\"SOMETHING_NEW\""))
+        assertTrue(requireNotNull(bundle.markers[0].extraJson).contains("\"rawType\":\"SOMETHING_NEW\""))
     }
 
     @Test

@@ -386,6 +386,21 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
  *
  * ⚠ `DELETE` 的子查询若读的是**正在被改的同一张表**，SQLite 的行为**未定义**
  *   ⇒ ⇒ 先把「要保留的行 id」落进一张 **TEMP 表** ⇒ 再按 TEMP 表删 ⇒ 语义确定。
+ *
+ * ## ⚠⚠⚠ 本迁移的形状**不可再改**（审查修复：D-147 换索引只能走 **v12**）
+ *
+ * ⚠ **v11 可能已经装到真机上**（`GhDatabase` 的 KDoc 记着「v9 也已发布」，
+ *   真机调试装过 v9/v10/v11 的库）⇒ 改写本迁移 ⇒ **那些库不会重跑它**
+ *   ⇒ ⇒ Room 开库时的**索引集合校验**失败 ⇒ 运行期抛
+ *   "Migration didn't properly handle ..." ⇒ **App 启动即崩溃**；
+ *   ⇒ 而且 **11.json 是历史 schema 产物**（Room 只生成当前版本的）
+ *   ⇒ 改写后**无法再正确生成** ⇒ ⇒ **换索引必须新开版本** ⇒ 见 [MIGRATION_11_12]。
+ *
+ * ## ⚠⚠ **已知遗留：跨行程的同窗口行在 v11 那一步被删掉了**（不可回溯）
+ *
+ * ⚠ 本迁移的清重复**跨 `tripId`** 分组 ⇒ 升到 v11 的设备上
+ *   **另一条行程的同窗口行已经丢了** ⇒ v12 修不了（数据已删）⇒ 只能保证**此后不再丢**。
+ *   ⇒ ⚠ 升级前请**备份**（数据属于用户，PRD 9.5）。
  */
 val MIGRATION_10_11 = object : Migration(10, 11) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -420,6 +435,50 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
     }
 }
 
+/**
+ * **窗口行去重键换成「含归属域」的版本**（MIGRATION_11_12，Room v11 → v12；审查修复：**D-147**）：
+ * - 删掉**旧的全局唯一索引** `(capability, sourceId, windowStartMs)`；
+ * - 建**新的唯一索引** `(tripId, capability, sourceId, windowStartMs)`。
+ *
+ * ## ⚠⚠ 为什么单独开一个版本（而不是改写 v11）
+ *
+ * ⚠ **v11 的形状可能已经装到真机上** ⇒ 改写 v11 ⇒ **那些库不会重跑迁移**
+ *   ⇒ ⇒ Room 开库时的**索引集合校验**失败 ⇒ 运行期抛
+ *   "Migration didn't properly handle ..." ⇒ **App 启动即崩溃**；
+ *   ⇒ 而且 **11.json 是历史 schema 产物**（Room 只生成当前版本的）⇒ 改写后无法再正确生成
+ *   ⇒ ⇒ **换索引必须新开版本**。
+ *
+ * ## ⚠⚠ 为什么**不需要**再清一次重复行
+ *
+ * ⚠ 老 v11 的唯一索引 `(capability, sourceId, windowStartMs)` 是**全局**的
+ *   ⇒ 库里**不可能**有两行同 (能力, 来源, 窗口起点) ⇒ 新索引的键更细
+ *   ⇒ ⇒ **建新索引必然成功** ⇒ 不需要清重复。
+ * ⚠ 原始行（`windowStartMs IS NULL`）不参与任何唯一约束 ⇒ 不受影响。
+ *
+ * ## ⚠⚠ 换索引之后，两个域**互不挡路**（这才是本迁移的目的）
+ *
+ * ⚠ 旧键**不含归属域** ⇒ 记录期 1 分钟窗口与常态 30 分钟窗口在 **:00/:30 起点相同**、
+ *   来源串也相同 ⇒ 常态那半小时的聚合行被**静默丢弃**；
+ *   导入「保留两份」时只换 `tripId` ⇒ 副本整份健康数据撞键被**静默丢弃**。
+ *   ⇒ ⇒ 新键带 `tripId` ⇒ **行程行 / 常态行各自去重、互不挡路**。
+ *
+ * ## ⚠ 索引名 / 列序必须与 Room 导出的 **12.json** 逐字一致
+ *
+ * Room 的迁移校验会**逐项比对**索引（**名、列序、唯一性**）⇒ 差一个字符 ⇒ 升级即崩溃。
+ */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // ① 删掉**旧的全局唯一索引**（去重键不含归属域 ⇒ 跨域互相挡路 ⇒ 静默丢数据）
+        db.execSQL("DROP INDEX IF EXISTS `index_health_sample_capability_sourceId_windowStartMs`")
+        // ② 建**新的唯一索引**（键含归属域 `tripId`）⇒ 行程行 / 常态行各自去重、互不挡路
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                "`index_health_sample_tripId_capability_sourceId_windowStartMs` " +
+                "ON `health_sample` (`tripId`, `capability`, `sourceId`, `windowStartMs`)",
+        )
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -431,4 +490,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_8_9,
     MIGRATION_9_10,
     MIGRATION_10_11,
+    MIGRATION_11_12,
 )

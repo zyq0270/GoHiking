@@ -24,11 +24,15 @@ import com.gohiking.core.data.repository.ImmediateFetchOutcome
 import com.gohiking.core.data.repository.immediateFetchOutcomeOf
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.database.GhDatabase
+import android.content.pm.PackageManager
+import com.gohiking.core.wearable.arbitration.DataSourceId
 import com.gohiking.core.wearable.arbitration.DataSourceRef
 import com.gohiking.core.wearable.arbitration.GranularityScenario
 import com.gohiking.core.wearable.arbitration.GranularitySettings
 import com.gohiking.core.wearable.arbitration.MetricClass
+import com.gohiking.core.wearable.arbitration.PhoneHealthSources
 import com.gohiking.core.wearable.arbitration.SampleSource
+import com.gohiking.core.wearable.arbitration.SourceKind
 import com.gohiking.core.wearable.arbitration.dataSourceRefOf
 import com.gohiking.core.wearable.arbitration.resolveArbitrationConfig
 import com.gohiking.core.wearable.arbitration.toHealthCapability
@@ -101,11 +105,54 @@ class HealthRepositoryImpl @Inject constructor(
     private val _connection = MutableStateFlow(HealthConnection(DeviceConnectionState.IDLE))
     override val connection: StateFlow<HealthConnection> = _connection.asStateFlow()
 
-    private val _snapshot = MutableStateFlow(HealthSnapshot())
+    // ⚠ 审查修复：SPC-7-10 —— 手机侧派生量的来源**随快照一起发布**（⚠ 只随硬件变 ⇒ 静态）
+    private val _snapshot = MutableStateFlow(HealthSnapshot(phoneSources = phoneMetricSources()))
     override val snapshot: StateFlow<HealthSnapshot> = _snapshot.asStateFlow()
 
     private val _boundDevice = MutableStateFlow<BoundHealthDevice?>(null)
     override val boundDevice: StateFlow<BoundHealthDevice?> = _boundDevice.asStateFlow()
+
+    /**
+     * **手机侧派生量的来源**（⚠ 审查修复：**SPC-7-10**；PRD `F-WEAR-39` ⑤）。
+     *
+     * ⚠ **按「本机硬件 / 链路确实存在」给**（⚠ **不编来源**）：
+     * - 气压 ⇒ **本机有气压计**才有（`FEATURE_SENSOR_BAROMETER`）；
+     * - 海拔 / 爬升 ⇒ 有气压计 ⇒ 气压融合；没有 ⇒ 纯 GPS；
+     * - 配速 / 速度 ⇒ 本机 GPS；
+     * - 步数 ⇒ 本机计步器（⚠ 手机**总有**计步器 ⇒ 恒有这一项）。
+     *
+     * ⚠ `sourceName` 留 `null`（⇒ 界面按 `sourceId` 本地化 ⇒ core 层不写死中文）。
+     */
+    private fun phoneMetricSources(): Map<MetricClass, SampleSource> {
+        val out = LinkedHashMap<MetricClass, SampleSource>()
+        val hasBarometer = context.packageManager
+            .hasSystemFeature(PackageManager.FEATURE_SENSOR_BAROMETER)
+        if (hasBarometer) {
+            out[MetricClass.PRESSURE] = phoneSource(PhoneHealthSources.CHANNEL_BAROMETER)
+            // ⚠ 有气压计 ⇒ 海拔 / 爬升走**气压融合**（⚠ 与 `AltitudeFuser` 的降级链一致）
+            out[MetricClass.ALTITUDE] = phoneSource(PhoneHealthSources.CHANNEL_BAROMETER)
+            out[MetricClass.ASCENT] = phoneSource(PhoneHealthSources.CHANNEL_BAROMETER)
+        } else {
+            // ⚠ 没有气压计 ⇒ 海拔 / 爬升退化成**纯 GPS**
+            out[MetricClass.ALTITUDE] = phoneSource(PhoneHealthSources.CHANNEL_GPS)
+            out[MetricClass.ASCENT] = phoneSource(PhoneHealthSources.CHANNEL_GPS)
+        }
+        out[MetricClass.PACE] = phoneSource(PhoneHealthSources.CHANNEL_GPS)
+        out[MetricClass.SPEED] = phoneSource(PhoneHealthSources.CHANNEL_GPS)
+        out[MetricClass.STEPS] = phoneSource(PhoneHealthSources.CHANNEL_STEP_COUNTER)
+        return out
+    }
+
+    /** 手机侧某个通道的来源（⚠ 显示名留 `null` ⇒ 界面本地化）。 */
+    private fun phoneSource(channel: String): SampleSource = SampleSource(
+        sourceId = DataSourceId(
+            kind = SourceKind.PHONE_SENSOR,
+            vendorId = PhoneHealthSources.VENDOR_ID,
+            deviceId = null,
+            channel = channel,
+        ).wire,
+        sourceName = null,
+    )
 
     /** 原始样本流（落库用；[snapshot] 是给界面看的聚合值）。 */
     private val _samples = MutableSharedFlow<HealthSample>(extraBufferCapacity = 64)
@@ -260,8 +307,11 @@ class HealthRepositoryImpl @Inject constructor(
      *   ⇒ 由 [ambientPlanner] 按窗口聚合 ⇒ 每个窗口一行。
      * ⚠ **落库行不带行程**（`tripId = null`）⇒ 删行程不会动它（可空列不参与外键检查）。
      * ⚠ **聚合不跨源**（`F-WEAR-27`）⇒ 聚合器按 (指标 × 来源) 分桶 ⇒ 手机与设备互不混算。
-     * ⚠ **去重只在「窗口行」之间做**（PRD `F-WEAR-42` ⑤）：去重键 = (能力, 来源, **窗口起点**)，
+     * ⚠ **去重只在「窗口行」之间做**（PRD `F-WEAR-42` ⑤）：去重键 = (归属域, 能力, 来源, **窗口起点**)，
      *   且**只认窗口行** ⇒ **老原始行不挡路**（详见 [HealthSampleDao.insertWindowRowsIfAbsent]）。
+     *   ⚠⚠ **归属域 = `tripId`**（D-147）⇒ **常态行与行程行互不挡路**
+     *   （旧键不含归属域 ⇒ 记录期 1 分钟窗口与常态 30 分钟窗口在 :00/:30 起点相同
+     *   ⇒ 常态那半小时的聚合行被**静默丢弃**）。
      * ⚠ **一轮多行同事务写入**（审查修复：SPC-6-02）⇒ 中途失败不留半截数据。
      */
     private fun persistAmbientSample(sample: HealthSample) {
@@ -334,10 +384,11 @@ class HealthRepositoryImpl @Inject constructor(
                         )
                         // ⚠ **去重**：华为的分钟块每次重连都会把同一批历史再拉一遍
                         //   ⇒ 照落 ⇒ 同一条窗口被反复落库（库按重连次数线性膨胀）。
-                        //   ⚠ 不用唯一索引（实时推流设备同一秒可能来两条 ⇒ 唯一索引会丢数据）。
-                        //   ⚠ **去重键 = (能力, 来源, 窗口起点)** 且**只认窗口行**
+                        //   ⚠ **去重键 = (归属域, 能力, 来源, 窗口起点)** 且**只认窗口行**
                         //   ⇒ **老原始行（窗口列 NULL）不挡路**（PRD `F-WEAR-42` ⑤）
                         //   ⇒ 但**窗口行之间仍然去重**（重连重拉同一批历史不会重复落）。
+                        //   ⚠⚠ **归属域 = `tripId`（D-147）**：常态行（`tripId IS NULL`）走
+                        //   事务内先查后插，**与行程行互不挡路**（旧键不含归属域 ⇒ 会静默丢常态数据）。
                     }
                     // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`INSERT OR IGNORE` + 唯一索引）
                     //   ⇒ 一轮多行要么全落、要么全不落（中途失败不留半截数据）。
@@ -1220,7 +1271,7 @@ class HealthRepositoryImpl @Inject constructor(
         lastHeartRate = null
         lastSpo2 = null
         lastBattery = null
-        _snapshot.value = HealthSnapshot()
+        _snapshot.value = HealthSnapshot(phoneSources = phoneMetricSources())
     }
 
     /** 主动断开：停一切、作废旧代次（迟到的回调与重连协程全部失效）。 */

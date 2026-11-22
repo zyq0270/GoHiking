@@ -121,7 +121,7 @@ class IoFeatureV07Test {
                 ByteArrayInputStream(zipBytes), dir, maxBytesPerFile = 10,
             )
             assertTrue(restored.containsKey("m1"))
-            assertTrue(restored["m1"]!!.startsWith("file:")) // 可重建的 file URI
+            assertTrue(requireNotNull(restored["m1"]).startsWith("file:")) // 可重建的 file URI
             assertTrue(File(dir, "m1.jpg").exists())
             assertFalse(restored.containsKey("evil")) // 穿越条目被拒绝
             assertFalse(File(dir, "evil.jpg").exists())
@@ -137,7 +137,7 @@ class IoFeatureV07Test {
     @Test
     fun `media backup registers manifest entries and default path stays media free`() {
         val media = BackupBuilder.MediaEntry(
-            entryName = BackupBuilder.mediaEntryName("m1", "jpg")!!,
+            entryName = requireNotNull(BackupBuilder.mediaEntryName("m1", "jpg")),
             sizeBytes = 4,
             open = { ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)) },
         )
@@ -157,7 +157,7 @@ class IoFeatureV07Test {
             )
         }
         val contents = BackupReader.read(ByteArrayInputStream(out.toByteArray()))
-        val m = contents.manifest!!
+        val m = requireNotNull(contents.manifest)
         assertEquals(1, m.counts.mediaFiles)
         assertTrue(m.options.containsMedia)
         assertTrue("manifest 应以 checksums key 登记媒体条目清单", m.checksums.containsKey("media/m1.jpg"))

@@ -49,17 +49,17 @@ class HealthSummaryGroupingTest {
         // 按 sourceId 排序 ⇒ 手机源在前
         val phone = hr.sources[0]
         assertEquals("PHONE_SENSOR|phone||heart-rate", phone.sourceId)
-        assertEquals(60.0, phone.average!!, 1e-9)
+        assertEquals(60.0, requireNotNull(phone.average), 1e-9)
         assertEquals(1, phone.count)
 
         val device = hr.sources[1]
         assertEquals("WEARABLE|jring|ring-1|heart-rate", device.sourceId)
         assertEquals("指环 3 Pro", device.sourceName)
-        assertEquals(80.0, device.average!!, 1e-9)
-        assertEquals(82.0, device.max!!, 1e-9)
-        assertEquals(78.0, device.min!!, 1e-9)
+        assertEquals(80.0, requireNotNull(device.average), 1e-9)
+        assertEquals(82.0, requireNotNull(device.max), 1e-9)
+        assertEquals(78.0, requireNotNull(device.min), 1e-9)
         assertEquals(2, device.count)
-        assertEquals(3_000L, device.lastAtMs!!)
+        assertEquals(3_000L, requireNotNull(device.lastAtMs))
     }
 
     @Test

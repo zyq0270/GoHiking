@@ -42,12 +42,24 @@ import androidx.room.PrimaryKey
         Index(value = ["tripId", "timestamp"]),
         // 按来源分组统计走这条索引（tripId + capability + sourceId）
         Index(value = ["tripId", "capability", "sourceId"]),
-        // 审查修复：STD-6-02 窗口行去重键（能力 + 来源 + 窗口起点）**唯一**
-        // ⚠ 幂等落库的兜底：`INSERT OR IGNORE` 撞这条键 ⇒ 不写 ⇒ 同一窗口不会重复落
-        //   （原子 ⇒ 没有「先查后插」的竞态；PRD `F-WEAR-42` ⑤）。
+        // 审查修复：D-147 窗口行去重键**按域分治**（归属域 + 能力 + 来源 + 窗口起点）**唯一**
+        //
+        // ⚠⚠ **归属域 = `tripId`**（行程行 = 该行程 id；常态行 = NULL）⇒
+        //   **行程行之间**撞键 ⇒ 被这条唯一索引挡下 ⇒ 幂等落库（PRD `F-WEAR-42` ⑤）；
+        //   **常态行之间**撞键 ⇒ ⚠ **唯一索引不生效**（SQLite 的唯一索引视 NULL 互不相等）
+        //   ⇒ 常态行改由**事务内先查后插**去重（见 `HealthSampleDao.insertAmbientWindowRowsIfAbsent`）。
+        //
+        // ⚠⚠ **旧键 (能力, 来源, 窗口起点) 不含归属域 ⇒ 两个域互相挡路**（审查修复前的数据丢失根因）：
+        //   ① 行程行（记录期 1 分钟窗口）与常态行（常态 30 分钟窗口）在 **:00 / :30 起点相同**
+        //      ⇒ 常态那半小时的聚合行被**静默丢弃**；
+        //   ② 导入副本只改 `tripId`（`ImportEngine` 的 `reid`）⇒ 副本整份健康数据撞键被**静默丢弃**；
+        //   ③ 相邻两场记录的首窗口起点相同 ⇒ 后一场那行被**静默丢弃**；
+        //   ④ `MIGRATION_10_11` 的清重复**跨 tripId 分组** ⇒ **升级即删掉另一条行程的窗口行**。
+        //   ⇒ ⇒ 键里**必须带 `tripId`**。
+        //
         // ⚠ **老原始行不受影响**：`windowStartMs` 为 NULL 的行**互不冲突**
-        //   （SQLite 的唯一索引视 NULL 互不相等）⇒ 老原始行照旧留在库里、不挡路。
-        Index(value = ["capability", "sourceId", "windowStartMs"], unique = true),
+        //   ⇒ 老原始行照旧留在库里、不挡路（PRD `F-WEAR-42` ⑤「去重只认窗口行」）。
+        Index(value = ["tripId", "capability", "sourceId", "windowStartMs"], unique = true),
     ],
 )
 data class HealthSampleEntity(

@@ -8,6 +8,7 @@ import com.gohiking.core.location.step.StepSource
 import com.gohiking.core.location.step.StepSourceFactory
 import com.gohiking.core.resources.R
 import com.gohiking.core.wearable.arbitration.DataSourceRef
+import com.gohiking.core.wearable.arbitration.PhoneHealthSources
 
 /**
  * **手机计步链**（常态链的**第二个候选源**；PRD `F-WEAR-44` ⑫ 的前提）。

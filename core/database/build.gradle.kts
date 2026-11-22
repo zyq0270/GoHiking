@@ -26,6 +26,11 @@ android {
         getByName("androidTest") {
             assets.srcDir("$projectDir/schemas")
         }
+        // ⚠ 单测侧的迁移测试（Robolectric，JVM 里跑）也要读 Room 导出的 schema
+        //   ⇒ 与 androidTest 同一套挂法 ⇒ 读不到就抛 "Cannot find the schema file in the assets folder"。
+        getByName("test") {
+            assets.srcDir("$projectDir/schemas")
+        }
     }
     testOptions {
         // ⚠ Robolectric（单测里跑**真实 Room + 真实 SQLite**）需要合并后的清单与资源

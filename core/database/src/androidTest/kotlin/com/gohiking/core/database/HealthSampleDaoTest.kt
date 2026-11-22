@@ -60,17 +60,17 @@ class HealthSampleDaoTest {
 
         val phone = rows.first { it.sourceId == "PHONE_SENSOR|phone||heart-rate" }
         assertEquals("HEART_RATE", phone.capability)
-        assertEquals(60.0, phone.avg!!, 0.001)
+        assertEquals(60.0, requireNotNull(phone.avg), 0.001)
         assertEquals(1, phone.cnt)
 
         val device = rows.first { it.sourceId == "WEARABLE|jring|ring-1|heart-rate" }
         assertEquals("指环 3 Pro", device.sourceName)
         // 设备源的 avg = (80 + 90) / 2 = 85（**没有**把手机的 60 混进来）
-        assertEquals(85.0, device.avg!!, 0.001)
-        assertEquals(90.0, device.max!!, 0.001)
-        assertEquals(80.0, device.min!!, 0.001)
+        assertEquals(85.0, requireNotNull(device.avg), 0.001)
+        assertEquals(90.0, requireNotNull(device.max), 0.001)
+        assertEquals(80.0, requireNotNull(device.min), 0.001)
         assertEquals(2, device.cnt)
-        assertEquals(3_000L, device.lastAtMs!!)
+        assertEquals(3_000L, requireNotNull(device.lastAtMs))
     }
 
     /** ② 常态采集样本（`tripId IS NULL`）：能写入、能按时间范围查。 */
@@ -123,7 +123,7 @@ class HealthSampleDaoTest {
         val rows = dao.summaryBySource("t1")
         assertEquals(1, rows.size)
         assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
-        assertEquals(80.0, rows.single().avg!!, 0.001)
+        assertEquals(80.0, requireNotNull(rows.single().avg), 0.001)
     }
 
     private fun trip(id: String) = TripEntity(

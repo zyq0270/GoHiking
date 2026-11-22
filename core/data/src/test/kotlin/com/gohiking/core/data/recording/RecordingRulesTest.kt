@@ -31,7 +31,7 @@ class RecordingRulesTest {
         assertNull(RecordingRules.currentSpeedMps(100.0, -5L))
         assertNull(RecordingRules.currentSpeedMps(Double.NaN, 1_000L))
         assertNull(RecordingRules.currentSpeedMps(Double.POSITIVE_INFINITY, 1_000L))
-        assertEquals(50.0, RecordingRules.currentSpeedMps(50.0, 1_000L)!!, 1e-9)
+        assertEquals(50.0, requireNotNull(RecordingRules.currentSpeedMps(50.0, 1_000L)), 1e-9)
     }
 
     @Test
@@ -39,7 +39,7 @@ class RecordingRulesTest {
         assertNull(RecordingRules.avgPaceSecPerKm(49.0, 100))
         assertNull(RecordingRules.avgPaceSecPerKm(100.0, 0))
         assertNull(RecordingRules.avgPaceSecPerKm(100.0, -1))
-        assertEquals(600.0, RecordingRules.avgPaceSecPerKm(1_000.0, 600)!!, 1e-9)
+        assertEquals(600.0, requireNotNull(RecordingRules.avgPaceSecPerKm(1_000.0, 600)), 1e-9)
     }
 
     @Test
@@ -60,7 +60,7 @@ class RecordingRulesTest {
         )
         val walked = RecordingRules.recomputeWalkedAlongRouteM(path, points)
         assertNotNull(walked)
-        assertTrue("恢复后沿路线已走量必须 > 0（不归零）", walked!! > 0.0)
+        assertTrue("恢复后沿路线已走量必须 > 0（不归零）", requireNotNull(walked) > 0.0)
     }
 
     @Test

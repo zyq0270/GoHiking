@@ -65,8 +65,8 @@ class HealthArbitrationSessionTest {
             t0 + 1_000,
         )
         val value = outcome.values.single()
-        assertEquals(5_000.0, value.value!!, 1e-9)
-        assertEquals(deviceSteps.id, value.source!!.id)
+        assertEquals(5_000.0, requireNotNull(value.value), 1e-9)
+        assertEquals(deviceSteps.id, requireNotNull(value.source).id)
     }
 
     @Test
@@ -84,8 +84,8 @@ class HealthArbitrationSessionTest {
             t0 + 1_000,
         )
         val value = outcome.values.single()
-        assertEquals(72.0, value.value!!, 1e-9)
-        assertEquals(deviceHeartRate.id, value.source!!.id)
+        assertEquals(72.0, requireNotNull(value.value), 1e-9)
+        assertEquals(deviceHeartRate.id, requireNotNull(value.source).id)
     }
 
     @Test
@@ -98,8 +98,8 @@ class HealthArbitrationSessionTest {
             t0 + 1_000,
         )
         val value = outcome.values.single()
-        assertEquals(1_013.2, value.value!!, 1e-9)
-        assertEquals(phoneBarometer.id, value.source!!.id)
+        assertEquals(1_013.2, requireNotNull(value.value), 1e-9)
+        assertEquals(phoneBarometer.id, requireNotNull(value.source).id)
     }
 
     @Test
@@ -117,8 +117,8 @@ class HealthArbitrationSessionTest {
                 t0 + 1_000,
             )
             val value = outcome.values.single()
-            assertEquals(reading, value.value!!, 1e-9)
-            assertEquals(phoneGps.id, value.source!!.id)
+            assertEquals(reading, requireNotNull(value.value), 1e-9)
+            assertEquals(phoneGps.id, requireNotNull(value.source).id)
         }
     }
 
@@ -131,8 +131,8 @@ class HealthArbitrationSessionTest {
             t0,
         )
         val value = outcome.values.single()
-        assertEquals(1_013.2, value.value!!, 1e-9)
-        assertEquals(phoneBarometer.id, value.source!!.id)
+        assertEquals(1_013.2, requireNotNull(value.value), 1e-9)
+        assertEquals(phoneBarometer.id, requireNotNull(value.source).id)
     }
 
     @Test
@@ -144,8 +144,8 @@ class HealthArbitrationSessionTest {
             t0,
         )
         val value = outcome.values.single()
-        assertEquals(88.0, value.value!!, 1e-9)
-        assertEquals(deviceHeartRate.id, value.source!!.id)
+        assertEquals(88.0, requireNotNull(value.value), 1e-9)
+        assertEquals(deviceHeartRate.id, requireNotNull(value.source).id)
     }
 
     // ————————————————————— 无候选 / 无值：绝不写 0 冒充 —————————————————————
@@ -178,7 +178,7 @@ class HealthArbitrationSessionTest {
             SourceCandidate(wearable("battery"), 68.0, null, t0),
             t0,
         )
-        assertEquals(68.0, outcome.values.single().value!!, 1e-9)
+        assertEquals(68.0, requireNotNull(outcome.values.single().value), 1e-9)
         // 电量是设备状态（F-WEAR-09）⇒ 不进健康样本表
         assertTrue(outcome.toHealthSamples().isEmpty())
     }
@@ -196,8 +196,8 @@ class HealthArbitrationSessionTest {
             t0 + 1_000,
         )
         val value = outcome.values.single()
-        assertEquals(phoneSteps.id, value.source!!.id)
-        assertEquals(120.0, value.value!!, 1e-9)
+        assertEquals(phoneSteps.id, requireNotNull(value.source).id)
+        assertEquals(120.0, requireNotNull(value.value), 1e-9)
     }
 
     @Test
@@ -212,7 +212,7 @@ class HealthArbitrationSessionTest {
         )
         val value = outcome.values.single()
         assertNull("原源掉线 ⇒ 空值（绝不 0 冒充）", value.value)
-        assertEquals("仍然报原源（不偷偷换成别的源）", phoneSteps.id, value.source!!.id)
+        assertEquals("仍然报原源（不偷偷换成别的源）", phoneSteps.id, requireNotNull(value.source).id)
         assertTrue("没有值 ⇒ 不产出样本", outcome.toHealthSamples().isEmpty())
     }
 
@@ -260,9 +260,9 @@ class HealthArbitrationSessionTest {
         )
         val source = dataSourceRefOf(sample.sourceId, sample.sourceName)
         assertNotNull(source)
-        val outcome = session.submitDeviceSample(sample, source!!, t0)
+        val outcome = session.submitDeviceSample(sample, requireNotNull(source), t0)
         assertNotNull(outcome)
-        val out = outcome!!.toHealthSamples().single()
+        val out = requireNotNull(outcome).toHealthSamples().single()
         assertEquals(sample.sourceId, out.sourceId)
         assertEquals("指环 3 Pro", out.sourceName)
         assertEquals(72.0, out.value, 1e-9)
@@ -282,7 +282,7 @@ class HealthArbitrationSessionTest {
         )
         val outcome = session.submitDeviceSample(sample, dataSourceRefOf(sample.sourceId, sample.sourceName), t0)
         assertNotNull(outcome)
-        assertNull(outcome!!.values.single().value)
+        assertNull(requireNotNull(outcome).values.single().value)
         assertTrue(outcome.toHealthSamples().isEmpty())
     }
 

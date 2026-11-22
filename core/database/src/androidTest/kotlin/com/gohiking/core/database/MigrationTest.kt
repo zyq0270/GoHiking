@@ -1100,6 +1100,66 @@ class MigrationTest {
         db.close()
     }
 
+    /**
+     * MIGRATION_11_12：去重索引换成**含归属域 `tripId`** 的版本（审查修复：**D-147**）。
+     *
+     * ⚠⚠ **旧索引 `(capability, sourceId, windowStartMs)` 是全局的**
+     *   ⇒ 同一时刻同一指标的**行程行与常态行互相撞键**
+     *   ⇒ 记录期 1 分钟窗口与常态 30 分钟窗口（:00/:30 起点相同）**常态那半小时被静默丢弃**。
+     * ⚠ **新索引** `(tripId, capability, sourceId, windowStartMs)` 带归属域
+     *   ⇒ 两个域**互不撞键** ⇒ 两行都能落进去。
+     *
+     * ⚠ 本迁移是**纯 DDL** ⇒ 行数不变 ⇒ 换索引不丢数据。
+     */
+    @Test
+    fun `迁移11到12_去重索引换成含归属域的版本`() {
+        helper.createDatabase(dbName, 11).apply {
+            execSQL(TRIP_INSERT_V6)
+            execSQL(WINDOW_ROW_INSERT_V10.format(1, 70.0))
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 12, true, MIGRATION_11_12)
+
+        // ⚠ 索引集合 = Room 导出的 12.json（名 / 列序 / 唯一性逐字一致）
+        val names = mutableListOf<String>()
+        db.query(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='health_sample' " +
+                "ORDER BY name",
+        ).use { c ->
+            while (c.moveToNext()) names += c.getString(0)
+        }
+        assertEquals(
+            listOf(
+                "index_health_sample_tripId",
+                "index_health_sample_tripId_capability_sourceId",
+                "index_health_sample_tripId_capability_sourceId_windowStartMs",
+                "index_health_sample_tripId_timestamp",
+            ),
+            names,
+        )
+
+        // ⚠ **换索引不丢行**（纯 DDL）
+        db.query("SELECT COUNT(*) FROM health_sample").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1, c.getInt(0))
+        }
+
+        // ⚠⚠ **迁移后：行程行与常态行同窗口可以共存**（旧索引下常态行会被撞键丢掉）
+        db.execSQL(
+            "INSERT INTO health_sample (tripId, capability, timestamp, value, sourceId, sourceName, " +
+                "windowStartMs, windowEndMs, minValue, maxValue, sampleCount) " +
+                "VALUES ('t6','HEART_RATE',1000,71.0,'S1','手表',1000,2000,60.0,80.0,10)",
+        )
+        db.query(
+            "SELECT COUNT(*) FROM health_sample WHERE capability='HEART_RATE' AND windowStartMs=1000",
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("行程行与常态行各一行，谁都不该挡谁", 2, c.getInt(0))
+        }
+        db.close()
+    }
+
     private companion object {
         /** v6 的 trip 表列（v6 = v3 列 + walkType + media_index.scanTrusted 无关） */
         const val TRIP_INSERT_V6 =

@@ -17,7 +17,7 @@ import com.gohiking.core.data.alert.AlertEngine
 import com.gohiking.core.data.alert.AlertSample
 import com.gohiking.core.data.arbitration.HealthArbitrationSession
 import com.gohiking.core.data.arbitration.HealthStepSourceWire
-import com.gohiking.core.data.arbitration.PhoneHealthSources
+import com.gohiking.core.wearable.arbitration.PhoneHealthSources
 import com.gohiking.core.data.arbitration.arbitrationConfig
 import com.gohiking.core.data.arbitration.deviceHealthSource
 import com.gohiking.core.data.arbitration.toHealthSamples
@@ -1644,6 +1644,10 @@ class RecordingSession @Inject constructor(
                 // 同一次 onSample 里上面 :537 已调用过一次，这里再调一次会让窗口只覆盖
                 // 4.5 个独立样本（实测噪声放大约 1.34×）。直接复用已算好的 altitude。
                 currentAltitudeM = if (sample.quality == 0) altitude else s.currentAltitudeM,
+                // ⚠⚠ **审查修复：STD-7-08** —— 海拔来源**如实发布**（数据层算的）
+                //   ⇒ ⇒ 界面不再按「有没有气压计」**自己猜**（⚠ 猜 = 来源说谎）
+                //   ⚠ null = 还没标定 ⇒ 界面显示「来源未知」（⚠ 不猜）
+                altitudeSource = altitudeFuser?.source?.name,
                 stepCount = currentSteps,
                 stepWire = effectiveStepSourceWire(),
                 remainingDistanceM = remaining,

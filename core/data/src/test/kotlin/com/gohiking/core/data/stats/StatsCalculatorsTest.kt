@@ -54,11 +54,11 @@ class StatsCalculatorsTest {
         )
         val stats = TripStatsCalculator.compute(pts, emptyList(), mapOf(0 to 240L))
         assertEquals(300.0, stats.distanceM, 1.0) // 3 个有效间隔
-        assertEquals(2.5, stats.maxSpeedMps!!, 1e-9) // 3.0 在低质量点上，已剔除
-        assertEquals(130.0, stats.maxAltitudeM!!, 1e-9)
-        assertEquals(100.0, stats.minAltitudeM!!, 1e-9)
+        assertEquals(2.5, requireNotNull(stats.maxSpeedMps), 1e-9) // 3.0 在低质量点上，已剔除
+        assertEquals(130.0, requireNotNull(stats.maxAltitudeM), 1e-9)
+        assertEquals(100.0, requireNotNull(stats.minAltitudeM), 1e-9)
         assertEquals(240L, stats.movingDurationSec)
-        assertEquals(300.0 / 240, stats.avgSpeedMps!!, 0.01) // haversine 距离 299.66m，容差放宽
+        assertEquals(300.0 / 240, requireNotNull(stats.avgSpeedMps), 0.01) // haversine 距离 299.66m，容差放宽
         assertEquals((240 / 0.3).toLong(), stats.avgPaceSecPerKm)
     }
 
@@ -123,7 +123,7 @@ class StatsCalculatorsTest {
         reset()
         // 10 点 × 100m = 1km 平地，每点 60s → 600s 运动时间
         val pts = (0..10).map { pt(100.0, 100.0) }
-        val kcal = CalorieCalculator.estimate(pts, 65)!!
+        val kcal = requireNotNull(CalorieCalculator.estimate(pts, 65))
         // 10 窗口 × 4.5 × 65 × 60/3600 = 48.75
         assertEquals(48.75, kcal, 1.0)
     }
@@ -133,7 +133,7 @@ class StatsCalculatorsTest {
         reset()
         // 每 100m 爬 5m → 斜率 5% > 3% → 全程 MET 7.0
         val pts = (0..10).map { pt(100.0, 100.0 + it * 5.0) }
-        val kcal = CalorieCalculator.estimate(pts, 65)!!
+        val kcal = requireNotNull(CalorieCalculator.estimate(pts, 65))
         assertEquals(10 * 7.0 * 65 * 60 / 3600.0, kcal, 1.5)
     }
 
@@ -183,7 +183,7 @@ class StatsCalculatorsTest {
         val summitTs = t + 1000
         val down = (0..5).map { pt(100.0, 150.0 - it * 10.0) } // 下山 600m
         val pts = up + down
-        val legs = LegSplitter.split(pts, listOf(marker("SUMMIT", summitTs, 150.0)))!!
+        val legs = requireNotNull(LegSplitter.split(pts, listOf(marker("SUMMIT", summitTs, 150.0))))
         assertTrue(legs.uphill.ascentM > legs.downhill.ascentM)
         assertTrue(legs.downhill.descentM > legs.uphill.descentM)
         assertTrue(legs.uphill.distanceM > 0 && legs.downhill.distanceM > 0)

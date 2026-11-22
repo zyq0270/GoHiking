@@ -27,7 +27,7 @@ class BackupSecurityTest {
         val contents = BackupReader.read(ByteArrayInputStream(built.bytes))
         assertEquals(2, contents.trips.size)
         assertNotNull(contents.manifest)
-        assertEquals(2, contents.manifest!!.counts.trips)
+        assertEquals(2, requireNotNull(contents.manifest).counts.trips)
         assertEquals("{\"app_language\":\"zh-CN\"}", contents.settingsJson)
         assertTrue(contents.warnings.isEmpty())
     }
@@ -139,7 +139,7 @@ class BackupSecurityTest {
         }
         val expected = inPackage
         assertNotNull("包内应有 manifest.json", expected)
-        assertEquals(expected!!.checksums, built.manifest.checksums)
+        assertEquals(requireNotNull(expected).checksums, built.manifest.checksums)
         assertEquals(expected.exportedAt, built.manifest.exportedAt)
     }
 

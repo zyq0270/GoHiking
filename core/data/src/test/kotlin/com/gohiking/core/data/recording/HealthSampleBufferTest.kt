@@ -125,8 +125,8 @@ class HealthSampleBufferTest {
         // ⚠ 率值类取**均值**
         assertEquals(73.0, row.value, 1e-9)
         assertEquals(2, row.sampleCount)
-        assertEquals(72.0, row.minValue!!, 1e-9)
-        assertEquals(74.0, row.maxValue!!, 1e-9)
+        assertEquals(72.0, requireNotNull(row.minValue), 1e-9)
+        assertEquals(74.0, requireNotNull(row.maxValue), 1e-9)
     }
 
     @Test

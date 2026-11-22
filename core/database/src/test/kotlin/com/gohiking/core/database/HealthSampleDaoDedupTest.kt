@@ -147,7 +147,7 @@ class HealthSampleDaoDedupTest {
         dao.insert(rawRow(timestamp = t0))
 
         // ⚠⚠ 新口径（**只认窗口行**）⇒ **不命中** ⇒ 窗口行能落进去
-        assertEquals(0, dao.existsWindowAt(cap, src, t0))
+        assertEquals(0, dao.existsAmbientWindowAt(cap, src, t0))
 
         // ⚠⚠ **真的落进去了**
         assertTrue(dao.insertWindowRowIfAbsent(windowRow(timestamp = t0)))
@@ -261,7 +261,50 @@ class HealthSampleDaoDedupTest {
         assertEquals(0, rowsAround(t0 - 1, t0 + 1).size)
     }
 
-    // --------------------------------- ⑥ 聚合只读窗口行（审查修复：SPC-6-02）
+    // ------------------------- ⑥ 归属域分治（D-147：治静默丢数据的四条路径）
+
+    /**
+     * ⚠⚠ **行程行与常态行互不挡路**（记录期 1 分钟窗口 vs 常态 30 分钟窗口）。
+     *
+     * ⚠⚠ 旧去重键 `(capability, sourceId, windowStartMs)` **不含归属域**
+     *   ⇒ 两者**起点相同**（:00 / :30 对齐）+ **来源串相同** ⇒ **互相撞键**
+     *   ⇒ 常态那半小时的聚合行被**静默丢弃**（PRD `F-WEAR-42` ⑤「不重复落」被误伤成「该落的没落」）。
+     */
+    @Test
+    fun `行程行与常态行同窗口互不挡`() = runBlocking {
+        db.tripDao().insert(trip("t1"))
+        // ⚠ 同一时刻、同一能力、同一来源：一条挂行程、一条是常态
+        assertTrue(dao.insertWindowRowIfAbsent(windowRow(tripId = "t1", timestamp = t0)))
+        assertTrue(dao.insertWindowRowIfAbsent(windowRow(tripId = null, timestamp = t0)))
+
+        val rows = rowsAround(t0 - 1, t0 + 1)
+        assertEquals("两个域各一行，谁都不该挡谁", 2, rows.size)
+        assertEquals(1, rows.count { it.tripId == "t1" })
+        assertEquals(1, rows.count { it.tripId == null })
+    }
+
+    /** ⚠⚠ **不同行程的同窗口互不挡路**（相邻两场记录的首窗口起点会相同）。 */
+    @Test
+    fun `不同行程的同窗口互不挡`() = runBlocking {
+        db.tripDao().insert(trip("t1"))
+        db.tripDao().insert(trip("t2"))
+        assertTrue(dao.insertWindowRowIfAbsent(windowRow(tripId = "t1", timestamp = t0)))
+        assertTrue(dao.insertWindowRowIfAbsent(windowRow(tripId = "t2", timestamp = t0)))
+
+        assertEquals(2, rowsAround(t0 - 1, t0 + 1).size)
+    }
+
+    /** ⚠⚠ **同一行程的同窗口仍然去重**（分治不能把幂等丢掉）。 */
+    @Test
+    fun `同一行程的同窗口仍然只落一行`() = runBlocking {
+        db.tripDao().insert(trip("t1"))
+        assertTrue(dao.insertWindowRowIfAbsent(windowRow(tripId = "t1", timestamp = t0)))
+        assertTrue(!dao.insertWindowRowIfAbsent(windowRow(tripId = "t1", timestamp = t0)))
+
+        assertEquals(1, rowsAround(t0 - 1, t0 + 1).size)
+    }
+
+    // --------------------------------- ⑦ 聚合只读窗口行（审查修复：SPC-6-02）
 
     /**
      * ⚠⚠ **行程分组统计只算窗口行**（原始行不进 avg/max/min）。
@@ -279,9 +322,9 @@ class HealthSampleDaoDedupTest {
         val rows = dao.summaryBySource("t1")
         assertEquals(1, rows.size)
         assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
-        assertEquals(80.0, rows.single().avg!!, 0.001)
-        assertEquals(80.0, rows.single().max!!, 0.001)
-        assertEquals(80.0, rows.single().min!!, 0.001)
+        assertEquals(80.0, requireNotNull(rows.single().avg), 0.001)
+        assertEquals(80.0, requireNotNull(rows.single().max), 0.001)
+        assertEquals(80.0, requireNotNull(rows.single().min), 0.001)
     }
 
     /** ⚠⚠ **常态分组统计只算窗口行**（原始行不进 avg/max/min）。 */
@@ -293,6 +336,6 @@ class HealthSampleDaoDedupTest {
         val rows = dao.ambientSummaryBySource(t0 - 1, t0 + 1)
         assertEquals(1, rows.size)
         assertEquals("只有窗口行参与统计", 1, rows.single().cnt)
-        assertEquals(80.0, rows.single().avg!!, 0.001)
+        assertEquals(80.0, requireNotNull(rows.single().avg), 0.001)
     }
 }

@@ -30,17 +30,24 @@ interface HealthSampleDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(items: List<HealthSampleEntity>): Unit
 
-    // ---- 审查修复：STD-6-02 落库去重改成**原子幂等**（`INSERT OR IGNORE` + 唯一索引）----
+    // ---- 审查修复：STD-6-02 / D-147 落库去重改成**原子幂等**（按**归属域**分治）----
     //
     // ⚠⚠ **为什么不能「先查后插」**：「查」与「插」之间有**窗口期**
     //   ⇒ 中途失败留半截数据 ⇒ 两轮并发时**同一窗口可能重复落**
     //   ⇒ 与 PRD `F-WEAR-42` ⑤「同一窗口第二次来时照样命中 ⇒ **不重复落**」的保证有缝隙。
     //
     // ⇒ ⇒ 改成**单条语句**的 `INSERT OR IGNORE` ⇒ 幂等由**唯一索引**兜底
-    //   （`(capability, sourceId, windowStartMs)`，见 [HealthSampleEntity] 的 `Index` 声明）
+    //   （`(tripId, capability, sourceId, windowStartMs)`，见 [HealthSampleEntity] 的 `Index` 声明）
     //   ⇒ 撞键 ⇒ **不写**（返回 **-1**）⇒ **天然原子**、**天然幂等**。
     // ⚠ **老原始行不受影响**：唯一键含 `windowStartMs` ⇒ `windowStartMs IS NULL` 的原始行
     //   **互不冲突**（SQLite 的唯一索引视 NULL 互不相等）⇒ 老原始行照旧留在库里。
+    //
+    // ⚠⚠⚠ **D-147：唯一索引的键里带 `tripId`（归属域）** ⇒
+    //   **行程行**（`tripId` 非 NULL）⇒ 唯一索引**生效** ⇒ 撞键被挡下；
+    //   **常态行**（`tripId IS NULL`）⇒ ⚠ **唯一索引不生效**（SQLite 视 NULL 互不相等）
+    //   ⇒ ⇒ 常态行走**事务内先查后插**（[insertWindowRowIfAbsentOnce] 内部按域分派）
+    //   ⇒ ⇒ **两个域互不挡路**（旧键不含 `tripId` ⇒ 记录期 1 分钟窗口与常态 30 分钟窗口
+    //   在 :00/:30 起点相同 ⇒ 互相挡路 ⇒ 常态那半小时被**静默丢弃**）。
 
     /** 单行**幂等**写入（撞唯一键 ⇒ 不写 ⇒ 返回 -1；写进去 ⇒ 返回行 id）。 */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -51,14 +58,14 @@ interface HealthSampleDao {
     suspend fun insertAllIgnore(items: List<HealthSampleEntity>): List<Long>
 
     /**
-     * **原子**落一行「窗口行」（常态落库的去重口径 —— **唯一出处**；PRD `F-WEAR-42` ⑤）。
+     * **原子**落一行「窗口行」（落库去重的**唯一入口**；PRD `F-WEAR-42` ⑤）。
      *
      * ## ⚠ 与 [insertWindowRowIfAbsent] 的区别
      *
      * - [insertWindowRowIfAbsent]：返回 `Boolean`（落没落），实现走**本方法**；
      * - 本方法：返回**行 id**（`-1` = 没落 ⇒ 不是窗口行 **或** 同一窗口已存在）。
      *
-     * ## ⚠ 去重口径（**只认窗口行**）
+     * ## ⚠ 去重口径（**只认窗口行** + **按归属域分治**）
      *
      * ⚠ **老原始行不挡路** —— 老版本落下的原始行（`windowStartMs IS NULL`）的 `timestamp`
      *   = 那一分钟的**分钟头**；窗口行的 `timestamp` = **窗口起点**
@@ -67,6 +74,15 @@ interface HealthSampleDao {
      *   当天心率产出 11 个窗口、库里只有 8 个，缺的三个窗口在库里都有同分钟的原始行）。
      *   ⇒ ⇒ 唯一键只由**窗口行**触发（原始行的 `windowStartMs` 为 NULL ⇒ 撞不了键）。
      *
+     * ## ⭐ D-147：**行程行**与**常态行**各自去重、**互不挡路**
+     *
+     * - **行程行**（`tripId` 非 NULL）⇒ 唯一索引（键含 `tripId`）**生效**
+     *   ⇒ 撞键 ⇒ `INSERT OR IGNORE` 不写 ⇒ **单语句原子幂等**；
+     * - **常态行**（`tripId IS NULL`）⇒ ⚠ SQLite 的唯一索引**视 NULL 互不相等**
+     *   ⇒ 唯一索引**不生效** ⇒ 改由 [existsAmbientWindowAt] **先查后插**
+     *   ⇒ ⚠ **本方法带 `@Transaction`** ⇒ 事务在 `BEGIN` 处取**写锁**
+     *   ⇒ ⇒ 与其它写者**串行** ⇒ 「查」与「插」之间**没有竞态窗口**。
+     *
      * @param row 要落的窗口行（`windowStartMs` 为 null ⇒ **不是窗口行** ⇒ 不落 ⇒ 返回 -1）。
      * @return 行 id（> 0）；**没落**（不是窗口行 / 同一窗口已存在）⇒ -1。
      */
@@ -74,8 +90,11 @@ interface HealthSampleDao {
     suspend fun insertWindowRowIfAbsentOnce(row: HealthSampleEntity): Long {
         // ⚠ **只有窗口行才落库**（PRD `F-WEAR-42`：原始样本只作聚合输入）
         //   ⇒ 窗口列为空 ⇒ 压根不是窗口行 ⇒ 不落（结构上正常路径不会走到这里）
-        if (row.windowStartMs == null) return -1L
-        // ⚠ `INSERT OR IGNORE` + 唯一索引 ⇒ 同一窗口第二次来时**撞键** ⇒ 不写（-1）
+        val windowStart = row.windowStartMs ?: return -1L
+        // ⚠ **行程行**：唯一索引的键含 `tripId`（非 NULL）⇒ 约束生效 ⇒ 撞键 ⇒ 不写（-1）
+        if (row.tripId != null) return insertIgnore(row)
+        // ⚠ **常态行**：唯一索引对 NULL 不生效 ⇒ 先查后插（同一事务 ⇒ 与其它写者串行 ⇒ 无竞态）
+        if (existsAmbientWindowAt(row.capability, row.sourceId, windowStart) > 0) return -1L
         return insertIgnore(row)
     }
 
@@ -84,16 +103,17 @@ interface HealthSampleDao {
      *
      * ⚠ **整体一个事务** ⇒ 中途失败**不留半截数据**（旧的「逐行写」会留）。
      * ⚠ **非窗口行直接剔除**（`windowStartMs IS NULL` ⇒ 不是窗口行 ⇒ 不落）。
+     * ⚠ **按归属域分治**（D-147）⇒ 行程行走唯一索引、常态行走事务内先查后插 ⇒ **互不挡路**。
      *
      * @param rows 本轮要落的窗口行。
-     * @return 逐行的行 id（被唯一键挡下的行 ⇒ -1）；一行都没落 ⇒ 空列表。
+     * @return 逐行的行 id（被去重挡下的行 ⇒ -1）；一行都没落 ⇒ 空列表。
      */
     @Transaction
     suspend fun insertWindowRowsIfAbsent(rows: List<HealthSampleEntity>): List<Long> {
         // ⚠ **只有窗口行才落库** ⇒ 非窗口行在这里就被剔掉（不占位、不写）
         val windows = rows.filter { it.windowStartMs != null }
         if (windows.isEmpty()) return emptyList()
-        return insertAllIgnore(windows)
+        return windows.map { insertWindowRowIfAbsentOnce(it) }
     }
 
     /**
@@ -237,7 +257,18 @@ interface HealthSampleDao {
     fun observeAmbient(): Flow<List<HealthSampleEntity>>
 
     /**
-     * **该（能力 + 来源 + 窗口起点）是否已落过「窗口行」**（常态落库去重用；PRD `F-WEAR-42` ⑤）。
+     * **该（能力 + 来源 + 窗口起点）是否已落过「常态窗口行」**（`tripId IS NULL`）。
+     *
+     * ## ⚠ 为什么只给**常态行**留这个查询（行程行不需要）
+     *
+     * - **行程行**（`tripId` 非 NULL）⇒ 唯一索引的键含 `tripId` ⇒ **约束生效**
+     *   ⇒ 撞键由 `INSERT OR IGNORE` 挡下 ⇒ **不需要**先查（也不该查 ⇒ 少一套口径）；
+     * - **常态行**（`tripId IS NULL`）⇒ ⚠ SQLite 的唯一索引**视 NULL 互不相等**
+     *   ⇒ 唯一索引**不生效** ⇒ 只能**先查后插**（见 [insertWindowRowIfAbsentOnce]）。
+     *
+     * ⚠⚠ **旧口径（不含归属域）会让两个域互相挡路**（D-147 修的数据丢失根因）：
+     *   记录期 1 分钟窗口与常态 30 分钟窗口在 **:00 / :30 起点相同**、来源串也相同
+     *   ⇒ 常态那半小时的聚合行被**静默丢弃** ⇒ ⇒ 本查询**必须带 `tripId IS NULL`**。
      *
      * ## ⚠⚠ 为什么必须**只认窗口行**（老原始行不挡路）
      *
@@ -245,7 +276,7 @@ interface HealthSampleDao {
      * - 新落库的**窗口行**：`timestamp` = **窗口起点**（如 11:00）；
      * - 老版本落下的**原始行**（`windowStartMs IS NULL`）：`timestamp` = **那一分钟的分钟头**（如 11:00）。
      *
-     * ⇒ 两者 `timestamp` **完全相同** ⇒ 若去重键只按 `timestamp` 算，
+     * ⇒ 两者 `timestamp` **完全相同** ⇒ 若去重时把原始行也算进去，
      * **老原始行会把同分钟起点的窗口行挡在门外** ⇒ 那个窗口的聚合行**永远落不进库**
      * （真机实证 2026-11-19：当天心率产出 11 个窗口、库里只有 8 个；
      * 缺的三个窗口在库里都有**同分钟的原始行**）。
@@ -259,21 +290,15 @@ interface HealthSampleDao {
      * 库会**按重连次数线性膨胀** ⇒ 本查询**只看窗口行**（`windowStartMs IS NOT NULL`）
      * ⇒ 同一窗口第二次来时照样命中 ⇒ 不重复落。
      *
-     * ## ⚠ 审查修复：STD-6-02 **写入路径已改成原子幂等**（本查询**只作「为什么这么设计」的说明**）
-     *
-     * ⚠ 落库不再走「先查后插」（有竞态）⇒ 走 [insertWindowRowIfAbsentOnce] /
-     *   [insertWindowRowsIfAbsent]（`INSERT OR IGNORE` + 唯一索引）⇒ **原子**、**幂等**。
-     *   ⇒ 本查询保留下来（**读侧**的同一口径说明 + 老口径的对照证据）。
-     *
      * @param windowStartMs 窗口起点（窗口行的 `timestamp` 就是它）。
-     * @return 已存在**窗口行** ⇒ 大于 0；没有（**含只有老原始行的情况**）⇒ 0。
+     * @return 已存在**同域窗口行** ⇒ 大于 0；没有（**含只有老原始行的情况**）⇒ 0。
      */
     @Query(
         "SELECT COUNT(*) FROM health_sample " +
-            "WHERE capability = :capability AND sourceId = :sourceId " +
+            "WHERE tripId IS NULL AND capability = :capability AND sourceId = :sourceId " +
             "AND windowStartMs IS NOT NULL AND windowStartMs = :windowStartMs",
     )
-    suspend fun existsWindowAt(capability: String, sourceId: String, windowStartMs: Long): Int
+    suspend fun existsAmbientWindowAt(capability: String, sourceId: String, windowStartMs: Long): Int
 
     /**
      * **全部**样本（常态样本 + 行程样本都算）按时间范围查（健康页画历史曲线用）。
@@ -315,9 +340,9 @@ interface HealthSampleDao {
 }
 
 /**
- * **落一行「窗口行」**（常态落库的去重口径 —— **唯一出处**；PRD `F-WEAR-42` ⑤）。
+ * **落一行「窗口行」**（落库去重的**唯一入口** —— **唯一出处**；PRD `F-WEAR-42` ⑤）。
  *
- * ## ⚠ 去重键 = (能力, 来源, **窗口起点**)，且**只认窗口行**
+ * ## ⚠ 去重键 = (归属域, 能力, 来源, **窗口起点**)，且**只认窗口行**
  *
  * ⚠⚠ **老原始行不挡路** —— 老版本落下的原始行（`windowStartMs IS NULL`）的 `timestamp`
  *   = 那一分钟的**分钟头**；新落库的窗口行 `timestamp` = **窗口起点**
@@ -329,18 +354,19 @@ interface HealthSampleDao {
  * ⚠ **同一窗口不重复落** —— 华为每次重连都会把**同一批历史**再拉一遍
  *   ⇒ 窗口行之间**仍然去重** ⇒ 库不会按重连次数线性膨胀。
  *
- * ## ⚠⚠ 审查修复：STD-6-02 落库改成**原子幂等**（不再是「先查后插」）
+ * ## ⚠⚠ 审查修复：STD-6-02 / D-147 落库改成**原子幂等**（不再是「先查后插」）
  *
  * ⚠ 原来的「先 `existsWindowAt` 再 `insert`」是**非原子两步** ⇒ 中途失败留半截数据
  *   ⇒ 两轮并发时可能同窗口重复落 ⇒ 与 PRD `F-WEAR-42` ⑤ 的保证有缝隙。
  * ⇒ ⇒ 本函数改为**委托**给 [HealthSampleDao.insertWindowRowIfAbsentOnce]
- *   （`INSERT OR IGNORE` + 唯一索引 ⇒ **单条语句** ⇒ 原子 + 幂等）。
+ *   （**行程行**走 `INSERT OR IGNORE` + 唯一索引；**常态行**走同一事务内的先查后插）
+ *   ⇒ 两条路径都**原子 + 幂等**，且**两个域互不挡路**。
  *
  * @return 真的落了 ⇒ true；**同一窗口已存在**（或不是窗口行）⇒ false（跳过，**不覆盖**）。
  */
 suspend fun HealthSampleDao.insertWindowRowIfAbsent(entity: HealthSampleEntity): Boolean {
     // ⚠ **只有窗口行才落库**（PRD `F-WEAR-42`：原始样本只作聚合输入）
     //   ⇒ 窗口列为空 ⇒ 压根不是窗口行 ⇒ 不落（结构上正常路径不会走到这里）
-    // ⚠ **去重由唯一索引兜底**（`INSERT OR IGNORE`）⇒ 老原始行不挡路、同一窗口不重复落
+    // ⚠ **去重按归属域分治**（D-147）⇒ 老原始行不挡路、同一窗口不重复落、行程与常态互不挡路
     return insertWindowRowIfAbsentOnce(entity) >= 0L
 }

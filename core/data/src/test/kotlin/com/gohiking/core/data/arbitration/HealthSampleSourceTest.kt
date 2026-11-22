@@ -124,7 +124,7 @@ class HealthSampleSourceTest {
         assertEquals("WEARABLE|huawei-watch|$deviceId|steps", sourced.sourceId)
         assertEquals("HUAWEI WATCH GT 3 Pro-02D", sourced.sourceName)
         // ⚠ 其它字段**一个字都不许动**（值 / 时刻 / 窗口五列）
-        assertEquals(25.0, sourced.value!!, 0.0)
+        assertEquals(25.0, requireNotNull(sourced.value), 0.0)
         assertEquals(1_795_057_200_000L, sourced.measuredAtMs)
     }
 

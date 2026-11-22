@@ -140,9 +140,9 @@ class AmbientStepArbitrationTest {
             t0 + 60_000,
         )
 
-        val sample = result!!.sample!!
+        val sample = requireNotNull(requireNotNull(result).sample)
         assertEquals("来源还是手表", "WEARABLE|huawei-watch|watch-1|steps", sample.sourceId)
-        assertEquals("值是手表的（不是手机的 120）", 300.0, sample.value!!, 1e-9)
+        assertEquals("值是手表的（不是手机的 120）", 300.0, requireNotNull(sample.value), 1e-9)
         assertTrue("手表赢了 ⇒ 应当落库", result.shouldPersist)
     }
 
@@ -161,9 +161,9 @@ class AmbientStepArbitrationTest {
         assertEquals(
             "手表优先 ⇒ 手机再大也轮不上",
             "WEARABLE|huawei-watch|watch-1|steps",
-            result!!.sample!!.sourceId,
+            requireNotNull(requireNotNull(result).sample).sourceId,
         )
-        assertEquals(300.0, result.sample!!.value!!, 1e-9)
+        assertEquals(300.0, requireNotNull(requireNotNull(result.sample).value), 1e-9)
     }
 
     // ————————————————————————— 多源融合：中位数 —————————————————————————
@@ -183,9 +183,9 @@ class AmbientStepArbitrationTest {
             t0 + 60_000,
         )
 
-        val sample = result!!.sample!!
+        val sample = requireNotNull(requireNotNull(result).sample)
         // ⚠ 两个候选是**同一区间**的步数 ⇒ 中位数 = (120 + 300) / 2 = 210
-        assertEquals("值 = 两源的中位数", 210.0, sample.value!!, 1e-9)
+        assertEquals("值 = 两源的中位数", 210.0, requireNotNull(sample.value), 1e-9)
         assertNotEquals("来源不能是手表", deviceSource.id.wire, sample.sourceId)
         assertNotEquals("来源不能是手机", phoneSource.id.wire, sample.sourceId)
         // ⚠ 融合源是**独立身份**（`FUSED|fused||median`；`core:wearable` 的 `FusedSource`）
@@ -203,9 +203,9 @@ class AmbientStepArbitrationTest {
 
         val byWire = arbitration.candidates().associateBy { it.source.id.wire }
         // ⚠ 设备候选 = 累计 5300 − 锚点 5000 = **300 步（自锚点起）**
-        assertEquals(300.0, byWire.getValue("WEARABLE|huawei-watch|watch-1|steps").value!!, 1e-9)
+        assertEquals(300.0, requireNotNull(byWire.getValue("WEARABLE|huawei-watch|watch-1|steps").value), 1e-9)
         // ⚠ 手机候选 = 240 − 锚点的 120 = **120 步（自同一锚点起）** ⇒ 与设备**同一区间**
-        assertEquals(120.0, byWire.getValue("PHONE_SENSOR|phone||step-counter").value!!, 1e-9)
+        assertEquals(120.0, requireNotNull(byWire.getValue("PHONE_SENSOR|phone||step-counter").value), 1e-9)
     }
 
     @Test
@@ -233,8 +233,8 @@ class AmbientStepArbitrationTest {
             t0 + 60_000,
         )
 
-        val sample = result!!.sample!!
-        assertEquals("单源 ⇒ 就是那个源的值", 300.0, sample.value!!, 1e-9)
+        val sample = requireNotNull(requireNotNull(result).sample)
+        assertEquals("单源 ⇒ 就是那个源的值", 300.0, requireNotNull(sample.value), 1e-9)
         assertEquals("WEARABLE|huawei-watch|watch-1|steps", sample.sourceId)
     }
 
@@ -251,8 +251,8 @@ class AmbientStepArbitrationTest {
             t0 + 60_000,
         )
 
-        val sample = result!!.sample!!
-        assertEquals("值是手表的 300（不是手机那条链的 0）", 300.0, sample.value!!, 1e-9)
+        val sample = requireNotNull(requireNotNull(result).sample)
+        assertEquals("值是手表的 300（不是手机那条链的 0）", 300.0, requireNotNull(sample.value), 1e-9)
     }
 
     @Test

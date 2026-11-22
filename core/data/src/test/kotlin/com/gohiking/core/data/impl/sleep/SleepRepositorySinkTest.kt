@@ -4,6 +4,7 @@ import com.gohiking.core.database.dao.SleepNightDao
 import com.gohiking.core.database.entity.SleepNightEntity
 import com.gohiking.core.database.entity.SleepSegmentEntity
 import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepCoordinator
+import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.driver.huawei.sleepflow.HuaweiSleepRequest
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
@@ -174,18 +175,23 @@ class SleepRepositorySinkTest {
     }
 
     /**
-     * ⚠⚠ **阶段恒为 null**（未标定 ⇒ 不许有阶段；PRD 红线：不编数据）。
+     * ⚠⚠ **未标定 ⇒ 阶段 = 「睡眠中（深浅未分）」**（审查修复：**D-148**）。
+     *
+     * ⚠ **旧口径**：未标定 ⇒ 阶段恒 `null` ⇒ 落库后仍是 `null`
+     *   ⇒ ⇒ 界面走「无阶段」降级形态 ⇒ **其实我们并非什么都不知道**
+     *   （厂商给的睡眠区间是【实证】的 ⇒ **区间内必然在睡** ⇒ 只差**深浅**）。
+     * ⇒ ⇒ 现在落库的是 [SleepStage.ASLEEP] ⇒ **落库后原样读回**（⚠ 不改写、不丢）。
      */
     @Test
-    fun `阶段恒为null落库后仍是null`() = runBlocking {
+    fun `未标定时阶段是睡眠中落库后仍是睡眠中`() = runBlocking {
         sink.onNights(nightsOf(utc2310Local to (utc2310Local + 1800)), tzPlus8)
 
         val night = repository.nightsBetween(
             LocalDate.of(2026, 11, 19),
             LocalDate.of(2026, 11, 19),
         ).single().night
-        assertTrue(night.segments.all { it.stage == null })
-        assertNull(night.segments.first().stage)
+        assertTrue(night.segments.all { it.stage == SleepStage.ASLEEP })
+        assertEquals(SleepStage.ASLEEP, night.segments.first().stage)
     }
 
     /**

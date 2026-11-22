@@ -278,8 +278,8 @@ class HealthJsonRoundTripTest {
         val row = bundle.health.single()
         assertEquals(1_758_240_720_000L, row.windowStartMs)
         assertEquals(1_758_240_780_000L, row.windowEndMs)
-        assertEquals(70.0, row.minValue!!, 1e-9)
-        assertEquals(80.0, row.maxValue!!, 1e-9)
+        assertEquals(70.0, requireNotNull(row.minValue), 1e-9)
+        assertEquals(80.0, requireNotNull(row.maxValue), 1e-9)
         assertEquals(12, row.sampleCount)
         // ⚠ 时间戳 = 窗口起点（窗口内的值代表整段）
         assertEquals(1_758_240_720_000L, row.timestamp)
