@@ -13,6 +13,7 @@
     <string name="common_zoom_in">放大</string>
     <string name="common_locate">定位</string>
     <string name="common_action_cancel">取消</string>
+    <string name="common_exit_confirm">再按一次退出</string>
     <string name="common_action_save">保存</string>
     <string name="common_action_delete">删除</string>
     <string name="common_action_retry">重试</string>
@@ -63,11 +64,14 @@
     <string name="rec_status_recording">正在记录</string>
     <string name="rec_status_paused">已暂停</string>
     <string name="rec_alert_tag">提醒</string>
+    <!-- ⚠ 审查修复：提醒状态与轨迹点数必须用占位符，不在 UI 里用 "+" 拼接（F-I18N-09 规则 7） -->
+    <string name="rec_alert_state">%1$s：%2$s</string>
     <string name="rec_stop_hold_short">长按停止</string>
     <string name="rec_stat_distance">距离</string>
     <string name="rec_stat_duration">运动时长</string>
     <string name="rec_stat_climb">累计爬升</string>
     <string name="rec_stat_points">轨迹点</string>
+    <string name="rec_stat_points_value">轨迹点 %1$d</string>
     <string name="rec_stat_altitude">海拔</string>
     <string name="rec_stat_steps">步数</string>
     <string name="rec_action_summit">登顶标记</string>
@@ -530,6 +534,7 @@
     <string name="imp_reason_route_exists">计划线路已存在（id 相同）</string>
     <string name="imp_reason_route_conflict">计划线路冲突，等待你选择</string>
     <string name="imp_reason_crs_missing">%1$s 缺少 crs 字段，按 WGS-84 处理</string>
+    <string name="imp_warn_crs_unsupported">%1$s 声明的坐标系「%2$s」不受支持，按 WGS-84 处理</string>
     <string name="imp_reason_duplicate_named">%1$s 疑似重复</string>
     <string name="imp_reason_conflict_wait">冲突，等待你选择</string>
     <string name="imp_reason_trip_exists">记录已存在（id 相同）</string>

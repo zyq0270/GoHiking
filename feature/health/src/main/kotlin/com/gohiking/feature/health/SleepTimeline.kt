@@ -839,6 +839,24 @@ fun SleepStageTimeline(
             append(stringResource(CoreR.string.health_sleep_wake_up, wakeUpText))
         }
     }
+    // ⚠⚠ 审查修复：泳道几何**只在参数变化时算一次**，不再放进 `DrawScope`。
+    //   原实现把 `sleepLaneHeightsDpOf()` + `map{}` + `ArrayList` 放在 Canvas 的绘制块里
+    //   ⇒ **每次绘制**（重组、主题切换、尺寸变化、每一帧动画）都重新分配两个 List。
+    //   泳道高度只取决于 `(height, lanes, density)` ⇒ 用 remember 缓存。
+    // ⚠ `density` 只在 `DrawScope` 里有 ⇒ 在组合作用域改用 `LocalDensity`
+    val densityNow = androidx.compose.ui.platform.LocalDensity.current
+    val laneHeightsPx = remember(height, lanes, densityNow) {
+        sleepLaneHeightsDpOf(height.value, lanes).map { it * densityNow.density }
+    }
+    val laneTopsPx = remember(laneHeightsPx) {
+        val tops = FloatArray(laneHeightsPx.size)
+        var accPx = 0f
+        laneHeightsPx.forEachIndexed { index, laneHeightPx ->
+            tops[index] = accPx
+            accPx += laneHeightPx
+        }
+        tops
+    }
     Column(modifier = modifier) {
         Canvas(
             modifier = Modifier
@@ -847,14 +865,6 @@ fun SleepStageTimeline(
                 // ⚠ 读屏文案：图本身**没法读** ⇒ 给一句「几点睡、几点醒」
                 .clearAndSetSemantics { contentDescription = spoken },
         ) {
-            // ⚠⚠ **泳道高度 = 纯函数**（可单测）⇒ 画的时候只负责把 dp 换成 px
-            val laneHeightsPx = sleepLaneHeightsDpOf(height.value, lanes).map { it * density }
-            val laneTopsPx = ArrayList<Float>(laneHeightsPx.size)
-            var accPx = 0f
-            laneHeightsPx.forEach { laneHeightPx ->
-                laneTopsPx += accPx
-                accPx += laneHeightPx
-            }
             blocks.forEach { block ->
                 // ⚠⚠ **泳道下标 = 在「画出来的那几条」里的位置**
                 //   ⇒ ⚠ **不是** [SleepStage.level]（REM 默认不画 ⇒ 下标会错位）

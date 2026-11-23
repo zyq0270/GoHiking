@@ -369,6 +369,9 @@ internal fun warningText(w: ImportWarning): String {
     val prefix = w.fileName
     val body = when (w.code) {
         ImportWarningCode.CRS_MISSING -> stringResource(CoreR.string.imp_reason_crs_missing, prefix ?: "")
+        // ⚠ 审查修复：未知 / 不受支持的 crs 此前完全静默（坐标会偏几十到几百米）
+        ImportWarningCode.CRS_UNSUPPORTED ->
+            stringResource(CoreR.string.imp_warn_crs_unsupported, prefix ?: "", w.args.firstOrNull() ?: "")
         ImportWarningCode.SUSPECTED_DUPLICATE ->
             stringResource(CoreR.string.imp_reason_duplicate_named, prefix ?: "")
         ImportWarningCode.MANIFEST_COUNT_MISMATCH ->

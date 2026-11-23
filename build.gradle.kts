@@ -40,6 +40,25 @@ subprojects {
         exclude("**/generated/**")
     }
 
+    // ------------------------------------------------------------------ lint
+    // ⚠⚠ 审查修复：DEV §7.4 的注释写「app/build.gradle.kts（**各模块同理**）」，
+    //   但实际只有 `app` 与 `core:wearable` 两个模块配了 `lint {}` ⇒ 其余 19 个模块
+    //   走 AGP 默认（`warningsAsErrors=false`）⇒ **门禁强度取决于模块作者记不记得加**。
+    // ⇒ 这里统一：所有 Android 模块 `abortOnError = true`（错误必须阻断），
+    //   并把 PRD `F-I18N-41` 要求的三条 i18n 规则**显式设为 error**（任何模块都逃不掉）。
+    // ⚠ **不统一开 `warningsAsErrors`**：本仓存量告警量未经逐模块评估，贸然开启会让
+    //   19 个模块同时变红、只能靠 baseline 藏起来。目标是把它们清完之后再逐个开（棘轮）。
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+            lint {
+                abortOnError = true
+                error += setOf("HardcodedText", "MissingTranslation", "ExtraTranslation")
+                // 版本基线人工裁定（与 app 模块同口径，避免各模块重复写）
+                disable += setOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ ktlint
     // ⚠ ktlint-gradle **不会**把 `ktlintCheck` 挂到 `check` 上 ⇒ CI 必须**显式**调用。
     apply(plugin = "org.jlleitschuh.gradle.ktlint")

@@ -479,6 +479,38 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
     }
 }
 
+/**
+ * **v12 → v13：崩溃恢复快照补齐汇总极值**（审查修复）。
+ *
+ * ## 问题
+ *
+ * `recording_state` 原有 `distanceM` / `ascentAccumM` / `descentAccumM`，但**没有**
+ * `maxAltitudeM` / `minAltitudeM` / `maxSpeedMps` / `pointCount`。
+ * 崩溃恢复后这四个值一律从 `null` / `0` 重算 ⇒ 只覆盖「恢复之后」那段，
+ * 而 `distanceM` 是**全程值** ⇒ 同一条行程里出现
+ * 「最高海拔 < 平均海拔」「最高速度 < 平均速度」这类自相矛盾的数据，
+ * 且 `pointCount` 与 `track_point` 实际行数不一致。
+ *
+ * ## 本迁移做什么
+ *
+ * 纯 `ADD COLUMN`（**不动任何既有列的类型与可空性**）：
+ * - 三个极值列**可空**（null = 「这一场还没测到」⇒ 不冒充 0）；
+ * - `pointCount` 用 `DEFAULT -1`（= 「老快照没有这个信息」⇒ 恢复时按未知处理，
+ *   与 `trip.steps` 的 `-1 = 不可用` 同一约定）。
+ *
+ * ⚠ `ALTER TABLE ... ADD COLUMN` 在 minSdk 26 的 SQLite 3.19 上是支持的
+ *   （不支持的是 `RENAME COLUMN`）⇒ 无需重建表。
+ * ⚠ 默认值必须与 Room 导出的 **13.json** 逐字一致，否则迁移校验失败 ⇒ 升级即崩溃。
+ */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `maxAltitudeM` REAL")
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `minAltitudeM` REAL")
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `maxSpeedMps` REAL")
+        db.execSQL("ALTER TABLE `recording_state` ADD COLUMN `pointCount` INTEGER NOT NULL DEFAULT -1")
+    }
+}
+
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -491,4 +523,5 @@ val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_9_10,
     MIGRATION_10_11,
     MIGRATION_11_12,
+    MIGRATION_12_13,
 )

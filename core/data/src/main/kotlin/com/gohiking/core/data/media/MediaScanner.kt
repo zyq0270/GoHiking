@@ -106,9 +106,19 @@ class MediaScanner @Inject constructor(
      *
      * [force] = true 时**忽略增量指纹，全量重读**（用户手动「重新扫描」或重建索引用）。
      */
+    /**
+     * @param hasMediaLocationPermission 是否持有 `ACCESS_MEDIA_LOCATION`（决定位置结论是否可信）。
+     * @param partialAccess 是否只有**部分媒体访问**（Android 14+「选择照片」模式）。
+     *   ⚠⚠ **审查修复**：部分授权下 `queryStore()` 只返回用户勾选的那一小批，
+     *   而「库里有、这次没扫到 = 已被删除」这条推论的前提（**扫描结果完整**）不成立
+     *   ⇒ 照常删除同步会把未勾选照片的索引**全部删掉**（照片地图一夜变空，且不能自愈）。
+     *   ⇒ `partialAccess == true` 时**跳过删除同步**（与 `anyTableFailed` 同等处理）。
+     * @param force 忽略增量指纹、全量重读 EXIF（用户手动「重新扫描」用）。
+     */
     suspend fun rescan(
         hasMediaLocationPermission: Boolean,
         force: Boolean = false,
+        partialAccess: Boolean = false,
         onProgress: (suspend (ScanProgress) -> Unit)? = null,
     ): Result = withContext(Dispatchers.IO) {
         val (rows, anyTableFailed) = queryStore()
@@ -172,7 +182,9 @@ class MediaScanner @Inject constructor(
         // 七千条索引全被删掉就是七千次独立事务 —— 在真机上这是几十秒的卡顿。
         // 现在按 mediaType 分组，一次 `IN` 查询删一组。
         var removed = 0
-        if (!anyTableFailed) {
+        // ⚠ 部分授权 ⇒ 扫描结果**不完整** ⇒ 绝不能据此判定「已删除」
+        val deletionTrustworthy = !anyTableFailed && !partialAccess
+        if (deletionTrustworthy) {
             val staleByType = oldKeys.keys.filter { it !in seenKeys }
                 .groupBy { it.second }
             staleByType.forEach { (mediaType, keys) ->
@@ -181,7 +193,12 @@ class MediaScanner @Inject constructor(
                 removed += keys.size
             }
         } else {
-            Timber.w("MediaStore 查询有失败，本次跳过删除同步（避免误删 %d 条索引）", oldKeys.size)
+            Timber.w(
+                "本次跳过删除同步（避免误删 %d 条索引）：anyTableFailed=%s partialAccess=%s",
+                oldKeys.size,
+                anyTableFailed,
+                partialAccess,
+            )
         }
 
         Result(

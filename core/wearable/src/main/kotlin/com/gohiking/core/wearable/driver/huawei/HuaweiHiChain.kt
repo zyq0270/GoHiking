@@ -910,6 +910,17 @@ internal fun ByteArray.toHex(): String =
     joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
 
 /**
+ * 字节数组 → 小写 hex，**最多 [maxBytes] 个字节**（超出截断）。
+ *
+ * ⚠ 审查修复：日志里原先写 `payload.toHex().take(1800)` —— 先把整包（最大 100 KB）
+ *   生成 2 倍长的字符串再截断，是无谓分配；这里**先截字节再编码**。
+ */
+internal fun ByteArray.toHex(maxBytes: Int): String {
+    val end = minOf(size, maxBytes)
+    return (0 until end).joinToString("") { index -> "%02x".format(this[index].toInt() and 0xFF) }
+}
+
+/**
  * 字节数组 → **大写** hex 字符串（**JSON 里的十六进制用大写** —— 真机抓包如此：
  * `isoSalt` / `seed` / `token` / `nonce` / `encResult` / `serviceType` / `peerAuthId` 全是大写）。
  */

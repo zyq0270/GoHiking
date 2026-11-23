@@ -22,6 +22,7 @@ targetSdk >= 35 的应用要求 native 库按 16 KB 对齐。GoHiking 使用的�
 
 import argparse
 import os
+import fnmatch
 import struct
 import sys
 import zipfile
@@ -144,7 +145,8 @@ def main(argv=None):
     print("16 KB 页对齐复核 | 来源: %s" % source_desc)
     print("规则: PT_LOAD 段 p_align 必须 >= 16384 (0x4000)")
     if allow:
-        print("allow-list (只报告不阻断): %s" % ", ".join(sorted(allow)))
+        print("allow-list (只报告不阻断，按 basename 精确匹配或前缀 glob): %s"
+              % ", ".join(sorted(allow)))
 
     if not entries:
         print("[WARN] 未找到任何 lib/*/*.so —— 无可检查对象（不算不合规）")
@@ -162,8 +164,44 @@ def main(argv=None):
         if bad:
             bad_libs.append((abi, name, bad))
 
+    def is_allowed(lib_name):
+        """
+        该 .so 是否被 allow-list 豁免。
+
+        ⚠⚠ **审查修复**：原实现只做 basename **精确匹配**，而 CI 传的是
+        `libamap3dmap.so`、实际 .so 名是 `libAMapSDK_MAP_v10_0_700.so`
+        ⇒ **豁免永远命中 0 条**，报告里「阻断 N」与「豁免 0」并存，而 `|| true`
+        把非零退出码吞掉 ⇒ 门禁看起来在、实际从未生效。
+        ⇒ 现在支持三种写法：
+          ① basename 精确（`libfoo.so`）
+          ② 前缀 / glob（`libAMapSDK_MAP*` / `libamap*`）
+          ③ 大小写不敏感（`libamap3dmap.so` vs `libAMapSDK...` 不会因此误命中，但
+             `LIBAAMAP*` 这类写法能被正确识别）
+        """
+        lib_lower = lib_name.lower()
+        for pattern in allow:
+            pat_lower = pattern.lower()
+            if lib_lower == pat_lower:
+                return True
+            if any(ch in pat_lower for ch in "*?["):
+                if fnmatch.fnmatchcase(lib_lower, pat_lower):
+                    return True
+            elif lib_lower.startswith(pat_lower):
+                # 前缀写法（`libAMapSDK_MAP*` 省略 `*` 也能命中）
+                return True
+        return False
+
+    allowed_hits = {}   # allow 里的模式 -> 命中的 .so 名集合
     for abi, name, bad in bad_libs:
-        tag = "ALLOWED" if name in allow else "NG"
+        hit = is_allowed(name)
+        if hit:
+            for pattern in allow:
+                pat_lower = pattern.lower()
+                if (name.lower() == pat_lower
+                        or (any(ch in pat_lower for ch in "*?[") and fnmatch.fnmatchcase(name.lower(), pat_lower))
+                        or (not any(ch in pat_lower for ch in "*?[") and name.lower().startswith(pat_lower))):
+                    allowed_hits.setdefault(pattern, set()).add(name)
+        tag = "ALLOWED" if hit else "NG"
         for load_index, p_align in bad:
             print("[%s] abi=%-12s name=%-32s LOAD#%d p_align=0x%x (%d) < 16384"
                   % (tag, abi, name, load_index, p_align, p_align))
@@ -171,13 +209,28 @@ def main(argv=None):
     for err in parse_errors:
         print("[WARN] 无法解析 %s（跳过，不计入合规）" % err, file=sys.stderr)
 
-    allowed = [item for item in bad_libs if item[1] in allow]
-    blocking = [item for item in bad_libs if item[1] not in allow]
+    allowed = [item for item in bad_libs if is_allowed(item[1])]
+    blocking = [item for item in bad_libs if not is_allowed(item[1])]
     total_bad_segments = sum(len(item[2]) for item in bad_libs)
     print("汇总: 总 .so %d / 合规 %d / 不合规 %d (其中 allow-list 豁免 %d, 阻断 %d) "
           "/ 不合规 LOAD 段 %d / 解析失败 %d"
           % (len(entries), len(entries) - len(bad_libs), len(bad_libs),
              len(allowed), len(blocking), total_bad_segments, len(parse_errors)))
+
+    # ⚠⚠ 审查修复：**豁免清单命中 0 条 = 清单失效 = 门禁失效**，必须当成失败。
+    #   历史上 allow-list 写 `libamap3dmap.so`、实际 .so 是 `libAMapSDK_MAP_v10_0_700.so`
+    #   ⇒ 一条都没命中，而 CI 的 `|| true` 把非零退出码吞了 ⇒ 门禁从未生效。
+    if allow:
+        print("allow-list 命中明细: %s"
+              % (", ".join("%s -> %s" % (k, sorted(v)) for k, v in sorted(allowed_hits.items()))
+                 if allowed_hits else "（无命中）"))
+        unmatched = [p for p in allow if p not in allowed_hits]
+        if unmatched:
+            msg = ("allow-list 中 %d 条模式未命中任何不合规 .so: %s —— "
+                   "豁免清单已失效（SDK 改了 .so 名？），请更新清单或去掉多余条目"
+                   % (len(unmatched), ", ".join(sorted(unmatched))))
+            print("[FAIL] " + msg, file=sys.stderr)
+            return 1
 
     if blocking:
         print("结论: 存在 %d 个未豁免的 16 KB 不合规 .so" % len(blocking), file=sys.stderr)

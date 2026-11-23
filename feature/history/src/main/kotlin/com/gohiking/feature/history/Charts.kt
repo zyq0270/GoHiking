@@ -204,7 +204,10 @@ fun GainSplitsTable(gainSplits: List<GainSplit>, modifier: Modifier = Modifier) 
         rows = gainSplits.map { s ->
             listOf(
                 stringResource(CoreR.string.hist_splits_gain_no, s.index + 1),
-                stringResource(CoreR.string.common_stat_gain, Formatters.metersText(s.gainM)),
+                stringResource(
+                    CoreR.string.common_stat_gain,
+                    Formatters.metersText(s.gainM) ?: stringResource(CoreR.string.common_stat_unknown),
+                ),
                 Formatters.distanceText(s.distanceM),
                 s.paceSecPerKm?.let { Formatters.paceText(it) }
                     ?: stringResource(CoreR.string.common_stat_unknown),

@@ -161,13 +161,19 @@ class HealthSampleBuffer(
      * @return 按时间戳（= 窗口起点）升序的窗口行列表；缓冲为空时返回空列表。
      */
     fun toEntities(tripId: String?): List<HealthSampleEntity> = synchronized(lock) {
-        (finalizedWindows + aggregator.finalizeAll())
+        // ⚠⚠ 审查修复：**必须取走**（drain）而不是只读。
+        //   原实现用 `aggregator.finalizeAll()`（纯读、窗口不移除）+ 不清 `finalizedWindows`
+        //   ⇒ `toEntities()` 第二次调用（「保存失败 → 重试」这条 UI 路径）会产出**同一批行**，
+        //     正确性只能靠数据库唯一索引兜底。现在「取一次 = 定稿一次」。
+        val drained = finalizedWindows + aggregator.drainFinalized()
+        finalizedWindows.clear()
+        drained
             .mapNotNull { it.toEntity(tripId) }
             .sortedBy { it.timestamp }
     }
 
     /** 当前缓冲的**窗口行**条数（已定稿 + 进行中；各指标 × 各来源之和）。 */
-    val size: Int get() = synchronized(lock) { finalizedWindows.size + aggregator.finalizeAll().size }
+    val size: Int get() = synchronized(lock) { finalizedWindows.size + aggregator.currentWindowCount() }
 
     /**
      * **换输出颗粒度**（用户改了「运动套」的颗粒度 ⇒ 对**新**窗口生效）。
@@ -187,6 +193,14 @@ class HealthSampleBuffer(
      * ⚠ 这个计数必须被露出来 —— 静默丢 = 数据看起来完整、其实是假的。
      */
     val droppedLateSamples: Int get() = aggregator.droppedLateSamples
+
+    /**
+     * 累计**计数器回退**次数（`SUM_DELTA` 指标的上报值小于上一次 ⇒ 视为计数器重置）。
+     *
+     * ⚠ 回退时聚合器**不计增量、绝不写负数**（否则窗口行会出现「−490 步」这类伪数据）；
+     *   这个计数让「这段本来就没走」与「设备把累计值清零了」可以被区分。
+     */
+    val counterResets: Int get() = aggregator.counterResets
 
     /** 清空缓冲（逐场重建 / 保存成功 / 丢弃时调用） */
     fun clear() {

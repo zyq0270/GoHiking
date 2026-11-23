@@ -159,4 +159,4 @@ PRD / DEV 升版本时，**头部版本号、修订记录、§13 需求索引总
 
 ## 7. 审查 / 整改链
 
-仓库里成体系的审查文档链（`docs/GoHiking-代码审查报告-*`、`docs/代码审查整改台账-*`、`docs/代码审查整改核验报告-*`，现已归档到 `docs/archive/`）：**发现 → 处置 → 独立核验 → 归档**四段式，每段自带编号（`STD-<分区>-<nn>` / `SPC-<分区>-<nn>`）。新增一轮整改时沿用这套编号与台账结构，并在 `docs/archive/README.md` 补台账行。
+仓库里成体系的审查文档链（`docs/archive/GoHiking-代码审查报告-*.md`、`docs/archive/代码审查整改台账-*.md`、`docs/archive/代码审查整改核验报告-*.md`；台账见 `docs/archive/README.md`）：**发现 → 处置 → 独立核验 → 归档**四段式，每段自带编号（`STD-<分区>-<nn>` / `SPC-<分区>-<nn>`）。新增一轮整改时沿用这套编号与台账结构，并在 `docs/archive/README.md` 补台账行。

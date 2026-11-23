@@ -155,6 +155,9 @@ class AmbientRowPlanner(
      */
     val droppedLateSamples: Int get() = output.droppedLateSamples
 
+    /** **累计计数器回退次数**（`SUM_DELTA` ⇒ 上报值小于上一次；口径见 [ArbitrationOutput.counterResets]）。 */
+    val counterResets: Int get() = output.counterResets
+
     /**
      * **常态取数的周期**（毫秒）= 该场景下**最细**的生效颗粒度（PRD `F-WEAR-48` ②）。
      *

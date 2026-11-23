@@ -46,7 +46,8 @@ data class TripRowUi(
     val monthKey: String, // yyyy-MM，groupByMonth 时的分组键
     val distanceText: String,
     val durationText: String,
-    val ascentText: String,
+    /** 爬升文案；**null = 无可信数据**（UI 显示「—」，绝不渲染成 0 m）。 */
+    val ascentText: String?,
     val paceText: String?, // null → 「—」（F-HIS-34）
     val isBlind: Boolean = false, // 盲步记录（列表角标，盲步 F-BLIND-18）
     /** 真实轨迹抽稀后的缩略图折线（lat,lng 交替）；空 = 无轨迹，UI 画占位灰线而不伪装 */
@@ -57,7 +58,8 @@ data class ListSummaryUi(
     val count: Int,
     val totalDistanceText: String,
     val totalDurationText: String,
-    val totalAscentText: String,
+    /** 合计爬升文案；**null = 无可信数据**（UI 显示「—」）。 */
+    val totalAscentText: String?,
 )
 
 data class HistoryUiState(

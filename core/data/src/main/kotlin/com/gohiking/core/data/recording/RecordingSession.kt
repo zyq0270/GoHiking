@@ -184,6 +184,17 @@ class RecordingSession @Inject constructor(
     }
 
     // —— 逐场可变状态（start() 时重建，绝不跨场继承）——
+    /**
+     * **会话代次**（审查修复）：每场记录 +1，用于挡住**迟到的旧写入**。
+     *
+     * ⚠ 「开始采集健康样本」在 `startHealthCollection()` 的协程里、且在 `settings.first()`
+     *   这个**挂起点之后** ⇒ 用户「开始记录 → 立刻停止」时，`stop()` 先写
+     *   `setRecordingActive(false)`，随后那个已越过挂起点的协程才写 `true`
+     *   ⇒ 仓库侧此后一直认为「正在记录」⇒ 常态采集被**永久停写**。
+     * ⇒ 代次让仓库侧能识别「这是上一场迟到的写入」并丢弃。
+     */
+    @Volatile
+    private var sessionEpoch: Long = 0L
     private var tripId: String? = null
     private var plannedRouteId: String? = null
     private var planName: String? = null // F-PLAN-44：关联计划名（F-REC-08 未命名时采用）
@@ -493,8 +504,17 @@ class RecordingSession @Inject constructor(
         healthBuffer = HealthSampleBuffer(sportArbitrationConfig.value.toGranularitySettings())
         healthJob?.cancel()
         healthJob = null
+        // ⚠ 新一场 ⇒ 代次 +1（挡住上一场迟到未执行的 setRecordingActive(true)）
+        sessionEpoch += 1L
+        // ⚠⚠ 审查修复：`healthPersistEnabled` 必须**逐场重置**。
+        //   原实现只在 `startHealthCollection()` 的协程里赋值，且那行位于
+        //   `if (!wearCollectEnabled) return@launch` **之后** ⇒ 上一场是 true、本场关掉
+        //   主开关（wearCollectEnabled）时，该字段仍为 true ⇒ 手机链的步数窗口照样
+        //   写进 healthBuffer 并随行程落库 —— 与「主开关关闭 = 不连、不采、不存」相反。
+        //   逐场先置 false（保守：默认不落库），由采集协程在真正需要时再打开。
+        healthPersistEnabled = false
         // ⚠ 本场尚未开始采健康样本 ⇒ 仓库侧**不写常态行**（见 HealthRepository.setRecordingActive）
-        healthRepository.setRecordingActive(false)
+        healthRepository.setRecordingActive(sessionEpoch, false)
         lastFlushAtMs = System.currentTimeMillis()
         lastStatePersistAtMs = lastFlushAtMs
         sampler = TrackSampler()
@@ -808,7 +828,9 @@ class RecordingSession @Inject constructor(
         healthJob = null
         // ⚠ **记录期结束 ⇒ 仓库侧恢复常态落库**（PRD F-WEAR-35「采到就存」）
         //   ⚠ 缓冲里的样本仍会随行程落库 ⇒ 与常态行**不重复**（本场采集期间仓库侧没写过常态行）
-        healthRepository.setRecordingActive(false)
+        //   ⚠ 带 epoch：本场协程里可能还有一个**迟到未执行**的 `true`（挂起点之后才跑）
+        //     ⇒ 仓库侧按代次丢弃它，不会把常态采集永久停写（审查修复）
+        healthRepository.setRecordingActive(sessionEpoch, false)
         stepsCollectJob?.cancel()
         stepsCollectJob = null
         releaseStepSource()
@@ -906,11 +928,16 @@ class RecordingSession @Inject constructor(
         hasBarometer = snap.hasBarometer
         movingSecBySegment = parseMovingSecBySegment(snap.movingSecBySegmentJson) // 崩溃恢复必须读回（§4.12）
         lastSampleTsMs = null
-        maxSpeedMps = null
         distanceM = snap.distanceM
-        pointCount = 0
-        maxAltitudeM = null
-        minAltitudeM = null
+        // ⚠⚠ 审查修复（v13）：汇总极值从快照读回，**不再一律清零**。
+        //   原实现把 maxSpeedMps / pointCount / maxAltitudeM / minAltitudeM 全清空，
+        //   而 distanceM 是全程值 ⇒ 落库后出现「最高海拔 < 平均海拔」这类自相矛盾的数据。
+        // ⚠ 老快照（v12 及以前）没有这些列 ⇒ 值为 null / -1 ⇒ 走下面的**反算**兜底，
+        //   而不是冒充 0（0 m 海拔 / 0 个点都是假数据）。
+        maxAltitudeM = snap.maxAltitudeM
+        minAltitudeM = snap.minAltitudeM
+        maxSpeedMps = snap.maxSpeedMps
+        pointCount = snap.pointCount
         buffer.clear()
         // N-30：读回崩溃前已打下的标记（此前这里只 clear，标记全丢）。
         // 轨迹点/统计都能从快照恢复，唯独标记是「只增不快照」的数据，必须回库取。
@@ -974,11 +1001,22 @@ class RecordingSession @Inject constructor(
         }
         blindWalkedM = restoredWalkedM
         currentSteps = -1
+        // ⚠⚠ 审查修复（v13）：**老快照兜底** —— 从 v12 及更早的快照恢复时，
+        //   汇总极值四列不存在（null / -1）⇒ 用**已落库的轨迹点反算**。
+        //   点就在库里（记录期分批落库），能算准；比「从 0 重算」如实得多。
+        //   ⚠ 反算不出（无点 / 读库失败）⇒ 保持 null / -1（**未知**），绝不冒充 0。
+        if (snap.pointCount < 0 || snap.maxAltitudeM == null || snap.maxSpeedMps == null) {
+            restoreAggregatesFromStoredPoints(snap.tripId)
+        }
         // 崩溃恢复 = 新的一场 ⇒ 仲裁会话与基准都重建（不继承上一场的冻结源）
         // ⚠ 审查修复：SPC-6-04 —— 同样按**「运动套」**的生效规则建
         arbitration = HealthArbitrationSession.withConfig(sportArbitrationConfig.value)
         // 崩溃恢复的缓冲是空的（进程被杀 ⇒ 内存缓冲全丢）⇒ 按「运动套」颗粒度重建一份
         healthBuffer = HealthSampleBuffer(sportArbitrationConfig.value.toGranularitySettings())
+        // ⚠ 审查修复：逐场重置落库开关（理由见 start()）；恢复后由采集协程按设置再打开。
+        healthPersistEnabled = false
+        // ⚠ 恢复 = 新的一场 ⇒ 代次 +1（与 start() 同一口径）
+        sessionEpoch += 1L
         stepBaselines.clear()
         pendingPhoneSteps = null
         phoneStepEligibleAtMs = 0L
@@ -1308,10 +1346,32 @@ class RecordingSession @Inject constructor(
      * ⚠ **手机计步链本身已是本场增量**（级①/②/③ 都以记录开始为基准 —— 既有链的契约）⇒ 原样用；
      *   **设备上报的是累计值**（如「今日步数」）⇒ 必须扣掉会话起点的那个值，
      *   否则行程步数会把开机以来的步数全算进去（一个荒谬的数字）。
+     *
+     * ⚠⚠ **审查修复：计数器回退 ≠ 负增量**。
+     *   原实现直接 `raw - base`，于是设备侧累计值**变小**时（设备重启 / 换手 / 跨天清零 /
+     *   **记录期内重连**导致驱动内部累计归零 —— 重连会新建 `HuaweiSession`，其
+     *   `stepCumulative` 从 0 重来）会算出**负数** ⇒ `trip.steps` 倒退、
+     *   `health_sample` 落进负值窗口行 ⇒ `AVG(value)` 被污染。
+     *
+     * ⇒ 现在：`raw >= base` ⇒ 正常差值；`raw < base` ⇒ 视为**计数器重置**，
+     *   **把基准重设到当前值**（本段增量为 0，下一段从新基准算起），并记一条日志。
+     *   与 `SensorCounterStepSource` 的 `regressed` 是同一口径（设备重启不累加，不编数据）。
      */
     private fun sessionRelativeSteps(source: DataSourceRef, raw: Double): Double {
         if (source.kind == SourceKind.PHONE_SENSOR) return raw
-        val base = stepBaselines.getOrPut(source.id.wire) { raw }
+        val key = source.id.wire
+        val base = stepBaselines.getOrPut(key) { raw }
+        if (raw < base) {
+            // 计数器重置：不产出负增量，只把基准对齐到新值（`getOrPut` 已写入 = 本段 0 增量）
+            Timber.w(
+                "步数源计数器回退（source=%s raw=%.0f base=%.0f）⇒ 视为重置，本段增量按 0 计",
+                key,
+                raw,
+                base,
+            )
+            stepBaselines[key] = raw
+            return 0.0
+        }
         return raw - base
     }
 
@@ -1358,7 +1418,7 @@ class RecordingSession @Inject constructor(
             phoneStepEligibleAtMs = Long.MAX_VALUE
             // ⚠ **本场开始采健康样本** ⇒ 仓库侧**不写常态行**
             //   （本场样本由本类的缓冲随行程落库 ⇒ 双写会重复计数）
-            healthRepository.setRecordingActive(true)
+            healthRepository.setRecordingActive(sessionEpoch, true)
             // 设备样本 → 候选源 → 仲裁 → 缓冲（落库开关）/ 行程统计。
             // ⚠ **不直接落库**：记录期还没有 trip 行，外键会拒绝（FOREIGN KEY constraint failed）。
             healthPersistEnabled = settings.wearSaveEnabled
@@ -1766,10 +1826,16 @@ class RecordingSession @Inject constructor(
         )
         // N-17：与 UI 线程的 markSummit/dropMarker 互斥
         synchronized(markersLock) { markers += marker }
+        // N-30：标记随打随落库（**登顶点与手动标记同样要走这条**）。
+        //   ⚠ 审查修复：此前这里漏了 persistMarker ⇒ 只有提醒标记（addAlertMarker）真正落库，
+        //   而 KDoc 声称「登顶点、手动标记、提醒标记全部」都不丢 —— 实际是注释与实现不一致：
+        //   进程被系统回收（前台服务被杀 / 崩溃）后，登顶点与手动标记**全部丢失**，
+        //   且恢复时 sequenceByType 只从残留的提醒标记重建 ⇒ 新标记序号也会错位。
+        persistMarker(marker)
         publishMarkers()
-        // F-ALERT-29 / F-REC-35：提醒打点同样给触觉反馈（不看屏也能感知「已经记了一笔」）
-        if (vibrateEnabled.value) GhHaptics.tap(context)
-        // F-REC-35：打点震动（登顶两下 / 其余一下），开关取设置项 alert_vibrate
+        // F-ALERT-29 / F-REC-35：打点触觉反馈（不看屏也能感知「已经记了一笔」），
+        //   登顶两下 / 其余一下；开关取设置项 alert_vibrate。
+        //   ⚠ 审查修复：此前先无条件 tap 一次、再按类型 summit/tap 一次 ⇒ 登顶点会震三下。
         if (vibrateEnabled.value) {
             if (type == "SUMMIT") GhHaptics.summit(context) else GhHaptics.tap(context)
         }
@@ -1876,12 +1942,59 @@ class RecordingSession @Inject constructor(
                             Json.encodeToString(BlindSpokenMarks.serializer(), blindSpokenMarks)
                         }.getOrNull()
                     },
+                    // v13 审查修复：汇总极值必须进快照 ⇒ 恢复后与崩溃前一致。
+                    // ⚠ 这里的值都是**本地 `var`**（同一次采样里更新），不是从 state 取的
+                    //   （state 是给 UI 的快照，可能落后一拍）。
+                    maxAltitudeM = maxAltitudeM,
+                    minAltitudeM = minAltitudeM,
+                    maxSpeedMps = maxSpeedMps,
+                    pointCount = pointCount,
                     updatedAt = lastStatePersistAtMs,
                 ),
             )
         } catch (t: Throwable) {
             Timber.e(t, "recording_state 持久化失败")
         }
+    }
+
+    /**
+     * **用已落库的轨迹点反算**汇总极值（老快照兜底；v13 审查修复）。
+     *
+     * 只在「快照缺这些列」（v12 及更早）时调用。点已在库里（记录期每 10 点 / 5 秒分批落库），
+     * 能算准 —— 比「从 0 重算」如实得多。
+     *
+     * ⚠ **算不出就保持「未知」**：无点 / 读库失败时不动现有字段（null / -1），
+     *   绝不写入 0（0 m 海拔、0 个点都是假数据）。
+     * ⚠ 只覆盖**仍然未知**的字段：快照里已有的值优先（那是崩溃前的真值）。
+     */
+    private suspend fun restoreAggregatesFromStoredPoints(tripId: String) {
+        val points = try {
+            withContext(Dispatchers.IO) { db.trackPointDao().allOf(tripId) }
+        } catch (t: Throwable) {
+            Timber.w(t, "恢复汇总极值：读取轨迹点失败，保持「未知」")
+            return
+        }
+        if (points.isEmpty()) {
+            Timber.w("恢复汇总极值：该行程还没有落库的轨迹点，保持「未知」")
+            return
+        }
+        if (pointCount < 0) pointCount = points.size
+        if (maxAltitudeM == null) {
+            maxAltitudeM = points.mapNotNull { it.altitude }.maxOrNull()
+        }
+        if (minAltitudeM == null) {
+            minAltitudeM = points.mapNotNull { it.altitude }.minOrNull()
+        }
+        if (maxSpeedMps == null) {
+            maxSpeedMps = points.mapNotNull { it.speedMps }.maxOrNull()
+        }
+        Timber.i(
+            "恢复汇总极值（反算）points=%d maxAlt=%s minAlt=%s maxSpeed=%s",
+            pointCount,
+            maxAltitudeM?.toString() ?: "-",
+            minAltitudeM?.toString() ?: "-",
+            maxSpeedMps?.toString() ?: "-",
+        )
     }
 
     /** 解析逐段运动秒数 JSON（崩溃恢复）；格式损坏按空处理，绝不因此拒绝恢复 */

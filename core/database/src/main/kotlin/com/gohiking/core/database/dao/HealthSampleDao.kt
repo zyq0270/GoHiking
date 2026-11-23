@@ -132,6 +132,21 @@ interface HealthSampleDao {
     suspend fun byTripId(tripId: String): List<HealthSampleEntity>
 
     /**
+     * 某次行程的**窗口行**（导出专用；PRD `F-WEAR-42` ③「导出与统计同一口径」）。
+     *
+     * ⚠⚠ 审查修复：导出此前走 [byTripId]（**不过滤** `windowStartMs`）⇒ 老库里残留的
+     *   **原始行**（v9 之前写入、`windowStartMs IS NULL`）会被一并导出，`ImportEngine`
+     *   又原样还原 ⇒ 用户「导出→导入」一次，健康段就多出一份本不该存在的原始行，
+     *   而详情页统计（只读窗口行）与导出文件条数**终身不一致**。
+     * ⇒ 导出改用本方法（与 `summaryOf` / `sourcesOf` / `summaryBySource` 同一个过滤条件）。
+     */
+    @Query(
+        "SELECT * FROM health_sample WHERE tripId = :tripId AND windowStartMs IS NOT NULL " +
+            "ORDER BY timestamp ASC, id ASC",
+    )
+    suspend fun windowsOfTrip(tripId: String): List<HealthSampleEntity>
+
+    /**
      * 记录详情页「健康数据」区块的数据源（曲线 + 实时刷新）。
      *
      * ⚠⚠ 排序键同样是 **`(timestamp ASC, id ASC)`** —— 理由见 [byTripId]。

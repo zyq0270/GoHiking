@@ -39,6 +39,14 @@ object ElevationInterpolator {
 
     /** 距离小于此值视为同一格网点，直接采用（避免 `1/d²` 除零/爆炸）。 */
     private const val COINCIDENT_M = 1.0
+
+    /**
+     * **每轴最多枚举多少个格网 key**（防高纬爆炸）。
+     *
+     * 取值依据：北纬 60 度以内 nLng <= 540；512 足以覆盖国内全部徒步场景，
+     * 而高纬/极区本来就没有 DEM 覆盖 => 跳过本地缓存、走远程更合理。
+     */
+    private const val MAX_GRID_KEYS_PER_AXIS = 512L
     private const val EARTH_RADIUS_M = 6371000.0
 
     const val REASON_NO_CACHE = "本地无缓存"
@@ -94,9 +102,23 @@ object ElevationInterpolator {
         val lat5 = (lat * 1e5).roundToLong()
         val lng5 = (lng * 1e5).roundToLong()
         val metersPerDegLat = 110_540.0
+        // ⚠ `coerceAtLeast(1e-3)` 是防「cos ≈ 0 时除零」的兜底，但它的副作用是
+        //   极区每度经线只剩 111 m ⇒ nLng 会膨胀到数十万（见下面的上限说明）。
         val metersPerDegLng = 111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(1e-3)
+        // ⚠⚠ 审查修复：**每轴格网数必须设上限**。
+        //   `nLng ∝ 1/cos(lat)`：北纬 30° 时约 312（625 个 key，可接受）；
+        //   但极区（cos 被兜到 1e-3 ⇒ 111 m/度）时 nLng ≈ 270 000
+        //   ⇒ **单点就构造 54 万个 Double**，再切出上千个 chunk、发起上千次 SQL
+        //   ⇒ OOM / ANR。触发条件只是「轨迹或 POI 落在高纬」（出境 GPX、极地记录）。
+        //   ⇒ 钳制到 [MAX_GRID_KEYS_PER_AXIS]；超出时返回**空列表**（调用方按
+        //     「本地缓存没有可用格网」处理 ⇒ 走远程 / 降级，而不是把内存打爆）。
         val nLat = ceil(RADIUS_M / metersPerDegLat * 1e5).toLong()
         val nLng = ceil(RADIUS_M / metersPerDegLng * 1e5).toLong()
+        if (nLat > MAX_GRID_KEYS_PER_AXIS || nLng > MAX_GRID_KEYS_PER_AXIS) {
+            // ⚠ 这里**不打日志**（core:elevation 不依赖 timber）；「为什么本地缓存没命中」
+            //   由调用方通过 `lastLookupReason()` 渠道对外说明（本类既有机制）。
+            return emptyList<Double>() to emptyList()
+        }
         val latKeys = ((lat5 - nLat)..(lat5 + nLat)).map { it.toDouble() / 1e5 }
         val lngKeys = ((lng5 - nLng)..(lng5 + nLng)).map { it.toDouble() / 1e5 }
         return latKeys to lngKeys

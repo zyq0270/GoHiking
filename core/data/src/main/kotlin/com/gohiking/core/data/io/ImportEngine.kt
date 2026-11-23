@@ -157,8 +157,35 @@ class ImportEngine(private val sink: ImportSink) {
                     warnings.add(
                         ImportWarning(code = ImportWarningCode.CRS_MISSING, fileName = f.name)
                     )
+                } else if (normalizeCrs(crs) == null) {
+                    // ⚠ 审查修复：**声明了但不受支持**的 crs 此前完全静默
+                    //   ⇒ 用户看到线路整体偏移却无从判断原因。
+                    warnings.add(
+                        ImportWarning(
+                            code = ImportWarningCode.CRS_UNSUPPORTED,
+                            fileName = f.name,
+                            args = listOf(crs),
+                        )
+                    )
                 }
                 val startMs = IoCodecs.fromIso(trip.startTime, 0L)
+                // ⚠⚠ 审查修复：**startTime 解析不出来 ⇒ 拒收这一条**。
+                //   原实现把缺失降级成 0（1970-01-01）落库：历史列表按 startTime DESC 排序时
+                //   沉到最底、日期显示 1970、按天分组全错；更糟的是
+                //   `suspectedDuplicateTripIds` 对 `<= 0` 直接返回空集 ⇒ 这类行程**永远查不出重复**
+                //   ⇒ 重复导入会真的产生重复行。宁可拒收一条坏数据，也不往库里塞 1970 年的行程。
+                if (startMs <= 0) {
+                    Timber.w("导入拒收：startTime 无法解析 file=%s raw=%s", f.name, trip.startTime)
+                    items.add(
+                        ItemResult(
+                            f.name,
+                            ItemResult.Status.FAILED,
+                            ImportReasonCode.PARSE_FAILED,
+                            arg = trip.startTime,
+                        )
+                    )
+                    continue
+                }
                 val existing = sink.existingTripIds(listOf(trip.id))
                 val suspected = if (startMs > 0 && sink.suspectedDuplicateTripIds(trip.name, startMs).isNotEmpty()) {
                     warnings.add(
@@ -233,11 +260,19 @@ class ImportEngine(private val sink: ImportSink) {
         restoredMedia: Map<String, String> = emptyMap(),
     ): TripBundle {
         val t = envelope.trip
-        val fileCrs = t.crs ?: WGS84 // 缺失按 WGS-84（PRD 7.5）
+        // ⚠ 缺失按 WGS-84（PRD 7.5）
+        val fileCrs = normalizeCrs(t.crs) ?: WGS84
         val toGcj: (Double, Double) -> Pair<Double, Double> = when (fileCrs) {
-            "GCJ-02" -> { lat, lng -> lat to lng }
-            WGS84, "WGS84", "wgs-84" -> { lat, lng -> CoordinateConverter.wgs84ToGcj02(lat, lng) }
-            else -> { lat, lng -> lat to lng } // 未知坐标系：原样入库（内部统一 GCJ-02 的最接近假设）
+            GCJ02 -> { lat, lng -> lat to lng }
+            WGS84 -> { lat, lng -> CoordinateConverter.wgs84ToGcj02(lat, lng) }
+            // ⚠⚠ 审查修复：**未知坐标系不再静默原样入库**。
+            //   原实现 `else -> { lat to lng }` 把 `BD-09` / `CGCS2000` / `WGS_84` / `EPSG:4326`
+            //   等一律当成「已是 GCJ-02」⇒ 实际是 WGS-84 时坐标偏 40–686 m、是 BD-09 时偏 300–800 m，
+            //   而用户完全不会被提示（预览只列了个集合，执行阶段静默）。
+            //   ⇒ 改为按 **WGS-84 转换**（误判方向后果更小：把 GCJ 当 WGS 只多偏一次，
+            //     把 WGS 当 GCJ 会**在错的坐标上再叠一次偏移**），并由调用方给出
+            //     `ImportWarning(CRS_UNSUPPORTED)` 让用户知道。
+            else -> { lat, lng -> CoordinateConverter.wgs84ToGcj02(lat, lng) }
         }
         val startTime = IoCodecs.fromIso(t.startTime, 0L)
         val endTime = IoCodecs.fromIso(t.endTime, startTime)
@@ -445,6 +480,17 @@ class ImportEngine(private val sink: ImportSink) {
             )
         }
 
+        // ⚠ 审查修复：trip 里**内嵌的**计划线路必须一起落库（否则 plannedRouteId 是悬空引用）。
+        //   `planned_route` 无硬外键 ⇒ 悬空 id 不报错 ⇒ 详情页「关联线路」静默消失。
+        //   ⚠ 只在内嵌线路自带 id 时才建立关联（没 id 就无从关联，也不该编一个）。
+        val embeddedRoute = t.plannedRoute?.let { routeJson ->
+            if (routeJson.id.isNullOrBlank()) {
+                Timber.w("导入：trip 内嵌计划线路没有 id ⇒ 不建立关联（避免悬空引用）tripId=%s", t.id)
+                null
+            } else {
+                toRouteBundle(PlannedRouteEnvelope(plannedRoute = routeJson))
+            }
+        }
         return TripBundle(
             trip = tripEntity,
             points = points,
@@ -452,6 +498,8 @@ class ImportEngine(private val sink: ImportSink) {
             media = media,
             blindWalk = blindWalkEntity,
             health = health,
+            // ⚠ 内嵌线路的 id 必须与 trip.plannedRouteId 一致（同一个 id 才关联得上）
+            plannedRoute = embeddedRoute?.takeIf { it.route.id == tripEntity.plannedRouteId },
         )
     }
 
@@ -464,7 +512,36 @@ class ImportEngine(private val sink: ImportSink) {
         blindWalk = blindWalk?.copy(tripId = newId),
         // 健康样本同理（外键指向 trip(id)；D-78）
         health = health.map { it.copy(id = 0, tripId = newId) },
-    )
+        // ⚠ 内嵌计划线路也要换 id（否则「保留两者」会产生两条 trip 指向同一条 planned_route，
+        //   覆盖导入其中一条时会连带删掉另一条的线路）
+        plannedRoute = plannedRoute?.reid(),
+    ).let { b ->
+        // trip.plannedRouteId 必须跟着换成新线路 id（否则又变成悬空引用）
+        b.copy(trip = b.trip.copy(plannedRouteId = b.plannedRoute?.route?.id))
+    }
+
+    /**
+     * **给内嵌线路换一整套 id**（线路 / 段 / 途经点，并修正它们的互相引用）。
+     *
+     * ⚠ 只换线路 id 而段 / 途经点仍指向旧 id ⇒ 段的外键指向不存在的线路。
+     * ⚠ 途经点的 `legId` 必须映射到**新** leg id（不是原样保留）。
+     */
+    private fun PlannedRouteBundle.reid(): PlannedRouteBundle {
+        val newRouteId = UUID.randomUUID().toString()
+        val legIdMap = legs.associate { it.id to UUID.randomUUID().toString() }
+        return PlannedRouteBundle(
+            route = route.copy(id = newRouteId),
+            legs = legs.map { leg ->
+                leg.copy(id = legIdMap.getValue(leg.id), plannedRouteId = newRouteId)
+            },
+            waypoints = waypoints.map { wp ->
+                wp.copy(
+                    id = UUID.randomUUID().toString(),
+                    legId = legIdMap[wp.legId] ?: wp.legId,
+                )
+            },
+        )
+    }
 
     internal fun toRouteBundle(envelope: PlannedRouteEnvelope): PlannedRouteBundle {
         val r = envelope.plannedRoute
@@ -523,6 +600,29 @@ class ImportEngine(private val sink: ImportSink) {
 
     companion object {
         private const val WGS84 = "WGS-84"
+        private const val GCJ02 = "GCJ-02"
+
+        /**
+         * 把文件里声明的 crs **归一化**成受支持的两个值之一；**不认识 ⇒ null**。
+         *
+         * ⚠ 审查修复：原实现只认 4 个字面量（`GCJ-02` / `WGS-84` / `WGS84` / `wgs-84`），
+         *   而 `WGS_84` / `EPSG:4326` / `CGCS2000` / `BD-09` 等写法一律走 `else`
+         *   ⇒ 被当成「已是 GCJ-02」静默入库（坐标偏差几十到几百米，且无任何提示）。
+         * ⇒ 现在做**大小写 / 分隔符归一化**（`_` `-` `:` 空格都视为同一类），
+         *   覆盖常见写法变体；真正不认识的取值返回 `null`，由调用方告警并**按 WGS-84 处理**。
+         */
+        internal fun normalizeCrs(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val key = raw.trim().uppercase()
+                .replace('_', '-')
+                .replace(':', '-')
+                .replace(" ", "")
+            return when (key) {
+                "GCJ-02", "GCJ02", "GCJ-2000" -> GCJ02
+                "WGS-84", "WGS84", "WGS-1984", "EPSG-4326", "EPSG4326" -> WGS84
+                else -> null
+            }
+        }
 
         /**
          * F-IO-64：超过此体积的导入必须先提示确认（PRD 7.5 / DEV §5.2 P-17）。

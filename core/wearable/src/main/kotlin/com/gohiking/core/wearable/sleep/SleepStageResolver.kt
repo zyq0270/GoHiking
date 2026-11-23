@@ -142,6 +142,13 @@ object SleepStageResolver {
      *
      * ⚠ **分夜请用 [resolveStagedNights]**（⚠ 本方法**不**做连通分量分组）。
      *
+     * ⚠⚠ **审查修复：没有合法段 ⇒ `null`**（不是「1970-01-01 的一夜」）。
+     *   原实现用 `earliestStart(intervals) ?: 0L` 兜底 ⇒ 空输入会算出
+     *   `localDate = 1970-01-01` 的「一夜」（`totalSleepMs = 0`、`segments` 空），
+     *   而本文件 KDoc 承诺「没有合法段 ⇒ 空列表」、`resolveStagedNights` 也确实返回空列表。
+     *   ⇒ 1970 归属日的行是 `SleepNights` 里说的「永远读不出来的死行」；空输入必须如实返回
+     *     「没有这一夜」。
+     *
      * @param segments 在睡区间（⚠ 顺序不限、允许重叠）。
      * @param data 睡眠数据（活动 + PPG 记录）的解析结果。
      * @param calibration 标定配置（⚠ **未标定 ⇒ `stage` 全为 `null`**）。
@@ -150,7 +157,7 @@ object SleepStageResolver {
      * @param sourceName 来源显示名快照（可空）。
      * @param ppgPeaks 解压后的 **PPG 峰列表**（可空 ⇒ HRV 不可用）。
      * @param localDate 归属日；⚠ `null` ⇒ 按**最早分段的开始时刻** + 时区偏移推算。
-     * @return 一夜的解析结果（⚠ **不抛异常**）。
+     * @return 一夜的解析结果；⚠ **没有合法段 / 算不出归属日 ⇒ `null`**（**绝不编一个 1970 夜**）。
      */
     fun resolveNight(
         segments: List<SleepStateSegment>,
@@ -161,9 +168,11 @@ object SleepStageResolver {
         sourceName: String? = null,
         ppgPeaks: List<PpgPeak> = emptyList(),
         localDate: LocalDate? = null,
-    ): SleepStageResolution {
+    ): SleepStageResolution? {
         val intervals = segments.map { it.toIntervalSegment() }
-        val date = localDate ?: localDateOf(earliestStart(intervals), tzOffsetMinutes)
+        if (intervals.isEmpty()) return null
+        // ⚠ 归属日：显式给出就用它；否则从最早分段推算 —— **推不出就是没有这一夜**，不兜 0。
+        val date = localDate ?: localDateOf(earliestStart(intervals) ?: return null, tzOffsetMinutes)
         return resolveIntervals(
             intervals = intervals,
             data = data,
@@ -302,9 +311,15 @@ object SleepStageResolver {
     private fun floorToMinute(epochMs: Long): Long =
         Math.floorDiv(epochMs, MINUTE_MS) * MINUTE_MS
 
-    /** **最早的分段开始时刻**（没有分段 ⇒ `0`）。 */
-    private fun earliestStart(intervals: List<SleepSegment>): Long =
-        intervals.minOfOrNull { it.startMs } ?: 0L
+    /**
+     * **最早的分段开始时刻**；**没有分段 ⇒ `null`**。
+     *
+     * ⚠ 审查修复：原实现用 `?: 0L` 兜底 ⇒ 空输入被当成「1970-01-01 00:00」，
+     *   于是 [resolveNight] 会造出一夜 `localDate = 1970-01-01` 的假数据。
+     *   缺失就是缺失 —— 返回 `null` 让调用方如实返回「没有这一夜」。
+     */
+    private fun earliestStart(intervals: List<SleepSegment>): Long? =
+        intervals.minOfOrNull { it.startMs }
 
     /** **UTC 毫秒 → 本地日期**（按注入的偏移换算；⚠ **不依赖系统默认时区**）。 */
     private fun localDateOf(epochMs: Long, tzOffsetMinutes: Int): LocalDate {

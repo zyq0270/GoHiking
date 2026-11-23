@@ -29,7 +29,8 @@ data class ProfileUiState(
     /** 已完成记录条数（status = FINISHED，与 P-10 汇总同口径） */
     val tripCount: Int = 0,
     val totalDistanceText: String = "",
-    val totalAscentText: String = "",
+    /** 合计爬升文案；**null = 无可信数据**（UI 显示「—」，绝不渲染成 0 m）。 */
+    val totalAscentText: String? = null,
     val totalDurationText: String = "",
 )
 

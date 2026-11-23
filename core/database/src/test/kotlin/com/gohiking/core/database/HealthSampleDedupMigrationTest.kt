@@ -73,7 +73,7 @@ class HealthSampleDedupMigrationTest {
 
         // ⚠ 用 **Room 自己**打开 ⇒ 触发 onUpgrade ⇒ 跑 MIGRATION_11_12 ⇒ 再逐项校验 schema
         val db = Room.databaseBuilder(context, GhDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_11_12)
+            .addMigrations(*migrationsFrom(11))
             .allowMainThreadQueries()
             .build()
 
@@ -119,7 +119,7 @@ class HealthSampleDedupMigrationTest {
         createV11Database(sampleCount = 3)
 
         val db = Room.databaseBuilder(context, GhDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_11_12)
+            .addMigrations(*migrationsFrom(11))
             .allowMainThreadQueries()
             .build()
 
@@ -139,16 +139,19 @@ class HealthSampleDedupMigrationTest {
      * ② 写 `room_master_table` 的 **v11 身份哈希**（Room 靠它判断「这不是预置库」）；
      * ③ `user_version = 11`（Room 靠它决定**要不要跑迁移**）。
      */
-    private fun createV11Database(sampleCount: Int = 0) {
+    private fun createV11Database(sampleCount: Int = 0) = createDatabaseAt(SCHEMA_VERSION, sampleCount)
+
+    /** 按**任意**导出 schema 版本造一个真库（v13 迁移测试复用同一套建库逻辑）。 */
+    private fun createDatabaseAt(version: Int, sampleCount: Int = 0) {
         dbFile.parentFile?.mkdirs()
         dbFile.delete()
 
-        val schema = readSchemaAsset(SCHEMA_VERSION)
+        val schema = readSchemaAsset(version)
         val helper = FrameworkSQLiteOpenHelperFactory().create(
             SupportSQLiteOpenHelper.Configuration.builder(context)
                 .name(dbFile.absolutePath)
                 .callback(
-                    object : SupportSQLiteOpenHelper.Callback(SCHEMA_VERSION) {
+                    object : SupportSQLiteOpenHelper.Callback(version) {
                         override fun onCreate(db: SupportSQLiteDatabase) = Unit
                         override fun onUpgrade(db: SupportSQLiteDatabase, old: Int, new: Int) = Unit
                     },
@@ -213,7 +216,7 @@ class HealthSampleDedupMigrationTest {
 
         // ⚠ 用 **Room 自己**打开 ⇒ 触发 onUpgrade ⇒ 跑 MIGRATION_11_12
         val db = Room.databaseBuilder(context, GhDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_11_12)
+            .addMigrations(*migrationsFrom(11))
             .allowMainThreadQueries()
             .build()
 
@@ -274,6 +277,80 @@ class HealthSampleDedupMigrationTest {
         maxValue = 80.0,
         sampleCount = 10,
     )
+
+    /**
+     * **MIGRATION_12_13：`recording_state` 补汇总极值四列**（审查修复）。
+     *
+     * ⚠ 这四个值此前**不进快照** ⇒ 崩溃恢复后只覆盖「恢复之后」那段，而 `distanceM`
+     *   是全程值 ⇒ 「最高海拔 < 平均海拔」这类自相矛盾的数据会真实出现。
+     *
+     * 本用例钉死三件事：
+     * ① 迁移后新列**存在且可空**（极值）/ `pointCount` 有 `DEFAULT -1`（= 老快照「未知」）；
+     * ② **既有数据不丢**（`user_version` 从 12 升到 13 后原有行仍在、原字段值不变）；
+     * ③ 老行的新列为 NULL / -1（**不是 0** —— 0 是「测到 0 米」的意思，会被当真值）。
+     */
+    @Test
+    fun `迁移12到13_补汇总极值四列且老数据不丢`() {
+        createDatabaseAt(12)
+
+        // 造一行 v12 的 recording_state（v12 的快照还没有那四列）
+        dbFile.let { }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbFile.absolutePath)
+                .callback(
+                    object : SupportSQLiteOpenHelper.Callback(12) {
+                        override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                        override fun onUpgrade(db: SupportSQLiteDatabase, o: Int, n: Int) = Unit
+                    },
+                )
+                .build(),
+        )
+        helper.writableDatabase.use { raw ->
+            raw.execSQL(
+                "INSERT INTO recording_state (id, tripId, status, startedAt, lastPausedAt, " +
+                    "accumulatedPausedMs, currentSegment, distanceM, ascentAccumM, descentAccumM, " +
+                    "lastDistanceMarkM, lastAscentMarkM, lastDescentMarkM, stepAtStart, stepSourceUsed, " +
+                    "hasBarometer, altitudeRefM, pressureRefHpa, statAnchorM, markAnchorM, " +
+                    "movingSecBySegmentJson, blindContextJson, blindSpokenMarksJson, updatedAt) " +
+                    "VALUES (1,'trip-1','RECORDING',1000,NULL,0,0,1234.5,88.0,77.0,0,0,0,-1," +
+                    "'SENSOR_COUNTER',0,NULL,NULL,NULL,NULL,'{}',NULL,NULL,2000)",
+            )
+        }
+        helper.close()
+
+        val db = Room.databaseBuilder(context, GhDatabase::class.java, DB_NAME)
+            .addMigrations(*migrationsFrom(12))
+            .allowMainThreadQueries()
+            .build()
+
+        db.query(
+            SimpleSQLiteQuery(
+                "SELECT distanceM, maxAltitudeM, minAltitudeM, maxSpeedMps, pointCount " +
+                    "FROM recording_state WHERE id = 1",
+            ),
+        ).use { c ->
+            assertTrue("迁移后原有行必须还在", c.moveToFirst())
+            // ① 既有数据不丢
+            assertEquals(1234.5, c.getDouble(0), 1e-9)
+            // ② 新列对**老行**是 NULL / -1（未知），**不是 0**
+            assertTrue("maxAltitudeM 老行必须为 NULL（不冒充 0 米）", c.isNull(1))
+            assertTrue("minAltitudeM 老行必须为 NULL", c.isNull(2))
+            assertTrue("maxSpeedMps 老行必须为 NULL", c.isNull(3))
+            assertEquals("pointCount 老行必须是 -1（未知），不是 0", -1, c.getInt(4))
+        }
+        db.close()
+    }
+
+    /**
+     * 从 [from] 到**当前** [GhDatabase] 版本所需的全部迁移。
+     *
+     * ⚠ 审查修复：本测试原先把 `.addMigrations(MIGRATION_11_12)` 写死 ⇒ 数据库版本升到 v13
+     *   之后，Room 找不到 12→13 的迁移 ⇒ 三条用例全部失败（「迁移路径不完整」）。
+     *   改成「按起始版本自动取后续所有迁移」⇒ 以后再加迁移本测试无需改动。
+     */
+    private fun migrationsFrom(from: Int): Array<androidx.room.migration.Migration> =
+        MIGRATIONS.filter { it.startVersion >= from }.toTypedArray()
 
     private companion object {
         const val DB_NAME = "migration-test.db"

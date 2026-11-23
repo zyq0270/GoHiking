@@ -391,7 +391,9 @@ class IoRepository @Inject constructor(
             // 盲步信息（盲步 F-BLIND-16）：普通记录为 null
             blindWalk = db.blindWalkDao().byTripId(tripId),
             // 健康样本（可穿戴健康设备落到运动记录；D-78）：没有样本时整段为 null
-            health = db.healthSampleDao().byTripId(tripId).takeIf { it.isNotEmpty() },
+            // ⚠ 审查修复：导出只取**窗口行**（与统计同一口径；PRD F-WEAR-42 ③）。
+            //   用 byTripId 会把 v9 之前残留的原始行一起导出 ⇒ 往返一次就多一份脏数据。
+            health = db.healthSampleDao().windowsOfTrip(tripId).takeIf { it.isNotEmpty() },
         )
     }
 

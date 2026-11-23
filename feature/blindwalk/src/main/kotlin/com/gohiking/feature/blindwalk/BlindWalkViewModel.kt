@@ -295,7 +295,9 @@ class BlindWalkViewModel(
             // F-BLIND-11：爬升与均配速同源同口径 —— 爬升直接取 `SessionState.Active.ascentM`
             // （它就是 `statAccumulator.ascent`，与落库 `trip.totalAscentM` 同一个累加器）；
             // 配速走 `TripStatsCalculator` 的唯一实现，与记录页保存时的算法完全一致。
-            ascentText = if (active != null) Formatters.metersText(active.ascentM) else "",
+            // ⚠ `metersText` 对 null 返回 null（不把「没测到」渲染成 0 m）⇒ 这里用空串表示
+            //   「无可信数据」，由 BlindRevealSheet 的 `ifEmpty { common_stat_unknown }` 兜底。
+            ascentText = active?.let { Formatters.metersText(it.ascentM) }.orEmpty(),
             avgPaceText = if (active != null) {
                 Formatters.paceText(
                     TripStatsCalculator.avgPaceSecPerKm(active.distanceM, active.movingDurationSec),

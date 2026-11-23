@@ -3,6 +3,7 @@ package com.gohiking.core.wearable.sleep
 import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.domain.SleepStageCoverage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,18 +76,37 @@ class SleepStageResolverTest {
         thresholds = SleepStageThresholds(deepThreshold = 80, lightThreshold = 1),
     )
 
+    /**
+     * 解包 [SleepStageResolver.resolveNight] 的结果。
+     *
+     * ⚠ 审查修复后该方法返回 `SleepStageResolution?`（**没有合法段 ⇒ null**，
+     * 不再造一个 1970-01-01 的空夜）⇒ 测试里逐个 `!!` 既违反 detekt 规则，
+     * 也会把「本该有夜却拿到 null」变成 NPE 而不是清晰的断言失败。
+     */
+    private fun requireNight(
+        segments: List<SleepStateSegment>,
+        data: SleepDataParseResult = emptyData(),
+        calibration: SleepStageCalibration = SleepStageCalibration.uncalibrated(),
+        tzOffsetMinutes: Int = tzPlus8,
+    ): SleepStageResolution {
+        val resolution = SleepStageResolver.resolveNight(
+            segments = segments,
+            data = data,
+            calibration = calibration,
+            tzOffsetMinutes = tzOffsetMinutes,
+            sourceId = sourceId,
+        )
+        return requireNotNull(resolution) { "给定的在睡区间应当解析出一夜，实际返回 null" }
+    }
+
     // ------------------------------------------------------------------ ① 未标定
 
     @Test
     fun `未标定时所有段的阶段都是睡眠中`() {
         // ⚠⚠ **反向验证**：把「未标定 ⇒ 只产 ASLEEP」改成「产出 LIGHT / DEEP」
         //   ⇒ ⇒ **这条测试必须红**（⚠ 那才是断言深浅 = 编数据）
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 3600)),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         assertTrue(resolution.night.segments.isNotEmpty())
@@ -98,12 +118,8 @@ class SleepStageResolverTest {
 
     @Test
     fun `未标定时阶段覆盖度是FULL`() {
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 3600)),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         assertEquals(SleepStageCoverage.FULL, resolution.night.stageCoverage)
@@ -111,12 +127,8 @@ class SleepStageResolverTest {
 
     @Test
     fun `未标定时标量全部不可用`() {
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 3600)),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         assertTrue(resolution.scalars.isNotEmpty())
@@ -131,12 +143,8 @@ class SleepStageResolverTest {
     @Test
     fun `跨本地午夜的分段按开始时刻归属到那一天`() {
         // ⚠ 23:10 → 第二天 07:05（本地 UTC+8）⇒ **跨本地午夜**
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 28500)),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         // ⚠⚠ **按开始时刻归属** ⇒ 11-19
@@ -149,19 +157,12 @@ class SleepStageResolverTest {
         // ⚠ 2026-11-19T16:30Z ⇒ UTC+8 是 **11-20 00:30**；UTC 是 **11-19 16:30**
         val segments = listOf(segment(utc1630Local, utc1630Local + 1800))
 
-        val plus8 = SleepStageResolver.resolveNight(
+        val plus8 = requireNight(
             segments = segments,
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
-        val utc = SleepStageResolver.resolveNight(
+        val utc = requireNight(
             segments = segments,
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
             tzOffsetMinutes = 0,
-            sourceId = sourceId,
         )
 
         assertEquals("2026-11-20", plus8.night.localDate.toString())
@@ -251,15 +252,11 @@ class SleepStageResolverTest {
 
     @Test
     fun `区间外的分钟不产特征`() {
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(
                 segment(utc2310Local, utc2310Local + 180),
                 segment(utc2310Local + 3600, utc2310Local + 3660),
             ),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         // ⚠ 3 分钟 + 1 分钟 = 4（⚠ 中间那 57 分钟**不产**）
@@ -269,15 +266,11 @@ class SleepStageResolverTest {
 
     @Test
     fun `分段按开始时刻升序且不重叠`() {
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(
                 segment(utc2310Local + 3600, utc2310Local + 3660),
                 segment(utc2310Local, utc2310Local + 180),
             ),
-            data = emptyData(),
-            calibration = SleepStageCalibration.uncalibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         val starts = resolution.night.segments.map { it.startMs }
@@ -294,12 +287,9 @@ class SleepStageResolverTest {
 
     @Test
     fun `标定后能产出阶段`() {
-        val resolution = SleepStageResolver.resolveNight(
+        val resolution = requireNight(
             segments = listOf(segment(utc2310Local, utc2310Local + 180)),
-            data = emptyData(),
             calibration = calibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         assertTrue(resolution.night.segments.isNotEmpty())
@@ -329,19 +319,15 @@ class SleepStageResolverTest {
             consumedBytes = 0,
         )
 
-        val first = SleepStageResolver.resolveNight(
+        val first = requireNight(
             segments = segments,
             data = data,
             calibration = calibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
-        val second = SleepStageResolver.resolveNight(
+        val second = requireNight(
             segments = segments,
             data = data,
             calibration = calibrated(),
-            tzOffsetMinutes = tzPlus8,
-            sourceId = sourceId,
         )
 
         assertEquals(first.night, second.night)
@@ -400,5 +386,47 @@ class SleepStageResolverTest {
         assertEquals(1, nights.size)
         assertTrue(nights.single().segments.all { it.stage == SleepStage.ASLEEP })
         assertEquals(SleepStageCoverage.FULL, nights.single().stageCoverage)
+    }
+
+    // ------------------------------------------------------------------ ⑦ 缺失即缺失
+
+    @Test
+    fun `单夜入口在空输入时返回null而不是1970年的一夜`() {
+        // ⚠⚠ **审查修复**：原实现用 `earliestStart(intervals) ?: 0L` 兜底 ⇒ 空输入会造出
+        //   `localDate = 1970-01-01`、`totalSleepMs = 0`、`segments = []` 的「一夜」。
+        //   那正是本文件 KDoc 承诺「没有合法段 ⇒ 空列表」的反面，也是 `SleepNights` 里
+        //   说的「永远读不出来的死行」（1970 归属日）。
+        val resolution = SleepStageResolver.resolveNight(
+            segments = emptyList(),
+            data = emptyData(),
+            calibration = SleepStageCalibration.uncalibrated(),
+            tzOffsetMinutes = tzPlus8,
+            sourceId = sourceId,
+        )
+
+        assertNull("没有在睡区间 ⇒ 必须返回 null（绝不编一个 1970 年的夜）", resolution)
+    }
+
+    @Test
+    fun `单夜入口与生产入口对空输入的口径一致`() {
+        // 两个入口对「空输入」必须给同一个答案：生产入口 = 空列表，单夜入口 = null。
+        assertTrue(
+            SleepStageResolver.resolveStagedNights(
+                segments = emptyList(),
+                data = emptyData(),
+                calibration = SleepStageCalibration.uncalibrated(),
+                tzOffsetMinutes = tzPlus8,
+                sourceId = sourceId,
+            ).isEmpty(),
+        )
+        assertNull(
+            SleepStageResolver.resolveNight(
+                segments = emptyList(),
+                data = emptyData(),
+                calibration = SleepStageCalibration.uncalibrated(),
+                tzOffsetMinutes = tzPlus8,
+                sourceId = sourceId,
+            ),
+        )
     }
 }

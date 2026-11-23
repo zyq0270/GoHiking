@@ -1426,13 +1426,31 @@ object HuaweiFileTransfer {
      * ⇒ **TLV 形态** = `TLV(0x7F)=错误码` + `TLV(0x02)=偏移`
      * ⇒ ⇒ **先按 TLV 试**（能解出 `0x7F` 就用它）⇒ **别**把 TLV 误当成两个大端整数。
      *
-     * ⚠ **容错**：只有 4 字节 ⇒ 只有错误码；更短 ⇒ 按现有字节当错误码。
+     * ## ⚠⚠ **容错必须有下界**（审查修复）
+     *
+     * 原实现最后一行是「更短 ⇒ 按现有字节当错误码」，但 `readUInt32` **无长度校验**：
+     * 1–3 字节的载荷会读 `payload[0..3]` ⇒ `ArrayIndexOutOfBoundsException`。
+     * 该异常从 `fetchFileRound` 的块循环（**无 try/catch**）穿出 `frameLock.withLock`，
+     * 让**整轮文件传输作废**，且只在上层被兜成一句泛化的「传输失败」——
+     * 与「表侧本来就没数据」在日志上无法区分。
+     *
+     * ⇒ 现在：**不足 4 字节 ⇒ `null`**（交给调用点既有的 `parsed == null ⇒ failed = true`
+     *   降级路径）。「解析不出」必须是**可诊断的显式失败**，而不是越界异常。
      *
      * @param payload 响应载荷（**已解密**）。
-     * @return ack；**空载荷 ⇒ null**。
+     * @return ack；**空载荷 / 不足 4 字节 ⇒ null**。
      */
     fun parseBlockAck(payload: ByteArray): HuaweiBlockAck? {
-        if (payload.isEmpty()) return null
+        if (payload.size < ACK_CODE_BYTES) {
+            if (payload.isNotEmpty()) {
+                Timber.w(
+                    "wearable.huawei.file ack 载荷过短 len=%d（需 ≥ %d）⇒ 视为解析失败",
+                    payload.size,
+                    ACK_CODE_BYTES,
+                )
+            }
+            return null
+        }
         // ⚠⚠ **先试官方那个 TLV 形态**（tag `0x7F` = 错误码、tag `0x02` = 偏移）
         val tlvs = HuaweiTlvCodec.parse(payload)
         val tlvCode = tlvs?.firstOrNull { it.tag == HuaweiBusinessResponse.TAG_RESULT_CODE }
@@ -1447,9 +1465,7 @@ object HuaweiFileTransfer {
                 applyOffset = readUInt32(payload, 4),
             )
         }
-        if (payload.size == ACK_CODE_BYTES) {
-            return HuaweiBlockAck(errorCode = readUInt32(payload, 0).toInt(), applyOffset = null)
-        }
+        // 4..7 字节：只有错误码，没有偏移
         return HuaweiBlockAck(errorCode = readUInt32(payload, 0).toInt(), applyOffset = null)
     }
 
@@ -1653,12 +1669,31 @@ object HuaweiFileTransfer {
         return byteArrayOf(((value shr 8) and 0xFF).toByte(), (value and 0xFF).toByte())
     }
 
-    /** 读 2 字节大端。 */
-    private fun readUInt16(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+    /**
+     * 读 2 字节大端。
+     *
+     * ⚠ 前两个调用点（`:1528` / `:1613`）已各自做了长度判断；这里补 `require` 是**兜底**：
+     *   设备返回的畸形帧不允许把「解析」变成随机越界异常（审查修复）。
+     */
+    private fun readUInt16(bytes: ByteArray, offset: Int): Int {
+        require(offset >= 0 && offset + 2 <= bytes.size) {
+            "readUInt16 越界：offset=$offset size=${bytes.size}"
+        }
+        return ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+    }
 
-    /** 读 4 字节大端（无符号）。 */
+    /**
+     * 读 4 字节大端（无符号）。
+     *
+     * ⚠ 审查修复：原实现**无长度校验**，1–3 字节的畸变载荷会抛
+     *   `ArrayIndexOutOfBoundsException`（不是可诊断的解析失败）。现在越界直接
+     *   `IllegalArgumentException` 且消息带 offset / size —— 调用点
+     *   [parseBlockAck] 已在入口拦掉短载荷，这里的 `require` 是防止未来新增调用点再踩。
+     */
     private fun readUInt32(bytes: ByteArray, offset: Int): Long {
+        require(offset >= 0 && offset + 4 <= bytes.size) {
+            "readUInt32 越界：offset=$offset size=${bytes.size}"
+        }
         var result = 0L
         for (index in offset until offset + 4) {
             result = (result shl 8) or (bytes[index].toLong() and 0xFF)

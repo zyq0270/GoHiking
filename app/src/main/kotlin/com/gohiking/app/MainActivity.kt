@@ -549,12 +549,20 @@ private fun Root(
             nav.setTab("map")
             return
         }
+        // ⚠⚠ 审查修复：这是「再按一次退出」的**标准两段式**，此前实现是坏的：
+        //   第一次按**直接 `moveTaskToBack(true)`**（立刻切到桌面），第二次的判据
+        //   `now - lastBackPressAtMs < EXIT_CONFIRM_WINDOW_MS` 在语义上**不可达**
+        //   （用户已经被切走、Activity 进入 stopped）⇒ `EXIT_CONFIRM_WINDOW_MS` 是死代码，
+        //   而且**从来没有提示过用户**「再按一次退出」。
+        // ⇒ 现在：第一次只**提示**（不离开前台），第二次（窗口内）才 finish。
         val now = System.currentTimeMillis()
         if (now - lastBackPressAtMs < EXIT_CONFIRM_WINDOW_MS) {
             (context as? Activity)?.finish()
         } else {
             lastBackPressAtMs = now
-            (context as? Activity)?.moveTaskToBack(true)
+            // ⚠ 走本页既有的 toast 通道（`LaunchedEffect(toastRes)` 统一弹一次并清空），
+            //   不要在这里再直接 `Toast.makeText` —— 那会弹两次。
+            toastRes = CoreR.string.common_exit_confirm
         }
     }
     BackHandler {

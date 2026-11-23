@@ -25,8 +25,11 @@ fun blindVoiceText(context: Context, voice: BlindVoice): String = when (voice) {
  *
  * 相对角：0 = 正前方，顺时针增大，范围 -180~+180。
  * 分界取每 45° 的中点（22.5°），与罗盘的八向划分一致。
+ *
+ * ⚠ **同一份口径**：屏幕阅读器（TalkBack）的无障碍语义也用它 ⇒ 念出来的方向
+ * 与语音播报**永远一致**（不再另写一套「前方偏左」之类的措辞）。
  */
-private fun directionRes(relativeDeg: Int): Int {
+internal fun directionRes(relativeDeg: Int): Int {
     val a = ((relativeDeg % 360) + 360) % 360
     return when {
         a < 22.5 || a >= 337.5 -> CoreR.string.tts_blind_direction_front

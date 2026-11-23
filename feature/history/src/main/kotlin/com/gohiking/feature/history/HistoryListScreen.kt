@@ -196,8 +196,11 @@ private fun HistoryListContent(
                     Modifier.weight(1f))
                 SummaryCell(stringResource(CoreR.string.rec_stat_duration), state.summary.totalDurationText,
                     Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_climb), state.summary.totalAscentText,
-                    Modifier.weight(1f))
+                SummaryCell(
+                    stringResource(CoreR.string.rec_stat_climb),
+                    state.summary.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
+                    Modifier.weight(1f),
+                )
             }
         }
 
@@ -442,7 +445,8 @@ private fun HistoryListContent(
                                         text = listOf(
                                             item.trip.durationText,
                                             item.trip.distanceText,
-                                            "+" + item.trip.ascentText,
+                                            "+" + (item.trip.ascentText
+                                                ?: stringResource(CoreR.string.common_stat_unknown)),
                                             item.trip.paceText ?: stringResource(CoreR.string.common_stat_unknown),
                                         ).joinToString(" · "),
                                         fontSize = 11.sp,

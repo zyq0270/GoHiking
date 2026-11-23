@@ -207,6 +207,9 @@ private class FakeHealthSampleDao : HealthSampleDao {
 
     override suspend fun byTripId(tripId: String): List<HealthSampleEntity> = unused()
 
+    // ⚠ 导出专用（只读窗口行）；本测试用不到 ⇒ unused()
+    override suspend fun windowsOfTrip(tripId: String): List<HealthSampleEntity> = unused()
+
     override fun observeByTripId(tripId: String): Flow<List<HealthSampleEntity>> = unused()
 
     override suspend fun summaryOf(tripId: String): List<HealthSummaryRow> = unused()

@@ -130,6 +130,25 @@ interface HealthRepository {
     fun setRecordingActive(active: Boolean) {}
 
     /**
+     * **带代次的「记录进行中」开关**（审查修复）。
+     *
+     * ## 为什么需要代次
+     *
+     * [setRecordingActive] 的调用点在 `RecordingSession` 里是**异步**的
+     * （`startHealthCollection()` 的协程中，且在 `settings.first()` 这个挂起点**之后**）：
+     * 用户「开始记录 → 立刻停止」时，`stop()` 先写 `false`，随后那个已越过挂起点的协程
+     * 才写 `true` ⇒ **仓库侧此后一直认为正在记录** ⇒ 常态采集被永久停写，
+     * 直到下一次 `start()`。期间「健康」板块是空的，且没有任何错误提示。
+     *
+     * ⇒ 由调用方给每次会话一个**递增代次**；本层记住「最后写过的代次」，
+     *   **旧代次的写入一律丢弃**（迟到的 `true` 不会覆盖新代次的 `false`）。
+     *
+     * @param epoch 会话代次（同一场记录内相同；每场 +1）。
+     * @param active true = 记录进行中（本层**不写**常态行）；false = 恢复常态落库。
+     */
+    fun setRecordingActive(epoch: Long, active: Boolean) = setRecordingActive(active)
+
+    /**
      * **从数据库读**某项能力的历史序列（健康页画曲线用；PRD `F-WEAR-42`）。
      *
      * ⚠ 与 [history]（内存缓冲）的分工：

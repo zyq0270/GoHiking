@@ -46,6 +46,10 @@ import com.gohiking.core.database.entity.TripEntity
  * - v12（MIGRATION_11_12）：去重索引换成**含归属域 `tripId`** 的版本
  *   `(tripId, capability, sourceId, windowStartMs)`（审查修复：**D-147**）
  *   —— 旧索引**不含归属域** ⇒ 行程行与常态行**互相挡路** ⇒ 静默丢数据。
+ * - v13（MIGRATION_12_13）：`recording_state` 补**汇总极值四列**
+ *   （`maxAltitudeM` / `minAltitudeM` / `maxSpeedMps` / `pointCount`，审查修复）
+ *   —— 此前这四个值不进快照 ⇒ 崩溃恢复后只覆盖「恢复之后」那段，
+ *   而 `distanceM` 是全程值 ⇒ 「最高海拔 < 平均海拔」这类自相矛盾的数据会真实出现。
  * 禁止 fallbackToDestructiveMigration（PRD 9.5「数据属于用户」），
  * 每加表/字段 +1 版本并写 Migration（Migrations.kt）+ MigrationTestHelper 测试。
  *
@@ -73,7 +77,7 @@ import com.gohiking.core.database.entity.TripEntity
         SleepNightEntity::class,
         SleepSegmentEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class GhDatabase : RoomDatabase() {

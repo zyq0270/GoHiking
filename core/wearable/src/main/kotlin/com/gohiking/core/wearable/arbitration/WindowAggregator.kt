@@ -79,6 +79,24 @@ class WindowAggregator(
         private set
 
     /**
+     * **计数器回退次数**（`SUM_DELTA` 指标：本次上报值 < 上一次上报值）。
+     *
+     * ⚠⚠ 审查修复：原实现对 `SUM_DELTA` 直接 `sumDelta += value - previous`，**不判方向**
+     *   ⇒ 设备重启 / 换手 / 跨天清零 / 固件重置 / **记录期内重连导致驱动的累计值归零**
+     *   都会让差值变成负数 ⇒ 窗口行出现「**−490 步**」这类值 ⇒ 落库污染
+     *   `AVG(value)`，行程步数在重连瞬间还会倒退。
+     *
+     * ⇒ 现在的口径：`value >= previous` ⇒ 正常计入增量；
+     *   `value < previous` ⇒ 视为**计数器重置**，本窗口**不计增量**（不写负数），
+     *   基线跟到新值（下一段增量从新基线算起），并累加本计数供诊断。
+     *
+     * ⚠ 暴露出来是为了让界面 / 日志能说明「这段数据有计数器重置」，
+     *   而不是**静默**把它当成 0 增量（静默丢 = 数据看起来完整，其实是假的）。
+     */
+    var counterResets: Int = 0
+        private set
+
+    /**
      * 收一条样本，**必要时**产出上一个窗口的定稿行。
      *
      * @param metric 数据类。
@@ -138,7 +156,7 @@ class WindowAggregator(
                 mode = mode,
             )
             windows[key] = next
-            next.add(value, key, baselines)
+            if (next.add(value, key, baselines)) counterResets++
             return listOf(finalized)
         }
 
@@ -149,7 +167,7 @@ class WindowAggregator(
             windowEndMs = windowStart + granularity.windowMs,
             mode = mode,
         ).also { windows[key] = it }
-        state.add(value, key, baselines)
+        if (state.add(value, key, baselines)) counterResets++
         return emptyList()
     }
 
@@ -170,12 +188,43 @@ class WindowAggregator(
     fun finalizeAll(): List<AggregatedWindow> =
         windows.values.map { it.toAggregated() }.filter { it.value != null }
 
+    /**
+     * **取出并定稿**所有进行中的窗口，且**之后不再重复产出**（幂等读的唯一入口）。
+     *
+     * ⚠⚠ 审查修复：原 [finalizeAll] 是**纯读**且窗口**不被移除**（其 KDoc 自己也承认
+     *   「定稿后这些窗口仍然保留」）⇒ `HealthSampleBuffer.toEntities()` 被调用两次
+     *   （例如用户「保存失败 → 重试」，UI 明确提供了这个按钮）就会**产出两批同样的窗口行**。
+     *   落库侧虽由 v12 唯一索引兜底（`INSERT OR IGNORE` ⇒ 不重复落），但这让
+     *   「读一次」不是幂等操作，正确性依赖「恰好没有新样本进来」这一外部条件。
+     *
+     * ⇒ 本方法把已产出的窗口从聚合器里**移除**（基线 `baselines` 保留 ⇒ `SUM_DELTA`
+     *   的增量不会被算错），让「取一次 = 定稿一次」成为确定语义。
+     *
+     * @return 已定稿的窗口（**取走后聚合器不再持有它们**）。
+     */
+    /**
+     * **当前进行中的窗口个数**（诊断 / `size` getter 用；不构建列表 ⇒ O(1)）。
+     *
+     * ⚠ 审查修复：`HealthSampleBuffer.size` 原实现调用 `finalizeAll()`（每次都
+     * `map + filter` 构建一整份列表）⇒ 一个诊断 getter 变成 O(n) 分配点。
+     */
+    fun currentWindowCount(): Int = windows.size
+
+    fun drainFinalized(): List<AggregatedWindow> {
+        val drained = windows.values.map { it.toAggregated() }.filter { it.value != null }
+        windows.clear()
+        // ⚠ **基线必须保留**：它是源自己的累计值，与窗口大小无关；
+        //   清了会让下一段的 `SUM_DELTA` 增量算错（少算或翻倍）。
+        return drained
+    }
+
     /** 清空全部窗口状态（**逐场重建**：绝不跨场继承）。 */
     fun reset() {
         windows.clear()
         // ⚠ 基线也要清：跨场继承基线 ⇒ 上一场最后一个累计值会让本场第一段增量算错
         baselines.clear()
         droppedLateSamples = 0
+        counterResets = 0
     }
 
     /**
@@ -229,12 +278,19 @@ class WindowAggregator(
         var latest: Double? = null
         var sumDelta: Double = 0.0
 
-        fun add(value: Double, key: WindowKey, baselines: MutableMap<WindowKey, Double>) {
+        /**
+         * 累加一个值。
+         *
+         * @return `true` = 本值触发了**计数器回退**（`SUM_DELTA` 且 `value < previous`）⇒
+         *   调用方据此累加 [WindowAggregator.counterResets]。**回退时不计增量、绝不写负数。**
+         */
+        fun add(value: Double, key: WindowKey, baselines: MutableMap<WindowKey, Double>): Boolean {
             count++
             sum += value
             if (value < min) min = value
             if (value > max) max = value
             latest = value
+            var reset = false
             when (mode) {
                 AggregationMode.MEAN -> Unit
                 AggregationMode.LATEST -> Unit
@@ -243,11 +299,19 @@ class WindowAggregator(
                     // ⚠ 基线**跨窗口延续**（否则 1 分钟窗口 ⇒ 增量恒为 0 ⇒ 步数永远是 0）
                     val previous = baselines[key]
                     if (previous != null) {
-                        sumDelta += value - previous
+                        val delta = value - previous
+                        if (delta >= 0.0) {
+                            sumDelta += delta
+                        } else {
+                            // ⚠ 计数器重置（设备重启 / 换手 / 跨天清零 / 重连后驱动累计值归零）：
+                            //   **不计增量**（绝不写负数），基线跟到新值，交给调用方计数。
+                            reset = true
+                        }
                     }
                     baselines[key] = value
                 }
             }
+            return reset
         }
 
         fun toAggregated(): AggregatedWindow {

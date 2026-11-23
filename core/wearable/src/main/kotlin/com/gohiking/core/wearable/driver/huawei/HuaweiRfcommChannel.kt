@@ -27,6 +27,23 @@ class HuaweiRfcommChannel(
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : HuaweiChannel, HuaweiPeekableChannel {
 
+    /**
+     * **是否打印帧载荷的 hex**（默认**关**）。
+     *
+     * ⚠ 审查修复：原实现每帧都以 WARN 打最多 1800 字符 hex，内容含**业务密文与健康数据**，
+     *   且频率等于「每帧一条」⇒ logcat 被刷满、真正的 WARN 被淹没。
+     *   排查协议时把它设为 `true` 并配合 [RAW_FRAME_HEX_BYTES] 使用。
+     */
+    private val rawFrameHexLogging: Boolean = RAW_FRAME_HEX_LOGGING
+
+    private companion object {
+        /** 帧载荷 hex 的默认开关（发布版必须为 false）。 */
+        const val RAW_FRAME_HEX_LOGGING = false
+
+        /** 打印 hex 时的最大字节数（超出截断，避免大载荷生成巨型字符串）。 */
+        const val RAW_FRAME_HEX_BYTES = 64
+    }
+
     private val reader = HuaweiFrameReader()
     private val frames = Channel<HuaweiFrame>(Channel.UNLIMITED)
     private val collector: Job
@@ -61,13 +78,30 @@ class HuaweiRfcommChannel(
                             }
                             // ⚠ 记下**收到的原始帧** —— 协议层出问题时（比如响应结构与预期不符），
                             //   没有原始字节就只能猜；这一行是握手排查的最后依据。
-                            Timber.w(
-                                "wearable.huawei.raw cmd=%04x ctl=%d len=%d %s",
-                                logical.command,
-                                logical.control.value,
-                                logical.payload.size,
-                                logical.payload.toHex().take(1800),
-                            )
+                            //
+                            // ⚠⚠ 审查修复：
+                            //   ① 级别 WARN ⇒ DEBUG：每帧一条 WARN 会把表侧分钟块推送时的
+                            //      logcat 刷满，真正要紧的 WARN（crc-bad / 解密失败）被淹没；
+                            //   ② 载荷内容含**业务密文与健康数据** ⇒ 默认只打「命令字 + 长度」，
+                            //      hex 由**显式调试开关**（默认关）打开；
+                            //   ③ `toHex()` 原先把整包（最大 100 KB）生成 2 倍字符串再截断
+                            //      ⇒ 改成按上限截断后再编码。
+                            if (rawFrameHexLogging) {
+                                Timber.d(
+                                    "wearable.huawei.raw cmd=%04x ctl=%d len=%d %s",
+                                    logical.command,
+                                    logical.control.value,
+                                    logical.payload.size,
+                                    logical.payload.toHex(RAW_FRAME_HEX_BYTES),
+                                )
+                            } else {
+                                Timber.d(
+                                    "wearable.huawei.raw cmd=%04x ctl=%d len=%d",
+                                    logical.command,
+                                    logical.control.value,
+                                    logical.payload.size,
+                                )
+                            }
                             frames.send(logical)
                         } else {
                             // ⚠ CRC / 长度不过 ⇒ 整帧丢弃（不把坏帧交给上层）

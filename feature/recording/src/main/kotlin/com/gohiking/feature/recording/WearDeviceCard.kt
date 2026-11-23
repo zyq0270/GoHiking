@@ -91,7 +91,8 @@ fun WearDeviceCard(
 ) {
     val state = connection.state
     // 非 READY 时，所有值都不可信（断链 / 时钟未同步 ⇒ 立即过期，§9.0.4）
-    val trusted = state == DeviceConnectionState.READY
+    // ⚠ 可信号由领域层给（唯一出处），UI 不再自己比较枚举（CLAUDE.md §3.3 红线）
+    val trusted = state.dataTrustworthy
     val deviceEntries = deviceMetricEntries(snapshot, deviceName, trusted, deviceStepSample)
     // 逐项按「指标全集」列出：设备侧与手机侧都是候选源 ⇒ 按仲裁缺省优先级选出生效的那一条。
     val entries = remember(deviceEntries, phoneCandidates) {

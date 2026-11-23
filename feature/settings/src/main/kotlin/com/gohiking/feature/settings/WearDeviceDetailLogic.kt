@@ -74,7 +74,8 @@ internal fun wakeUpHintNeeded(
     capabilities: List<HealthCapability>,
     claimed: Set<HealthCapability>,
 ): Boolean {
-    if (connection.state != DeviceConnectionState.READY) return false
+    // ⚠ 可信号由领域层给（唯一出处）
+    if (!connection.state.dataTrustworthy) return false
     if (snapshot.heartRateBpm != null) return false
     if (snapshot.spo2Percent != null) return false
     if (snapshot.batteryPercent != null) return false

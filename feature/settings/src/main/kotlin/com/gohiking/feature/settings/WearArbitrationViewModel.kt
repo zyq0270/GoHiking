@@ -240,7 +240,8 @@ internal fun collectCurrentSources(
     snapshot: HealthSnapshot,
     history: Map<HealthCapability, List<HealthSample>>,
 ): Map<MetricClass, SampleSource> {
-    if (state != DeviceConnectionState.READY) return emptyMap()
+    // ⚠ 可信号由领域层给（唯一出处）
+    if (!state.dataTrustworthy) return emptyMap()
     val out = LinkedHashMap<MetricClass, SampleSource>()
     // 样本流（会话内最新一条）
     for ((capability, samples) in history) {

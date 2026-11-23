@@ -49,13 +49,20 @@ object Formatters {
         return String.format(Locale.ROOT, "%d'%02d\"", perKm / 60, perKm % 60)
     }
 
-    /** 海拔/爬升：公制整数米（"1234 m"）；英制整数英尺（"4049 ft"）。null 按 0（调用方应优先用 common_stat_unknown） */
-    fun metersText(meters: Double?): String {
-        val v = meters ?: 0.0
+    /**
+     * 海拔/爬升：公制整数米（"1234 m"）；英制整数英尺（"4049 ft"）。
+     *
+     * ⚠⚠ 审查修复：**null ⇒ null**（界面显示「—」/`common_stat_unknown`）。
+     *   原实现 `meters ?: 0.0` ⇒ 把「没测到」渲染成 **"0 m"**，正是「不编数据」红线要防的事故；
+     *   而同文件的 [speedText] / [kcalText] / [paceText] 都是「null → null」，唯独这里例外。
+     * ⇒ 现在统一口径（接口本身不再鼓励调用方漏判空）。
+     */
+    fun metersText(meters: Double?): String? {
+        if (meters == null) return null
         return if (DisplayUnitProvider.units.altitude == AltitudeUnit.FEET) {
-            "${(v / DisplayUnitProvider.mPerFoot).toInt()} ft"
+            "${(meters / DisplayUnitProvider.mPerFoot).toInt()} ft"
         } else {
-            "${v.toInt()} m"
+            "${meters.toInt()} m"
         }
     }
 

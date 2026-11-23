@@ -48,9 +48,12 @@ class FormattersTest {
     }
 
     @Test
-    fun `meters - integer with unit, null as zero`() {
+    fun `meters - integer with unit, null stays null`() {
         assertEquals("1234 m", Formatters.metersText(1234.6))
-        assertEquals("0 m", Formatters.metersText(null))
+        // ⚠⚠ 审查修复：**null 必须返回 null**（界面显示「—」），不许渲染成 "0 m"。
+        //   原实现 `meters ?: 0.0` 把「没测到」显示成「0 米」——正是「不编数据」红线要防的事故。
+        //   本用例是**反向验证**：把实现改回 `?: 0.0` ⇒ 这条必须红。
+        assertNull("缺失海拔不得渲染成 0 m", Formatters.metersText(null))
     }
 
     @Test
@@ -87,7 +90,8 @@ class FormattersTest {
     fun `imperial - altitude in feet`() {
         DisplayUnitProvider.update(DisplayUnits(altitude = AltitudeUnit.FEET))
         assertEquals("4050 ft", Formatters.metersText(1234.6))
-        assertEquals("0 ft", Formatters.metersText(null))
+        // ⚠ 同上：缺失不得渲染成 "0 ft"
+        assertNull(Formatters.metersText(null))
     }
 
     @Test

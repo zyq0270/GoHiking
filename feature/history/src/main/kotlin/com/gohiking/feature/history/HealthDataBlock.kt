@@ -275,11 +275,18 @@ private fun healthMetricEntries(
         // —— 派生量（手机口径唯一权威，PRD F-WEAR-33）——
         WearMetricEntry(
             metric = MetricClass.ALTITUDE,
+            // ⚠ `metersText` 现在对 null 返回 null（不把「没测到」渲染成 0 m）
             value = trip?.maxAltitudeM?.let {
-                stringResource(CoreR.string.wear_detail_health_stat_max, Formatters.metersText(it))
+                stringResource(
+                    CoreR.string.wear_detail_health_stat_max,
+                    Formatters.metersText(it) ?: stringResource(CoreR.string.common_stat_unknown),
+                )
             },
             detail = trip?.minAltitudeM?.let {
-                stringResource(CoreR.string.wear_detail_health_stat_min, Formatters.metersText(it))
+                stringResource(
+                    CoreR.string.wear_detail_health_stat_min,
+                    Formatters.metersText(it) ?: stringResource(CoreR.string.common_stat_unknown),
+                )
             },
             source = altitudeLabel,
         ),

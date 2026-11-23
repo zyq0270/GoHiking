@@ -103,6 +103,14 @@ class ArbitrationOutput(
      */
     val droppedLateSamples: Int get() = aggregator.droppedLateSamples
 
+    /**
+     * **累计计数器回退次数**（`SUM_DELTA` 指标上报值小于上一次 ⇒ 视为计数器重置）。
+     *
+     * ⚠ 与 [droppedLateSamples] 同理：必须露出来。回退时**不计增量、绝不写负数**，
+     *   但「这段没有增量」与「设备重置了计数器」是两件事 ⇒ 用计数说明后者。
+     */
+    val counterResets: Int get() = aggregator.counterResets
+
     /** 聚合窗口 ⇒ **出口值**（窗口五列齐全 ⇒ 界面能按窗口切段）。 */
     private fun AggregatedWindow.toOutputValue(
         capability: HealthCapability,

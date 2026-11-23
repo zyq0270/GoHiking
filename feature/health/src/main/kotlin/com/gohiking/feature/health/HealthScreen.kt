@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -334,8 +335,12 @@ private fun DateSelector(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(horizontal = 18.dp),
     ) {
-        items(days.size) { index ->
-            val day = days[index].day
+        // ⚠ 审查修复：**必须给稳定 key**。`days` 是**头部插入**（今天在最前）⇒ 每跨一天
+        //   所有 item 的下标都平移一位 ⇒ 用 index 当 key 时 LazyRow 会把每一格都当成新 item
+        //   ⇒ 选中态 / 动画 / 焦点全部错位。
+        items(days, key = { it.day.toString() }) { entry ->
+            val day = entry.day
+            val index = days.indexOf(entry)
             val selected = index == currentPage
             val label = dayLabelOf(day, tzOffsetMinutes)
             val spoken = dayLabelSpokenOf(day)
@@ -487,7 +492,20 @@ private fun DayPage(
     // ⚠⚠ **横轴域**（PRD `F-WEAR-44` ⑫①）：当天 00:00 → 当前时刻（历史天 ⇒ 那天 23:59:59.999）
     //   ⚠ **nowMs 取一次并复用**（每次重组都取 ⇒ 图会每帧抖 ⇒ 见 [chartDomainOf] 的 KDoc）
     //   ⚠ 随 `group` 变化重算 ⇒ 数据一刷新，域的右端就跟着走到「此刻」。
-    val nowMs = remember(group) { System.currentTimeMillis() }
+    // ⚠⚠ 审查修复：`nowMs` **只随 `group` 变化** ⇒ 库里有数据但设备断开（不再有新样本）
+    //   时，当天横轴的右端会**永远停在最后一次落库时刻** —— 用户看着像「图坏了」。
+    //   ⇒ 用 `produceState` 每分钟推进一次（只在「今天」需要；历史天的域固定到 23:59:59）。
+    val nowMs by produceState(
+        initialValue = System.currentTimeMillis(),
+        key1 = group,
+    ) {
+        value = System.currentTimeMillis()
+        while (true) {
+            // ⚠ 每分钟推一次就够（横轴刻度最细是分钟）；不必每秒重组整页
+            kotlinx.coroutines.delay(60_000L)
+            value = System.currentTimeMillis()
+        }
+    }
     val domain = remember(group) { chartDomainOf(group.day, nowMs) }
     // ⚠⚠ **按来源分线**（PRD `F-WEAR-44` ⑫①）：**同一来源的所有段 = 一条线 = 一个颜色**
     //   ⇒ 颜色由**页级分配表**决定（设备级 key 的稳定哈希 + 确定性避撞 ⇒ 见 [chartColorAssignmentsOf]）

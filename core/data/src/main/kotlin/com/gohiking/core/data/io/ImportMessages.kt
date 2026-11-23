@@ -39,6 +39,17 @@ enum class ImportWarningCode {
     /** 文件未声明 crs，按 WGS-84 处理（PRD 7.5） */
     CRS_MISSING,
 
+    /**
+     * 文件声明的 crs **不在支持清单里**（如 `BD-09` / `CGCS2000` / 拼写变体）。
+     *
+     * ⚠ 审查修复：原实现把未知 crs 静默**原样入库**（当作已是 GCJ-02）
+     * ⇒ 若实际是 WGS-84 / BD-09，坐标会偏 40–800 m，且**用户完全不会被提示**。
+     * ⇒ 现在：未知 crs 按 **WGS-84** 转换（误判方向的后果更小：GCJ 当 WGS 只偏 40–700 m，
+     *   而 WGS 当 GCJ 会**再叠一次**偏移），并给出本提示说明「按 WGS-84 处理」。
+     * args = [文件里声明的原始 crs 值]。
+     */
+    CRS_UNSUPPORTED,
+
     /** 疑似重复（F-IO-41） */
     SUSPECTED_DUPLICATE,
 

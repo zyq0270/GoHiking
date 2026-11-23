@@ -9,7 +9,11 @@
 -dontwarn com.autonavi.**
 
 # 保留反射/序列化用到的注解与内部类（keepattributes 全仓只声明一次）
--keepattributes *Annotation*, InnerClasses, Signature
+# ⚠ 审查修复：补 `SourceFile,LineNumberTable` —— 原规则只保了 Annotation/InnerClasses/Signature
+#   ⇒ release 包的崩溃栈**没有行号**，而 `GhDiagnostics` 正是靠这个栈做线上定位
+#   ⇒ 「能崩但查不出在哪一行」。
+-keepattributes *Annotation*, InnerClasses, Signature, SourceFile, LineNumberTable
+-renamesourcefileattribute SourceFile
 
 # kotlinx.serialization：保留 @Serializable 生成的序列化器（导入旧文件的未知子类降级依赖它）
 -keepclassmembers class com.gohiking.** {
@@ -18,6 +22,12 @@
 -keepclasseswithmembers class com.gohiking.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+# ⚠⚠ 审查修复：**必须 keep 生成的 `<类名>$$serializer` 本体**。
+#   `Companion.serializer()` 返回的就是这个类的单例，它由编译器生成；
+#   R8 full mode 下不显式 keep 会被删除/改名 ⇒ **debug 正常、release 一旦导入/导出就崩**。
+#   （原有两条规则只保了 Companion 与 `serializer(...)` 成员，覆盖不到该类本身。）
+-keep,includedescriptorclasses class com.gohiking.**$$serializer { *; }
+-dontnote kotlinx.serialization.**
 
 # Room 生成的实现
 -keep class * extends androidx.room.RoomDatabase { <init>(); }

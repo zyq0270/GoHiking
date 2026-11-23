@@ -488,11 +488,16 @@ fun RecordingScreen(
                             modifier = alertsModifier,
                         ) {
                             Text(
-                                text = stringResource(CoreR.string.rec_alert_tag) + ": " +
+                                // ⚠ 审查修复：改用**带占位符的资源**（原实现用 `+ ": " +` 拼接，
+                                //   分隔符是硬编码 ASCII ⇒ 中文该用全角「：」，且翻译改不动这句话）
+                                text = stringResource(
+                                    CoreR.string.rec_alert_state,
+                                    stringResource(CoreR.string.rec_alert_tag),
                                     stringResource(
                                         if (active.alertsEnabled) CoreR.string.rec_alert_on else
                                             CoreR.string.rec_alert_off,
                                     ),
+                                ),
                                 fontSize = 12.sp,
                                 color = if (active.alertsEnabled) MaterialTheme.colorScheme.onPrimaryContainer else
                                     MaterialTheme.colorScheme.onSurfaceVariant,
@@ -643,7 +648,8 @@ fun RecordingScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = stringResource(CoreR.string.rec_stat_points) + " " + active.pointCount,
+                    // ⚠ 审查修复：数字走占位符（拼进句子会绕过格式化，RTL 语言读序也会错）
+                    text = stringResource(CoreR.string.rec_stat_points_value, active.pointCount),
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 )
@@ -824,7 +830,9 @@ fun RecordingScreen(
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                             SmallStat(
                                 label = stringResource(CoreR.string.rec_stat_climb),
-                                value = "+" + Formatters.metersText(trip.totalAscentM),
+                                // ⚠ `metersText` 对 null 返回 null ⇒ 不能直接拼 "+"（会得到 "+null"）
+                                value = Formatters.metersText(trip.totalAscentM)
+                                    ?.let { "+$it" } ?: stringResource(CoreR.string.common_stat_unknown),
                                 modifier = Modifier.weight(1f),
                             )
                             SmallStat(
@@ -1085,8 +1093,9 @@ private fun metricValue(metric: RecMetric, active: SessionState.Active): String 
     return when (metric) {
         RecMetric.DISTANCE -> Formatters.distanceText(active.distanceM)
         RecMetric.DURATION -> Formatters.durationText(active.movingDurationSec)
-        RecMetric.ASCENT -> "+" + Formatters.metersText(active.ascentM)
-        RecMetric.DESCENT -> "-" + Formatters.metersText(active.descentM)
+        // ⚠ `metersText` 对 null 返回 null ⇒ 前缀只在有值时加（否则会显示 "+null"）
+        RecMetric.ASCENT -> Formatters.metersText(active.ascentM)?.let { "+$it" } ?: unknown
+        RecMetric.DESCENT -> Formatters.metersText(active.descentM)?.let { "-$it" } ?: unknown
         RecMetric.SPEED -> Formatters.speedText(active.currentSpeedMps) ?: unknown
         RecMetric.PACE -> Formatters.paceText(active.avgPaceSecPerKm?.toLong()) ?: unknown
         RecMetric.ALTITUDE -> active.currentAltitudeM?.let { Formatters.metersText(it) } ?: unknown

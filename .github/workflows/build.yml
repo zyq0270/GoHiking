@@ -30,6 +30,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Set up Android SDK
         run: |
@@ -85,16 +90,31 @@ jobs:
           if [ -n "$AMAP_KEY_RELEASE" ]; then
             echo "AMAP_KEY_RELEASE=$AMAP_KEY_RELEASE" > local.properties
             echo "AMAP_KEY_DEBUG=$AMAP_KEY_RELEASE" >> local.properties
+            echo "AMAP_KEY_PRESENT=true" >> "$GITHUB_ENV"
           else
-            echo "::warning::AMAP_KEY_RELEASE secret 未配置，本次构建的 release APK 将无高德 Key（地图白屏）"
             echo "AMAP_KEY_RELEASE=" > local.properties
+            echo "AMAP_KEY_PRESENT=false" >> "$GITHUB_ENV"
+            echo "::warning::AMAP_KEY_RELEASE secret 未配置，本次构建的 release APK 将无高德 Key（地图白屏）"
           fi
+
+      # ⚠⚠ 审查修复：**发布路径不允许缺 Key**。
+      #   原实现让 tag 运行也带 `-PamapKeyOptional=true`，然后无条件 `gh release create`
+      #   ⇒ 唯一会产生对外分发物的路径恰好把构建期断言关掉了 ⇒ N-14「地图白屏包」的
+      #     形成条件被完整保留（告警只出现在 Actions 日志里，下载页没有任何提示）。
+      #   ⇒ 现在：**非发版运行**（branch / PR）才允许放行编译；**打 tag 时缺 Key 直接失败**。
+      - name: Fail early when publishing without AMap key
+        if: startsWith(github.ref, 'refs/tags/v') && env.AMAP_KEY_PRESENT != 'true'
+        run: |
+          echo "::error::打 tag 发布需要 secrets.AMAP_KEY_RELEASE，否则产出的 APK 地图全白屏。"
+          echo "请先在仓库 Secrets 配置 AMAP_KEY_RELEASE，再重新推送 tag。"
+          exit 1
 
       - name: Build release APK
         # checkStringKeys 合并自旧 ci.yml（F-I18N-09 中英键对齐门禁；ci.yml 已删除，本文件是唯一 CI）
-        # amapKeyOptional=true 仅在「没配 secret 也要验证编译」时放行 N-14 的构建期断言
+        # amapKeyOptional=true 仅在「没配 secret 也要验证编译」时放行 N-14 的构建期断言 ——
+        # ⚠ 现在只对**非发版运行**生效；tag 运行已在上面被硬拦（缺 Key 走不到这里）。
         env:
-          ORG_GRADLE_PROJECT_amapKeyOptional: ${{ secrets.AMAP_KEY_RELEASE == '' }}
+          ORG_GRADLE_PROJECT_amapKeyOptional: ${{ !startsWith(github.ref, 'refs/tags/v') && secrets.AMAP_KEY_RELEASE == '' }}
         run: ./gradlew assembleRelease :core:resources:checkStringKeys --stacktrace
 
       - name: Rename APK
@@ -137,7 +157,8 @@ jobs:
           echo "File size: $(wc -c < release_notes.md) bytes"
 
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        # ⚠ 双保险：即使上面的 early-fail 被改动，缺 Key 也绝不发布（坏包不出门）
+        if: startsWith(github.ref, 'refs/tags/v') && env.AMAP_KEY_PRESENT == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -171,6 +192,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
       # testDebugUnitTest 需 Android SDK（android.jar）；与 build job 显式安装保持一致
       - name: Set up Android SDK
         run: |
@@ -214,6 +240,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
@@ -251,6 +282,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
@@ -303,10 +339,21 @@ jobs:
             echo ""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          python3 tools/verify_16kb_alignment.py --apk "$APK" --allow-list libamap3dmap.so > 16kb-report.txt 2>&1 || true
+          # ⚠⚠ 审查修复：
+          #   ① allow-list 由 `libamap3dmap.so` 改为实际名 `libAMapSDK_MAP*`
+          #      （原值永远匹配不上真实 .so 名 ⇒ 豁免命中 0 条 ⇒ 门禁从未生效）；
+          #   ② 去掉 `|| true`：脚本现在会在「豁免清单命中 0 条」时**主动失败**
+          #      （清单失效本身就是缺陷），只有「不合规 .so 全部被豁免」才返回 0。
+          #      上游修好 16 KB 对齐后，删掉 --allow-list 即可升级为真正的阻断门禁。
+          set +e
+          python3 tools/verify_16kb_alignment.py --apk "$APK" --allow-list 'libAMapSDK_MAP*' > 16kb-report.txt 2>&1
+          RC=$?
+          set -e
           cat 16kb-report.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat 16kb-report.txt
+          echo "16KB 复核退出码: $RC"
+          exit $RC
 
   # Room 迁移的插桩验证（DEV §9.3 D-78 / D-81）：
   # 上面那个 room-migrations job 用 Python 复现 schema 一致性校验（秒级、阻塞门禁），
@@ -338,6 +385,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
@@ -382,6 +434,11 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+      # ⚠ 审查修复：此前**五个 Gradle job 全部无缓存**（`grep actions/cache|setup-gradle` = 0）
+      #   ⇒ 每次都从零下载 Gradle 8.9 + AGP + Compose + 高德 SDK，冷启动 6~10 分钟/ job，
+      #     网络抖一次整个 job 变红。setup-gradle 同时缓存 wrapper 与依赖。
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true

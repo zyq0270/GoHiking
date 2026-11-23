@@ -53,7 +53,11 @@ fun LocationFix.toAndroidLocation(): android.location.Location =
     android.location.Location("GoHiking").apply {
         latitude = this@toAndroidLocation.lat
         longitude = this@toAndroidLocation.lng
-        altitude = this@toAndroidLocation.altitudeM ?: 0.0
+        // ⚠⚠ 审查修复：**缺失海拔不能写成 0**。
+        //   `Location.setAltitude` 会让 `hasAltitude()` 返回 true ⇒ 向下游（高德定位图层、
+        //   任何读 Location 的代码）声明「海拔确为 0 m」。`LocationFix.altitudeM` 明确是
+        //   `Double?`，缺失是有语义的（红线：不编数据）。
+        this@toAndroidLocation.altitudeM?.let { altitude = it }
         accuracy = this@toAndroidLocation.accuracyM
         bearing = this@toAndroidLocation.bearing
         speed = this@toAndroidLocation.speedMps

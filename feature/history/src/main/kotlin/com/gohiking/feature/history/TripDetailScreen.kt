@@ -737,8 +737,9 @@ private fun OverviewGrid(trip: TripEntity) {
         stringResource(CoreR.string.hist_overview_total_duration) to Formatters.durationText(trip.durationSec),
         stringResource(CoreR.string.rec_stat_duration) to Formatters.durationText(trip.movingDurationSec),
         stringResource(CoreR.string.hist_overview_paused) to Formatters.durationText(trip.pausedDurationSec),
-        stringResource(CoreR.string.rec_stat_climb) to Formatters.metersText(trip.totalAscentM),
-        stringResource(CoreR.string.hist_overview_descent) to Formatters.metersText(trip.totalDescentM),
+        // ⚠ `metersText` 对 null 返回 null ⇒ 统一走 `unknown`（不再把「没测到」显示成 0 m）
+        stringResource(CoreR.string.rec_stat_climb) to (Formatters.metersText(trip.totalAscentM) ?: unknown),
+        stringResource(CoreR.string.hist_overview_descent) to (Formatters.metersText(trip.totalDescentM) ?: unknown),
         stringResource(CoreR.string.hist_overview_max_alt) to (trip.maxAltitudeM?.let { Formatters.metersText(it) } ?:
             unknown),
         stringResource(CoreR.string.hist_overview_min_alt) to (trip.minAltitudeM?.let { Formatters.metersText(it) } ?:
@@ -798,11 +799,18 @@ private fun LegCard(title: String, leg: LegSummary, modifier: Modifier = Modifie
                 text = Formatters.durationText(leg.movingSec),
                 style = MaterialTheme.typography.bodySmall,
             )
-            Text(
-                text = "↑" + Formatters.metersText(leg.ascentM) +
-                    " ↓" + Formatters.metersText(leg.descentM),
-                style = MaterialTheme.typography.bodySmall,
+            // ⚠ 审查修复：`metersText` 对 null 返回 null ⇒ 直接拼接会得到 "↑null"。
+            //   两段各自「有值才显示」，都没有就整行不画。
+            val legParts = listOfNotNull(
+                Formatters.metersText(leg.ascentM)?.let { "↑$it" },
+                Formatters.metersText(leg.descentM)?.let { "↓$it" },
             )
+            if (legParts.isNotEmpty()) {
+                Text(
+                    text = legParts.joinToString(" "),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }
@@ -833,11 +841,15 @@ private fun MarkerRow(marker: MarkerEntity, onClick: () -> Unit) {
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                marker.altitude?.let {
-                    Text(
-                        text = Formatters.metersText(it),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                // ⚠ 只有**确实有海拔**时才画这一行（`marker.altitude == null` ⇒ 不显示，
+                //   而不是显示一个占位符 —— 这一行本身就是可选的）
+                marker.altitude?.let { alt ->
+                    Formatters.metersText(alt)?.let { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                 } ?: Spacer(Modifier.weight(1f))
             }

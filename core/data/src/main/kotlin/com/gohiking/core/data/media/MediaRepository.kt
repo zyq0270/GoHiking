@@ -86,7 +86,15 @@ class MediaRepository @Inject constructor(
         context: Context,
         force: Boolean = false,
         onProgress: (suspend (MediaScanner.ScanProgress) -> Unit)? = null,
-    ) = scanner.rescan(hasMediaLocationAccess(context), force, onProgress)
+    ) = scanner.rescan(
+        hasMediaLocationPermission = hasMediaLocationAccess(context),
+        force = force,
+        // ⚠ 审查修复：Android 14「选择照片」模式下必须把「部分授权」传下去
+        //   ⇒ 扫描器跳过删除同步（否则未勾选照片的索引会被当成「已删除」清掉）。
+        //   该判定函数本来就有（`hasPartialMediaAccessOnly`），但此前**零调用点**。
+        partialAccess = hasPartialMediaAccessOnly(context),
+        onProgress = onProgress,
+    )
 
     /**
      * 某条记录关联的照片/视频（F-MEDIA-40/41/43）。

@@ -52,6 +52,22 @@ class RoomImportSink @Inject constructor(private val db: GhDatabase) : ImportSin
                 db.healthSampleDao().deleteOf(bundle.trip.id)
                 db.tripDao().deleteById(bundle.trip.id)
             }
+            // ⚠⚠ 审查修复：**内嵌计划线路必须与 trip 同事务写入**。
+            //   原实现只写 `trip.plannedRouteId`，从不落库线路本体 ⇒ `planned_route` 无硬外键
+            //   ⇒ 悬空 id 不报错 ⇒ 详情页「关联线路」区块静默消失（用户以为线路没导出）。
+            // ⚠ 幂等：同 id 的线路已存在（例如同一个备份导入两次）⇒ **不覆盖**
+            //   （用户可能已在本机编辑过这条线路；`REPLACE` 会抹掉他的改动）。
+            bundle.plannedRoute?.let { route ->
+                val exists = db.plannedRouteDao().allIds().contains(route.route.id)
+                if (exists) {
+                    Timber.i("导入：计划线路已存在，保留本机版本 routeId=%s", route.route.id)
+                } else {
+                    db.plannedRouteDao().saveWithLegs(route.route, route.legs)
+                    if (route.waypoints.isNotEmpty()) {
+                        db.plannedRouteDao().insertWaypoints(route.waypoints)
+                    }
+                }
+            }
             db.tripDao().insert(bundle.trip)
             if (bundle.points.isNotEmpty()) db.trackPointDao().insertAll(bundle.points)
             if (bundle.markers.isNotEmpty()) db.markerDao().insertAll(bundle.markers)

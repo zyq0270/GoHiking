@@ -357,6 +357,15 @@ data class TripBundle(
     val blindWalk: com.gohiking.core.database.entity.BlindWalkEntity? = null,
     /** 健康样本（可穿戴健康设备落到运动记录；D-78）；没有健康数据的记录为空 */
     val health: List<com.gohiking.core.database.entity.HealthSampleEntity> = emptyList(),
+    /**
+     * **内嵌在 trip 里的计划线路**（单文件导出的形状，PRD 7.3）。
+     *
+     * ⚠ 审查修复：原实现只把 `plannedRoute.id` 写进 `trip.plannedRouteId`，**从不落库这条线路**
+     *   ⇒ 导入后是一个指向**不存在行**的悬空 id（`planned_route` 无硬外键 ⇒ 不报错）
+     *   ⇒ 详情页「关联线路」区块静默消失，用户以为线路没被导出。
+     * ⇒ 现在随 trip **同事务**写入（见 `RoomImportSink.putTrip`）。
+     */
+    val plannedRoute: PlannedRouteBundle? = null,
 )
 
 data class PlannedRouteBundle(

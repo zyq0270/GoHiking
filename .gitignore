@@ -13,8 +13,18 @@ build/
 app/release/
 local.properties
 keystore.properties
+# ⚠ 审查修复：**按目录整体排除** `keystore/`，不只靠扩展名。
+#   只拦 `*.jks` / `*.keystore` 时，`keystore/README.txt`（常有人在这里写密码备忘）、
+#   `keystore/*.p12` 会被正常 `git add` —— 而规则要求「keystore/ 不得入库」。
+keystore/
 *.jks
 *.keystore
+*.p12
+*.bks
+*.pem
+# 环境变量文件（规则：不得把密钥/令牌/.env 写进提交内容）
+.env
+.env.*
 
 # ---------- 高德 SDK（重要，先读注释再动）----------
 # ⚠ 不要在这里无脑排除 app/libs/*.aar。

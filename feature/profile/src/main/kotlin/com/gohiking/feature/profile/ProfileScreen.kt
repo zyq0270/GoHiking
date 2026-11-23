@@ -172,7 +172,8 @@ fun ProfileScreen(
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatCard(
-                value = state.totalAscentText,
+                // ⚠ null = 无可信数据 ⇒ 显示占位符（不渲染成 0 m）
+                value = state.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
                 label = stringResource(CoreR.string.prof_stat_ascent),
                 modifier = Modifier.weight(1f),
             )

@@ -33,6 +33,20 @@ enum class DeviceConnectionState {
     /** wire 值（不翻译）。 */
     fun wire(): String = name
 
+    /**
+     * **当前状态下的设备数据是否可信**（WEARABLE §9.0.4「非 READY ⇒ 数据全部过期不可信」）。
+     *
+     * ⚠⚠ 审查修复：这条**领域规则**此前在 UI 层被**四处各判一次**
+     * （`WearDeviceCard` / `WearDeviceDetailScreen` / `WearDeviceDetailLogic` /
+     * `WearArbitrationViewModel`），全部写 `state == DeviceConnectionState.READY`。
+     * 四份口径任一处漏改，就会出现「记录页显示数值、设置页显示未读取到」的互相矛盾。
+     * ⇒ 收敛到这里：**唯一出处**，UI 只读本属性（不再各自比较枚举）。
+     *
+     * ⚠ 只有 [READY] 为真：其余状态（含 [RECONNECTING]）下快照里的值可能是**断链前**的冻结值，
+     *   照常显示就等于让用户以为「现在的数据是新的」（PRD `F-WEAR-11` 不显示冻结值）。
+     */
+    val dataTrustworthy: Boolean get() = this == READY
+
     companion object {
         /** 未知状态降级为 [IDLE]（= 未连接 ⇒ 指标不可用，绝不显示冻结值）。 */
         fun fromWire(raw: String?): DeviceConnectionState =

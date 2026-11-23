@@ -42,7 +42,13 @@ class TrackSampler(
             else -> 0
         }
         val tagged = fix.copy(speedMps = speed.toFloat())
-        lastAccepted = tagged
+        // ⚠⚠ 审查修复：**低精度点不得成为位移基准**。
+        //   原实现无条件 `lastAccepted = tagged` ⇒ quality=1（accuracy > 50 m）的点成了
+        //   下一个 3 m 门限的基准：
+        //   ① 坏点离真实位置几十上百米 ⇒ 随后的好点「看起来移动了一大段」并参与统计；
+        //   ② 坏点若正好落在用户当前位置 3 m 内 ⇒ 随后所有好点都被门限丢弃。
+        //   ⇒ 基准只由 quality==0 的点维护（坏点**仍然入库**，只是不当基准）。
+        if (quality == 0) lastAccepted = tagged
         return Sample(tagged, quality)
     }
 

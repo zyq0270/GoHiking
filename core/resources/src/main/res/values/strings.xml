@@ -14,6 +14,7 @@
     <string name="common_zoom_in">Zoom in</string>
     <string name="common_locate">Locate</string>
     <string name="common_action_cancel">Cancel</string>
+    <string name="common_exit_confirm">Press back again to exit</string>
     <string name="common_action_save">Save</string>
     <string name="common_action_delete">Delete</string>
     <string name="common_action_retry">Retry</string>
@@ -64,11 +65,14 @@
     <string name="rec_status_recording">Recording</string>
     <string name="rec_status_paused">Paused</string>
     <string name="rec_alert_tag">Alerts</string>
+    <!-- ⚠ 审查修复：提醒状态与轨迹点数必须用占位符，不在 UI 里用 "+" 拼接（F-I18N-09 规则 7） -->
+    <string name="rec_alert_state">%1$s: %2$s</string>
     <string name="rec_stop_hold_short">Hold to stop</string>
     <string name="rec_stat_distance">Distance</string>
     <string name="rec_stat_duration">Moving time</string>
     <string name="rec_stat_climb">Ascent</string>
     <string name="rec_stat_points">Points</string>
+    <string name="rec_stat_points_value">Points %1$d</string>
     <string name="rec_stat_altitude">Altitude</string>
     <string name="rec_stat_steps">Steps</string>
     <string name="rec_action_summit">Mark summit</string>
@@ -531,6 +535,7 @@
     <string name="imp_reason_route_exists">Planned route already exists (same id)</string>
     <string name="imp_reason_route_conflict">Planned route conflicts, waiting for your decision</string>
     <string name="imp_reason_crs_missing">%1$s has no crs field — treated as WGS-84</string>
+    <string name="imp_warn_crs_unsupported">%1$s declares unsupported crs \"%2$s\" — treated as WGS-84</string>
     <string name="imp_reason_duplicate_named">%1$s looks like a duplicate</string>
     <string name="imp_reason_conflict_wait">Conflict, waiting for your decision</string>
     <string name="imp_reason_trip_exists">Trip already exists (same id)</string>

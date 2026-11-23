@@ -36,6 +36,30 @@ data class RecordingStateEntity(
     // 盲步播报基准 JSON（盲步 F-BLIND-17）：崩溃恢复后 200m / 50m 节点**不重复播报**。
     val blindSpokenMarksJson: String?,
     val updatedAt: Long,
+    // ---- v13 审查修复：补齐「恢复后必须与崩溃前一致」的汇总极值 ----
+    //
+    // ⚠⚠ 背景：`distanceM` / `ascentAccumM` / `descentAccumM` 有快照，但
+    //   `maxAltitudeM` / `minAltitudeM` / `maxSpeedMps` / `pointCount` 没有
+    //   ⇒ 崩溃恢复后这三个极值一律从 null/0 重算，只覆盖「恢复之后」那段，
+    //   而 `distanceM` 是**全程值** ⇒ 同一条行程里会出现
+    //   「最高海拔 < 平均海拔」「最高速度 < 平均速度」这种自相矛盾的数据；
+    //   `pointCount` 与 `track_point` 实际行数也会对不上。
+    //
+    // ⚠ 全部**可空**（null = 「这一场还没测到」）⇒ 模型层不编 0；
+    //   老库升级后这些列为 NULL ⇒ 恢复时按「未知」处理（不冒充 0 米 / 0 步每秒）。
+    /** 全程最高海拔（米）；null = 还没测到。 */
+    val maxAltitudeM: Double? = null,
+    /** 全程最低海拔（米）；null = 还没测到。 */
+    val minAltitudeM: Double? = null,
+    /** 全程最高速度（m/s）；null = 还没测到。 */
+    val maxSpeedMps: Double? = null,
+    /**
+     * 本场已入库的轨迹点数（**含**崩溃前那段）。
+     *
+     * ⚠ 用 `-1` 表示「老快照没有这一列」⇒ 恢复时按「未知」处理（与 `Trip.steps` 的
+     *   `-1 = 不可用` 同一约定），**不要**把它当成「0 个点」。
+     */
+    val pointCount: Int = -1,
 )
 
 /**

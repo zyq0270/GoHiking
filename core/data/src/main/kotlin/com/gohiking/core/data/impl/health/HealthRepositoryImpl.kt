@@ -203,6 +203,19 @@ class HealthRepositoryImpl @Inject constructor(
     @Volatile
     private var recordingActive: Boolean = false
 
+    /**
+     * **最后写过的会话代次**（审查修复）。
+     *
+     * ⚠ `RecordingSession` 的「开始采集」是异步的（`scope.launch` + 挂起点）⇒
+     *   「开始记录 → 立刻停止」时，`setRecordingActive(false)` 可能先执行，
+     *   而那个已越过挂起点的协程随后写 `true` ⇒ **常态采集被永久停写**。
+     * ⇒ 用代次挡住**迟到的旧写入**：只有代次 ≥ 已记录的代次才生效。
+     *
+     * @see HealthRepository.setRecordingActive 的 `epoch` 重载
+     */
+    @Volatile
+    private var recordingEpoch: Long = 0L
+
     override fun setRecordingActive(active: Boolean) {
         recordingActive = active
         if (!active) {
@@ -210,6 +223,21 @@ class HealthRepositoryImpl @Inject constructor(
             // ⚠ **聚合器的基线不清** —— `SUM_DELTA` 的基线（可累加量的累计值）跨记录期延续，
             //   清了会让记录期前后的增量算错（少算/多算一段）。
         }
+    }
+
+    override fun setRecordingActive(epoch: Long, active: Boolean) {
+        // ⚠ 代次单调：旧代次的写入（迟到的 `true`）一律丢弃，绝不覆盖新代次的 `false`
+        if (epoch < recordingEpoch) {
+            Timber.i(
+                "忽略过期的记录态写入 epoch=%d（当前 %d）active=%s",
+                epoch,
+                recordingEpoch,
+                active,
+            )
+            return
+        }
+        recordingEpoch = epoch
+        setRecordingActive(active)
     }
 
     /** 常态落库的锁（采集协程写、聚合器有状态 ⇒ 并发）。 */

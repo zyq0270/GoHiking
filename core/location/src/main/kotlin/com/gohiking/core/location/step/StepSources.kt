@@ -83,10 +83,20 @@ class SensorCounterStepSource(
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
+    /**
+     * 传感器是否**真的注册成功**。
+     *
+     * ⚠ 审查修复：`registerListener` 返回 `Boolean`，此前三处都丢弃了返回值
+     * ⇒ 部分 ROM 在后台/省电模式拒绝注册时，本类「构造成功、永远 0 步、
+     * `wire` 仍报 SENSOR_COUNTER」⇒ 界面显示「0 步」而不是「—」。
+     * ⇒ 现在把结果暴露给 [StepSourceFactory]，由它降级到下一级。
+     */
+    val registered: Boolean
+
     init {
-        sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
+        registered = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
             sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_NORMAL)
-        }
+        } ?: false
     }
 
     override fun pause(): Unit {
@@ -98,7 +108,22 @@ class SensorCounterStepSource(
         paused = true
     }
 
+    /**
+     * 继续：**必须重设基准**，否则暂停期间走的步数会在恢复瞬间一次性补计。
+     *
+     * ⚠ 审查修复：原实现只 `paused = false`，而 [onSensorChanged] 在暂停期间**仍然推进
+     *   `lastRaw`**（只是不发布）。于是恢复后第一个回调算出 `accumulated + (raw - baseRaw)`，
+     *   差额 = 整个暂停期间走过的步数 —— 用户暂停休息 20 分钟（去拍照 / 买水走了 800 步）
+     *   再继续，步数会**跳增 800**，`trip.steps` 不再反映记录期间的活动量。
+     *   `TYPE_STEP_COUNTER` 报的是**开机累计值**，所以这里的差额必然是真实走过的步数。
+     *
+     * ⇒ 把基准对齐到「暂停结束这一刻」的读数，暂停区间的步数一并丢弃（产品语义：
+     *   暂停期间不计步，见类注释）。暂停期间的读数只用于**保持 lastRaw 同步**。
+     */
     override fun resume(): Unit {
+        if (lastRaw >= 0 && baseRaw >= 0 && !regressed) {
+            baseRaw = lastRaw
+        }
         paused = false
     }
 
@@ -127,10 +152,13 @@ class SensorDetectorStepSource(private val sensorManager: SensorManager) : StepS
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
+    /** 传感器是否真的注册成功（同 [SensorCounterStepSource.registered]）。 */
+    val registered: Boolean
+
     init {
-        sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)?.let {
+        registered = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)?.let {
             sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_NORMAL)
-        }
+        } ?: false
     }
 
     override fun pause(): Unit {
@@ -234,14 +262,35 @@ object StepSourceFactory {
         )
         // 级①②：注册监听在构造期完成，缺权限时系统会抛 SecurityException ——
         // 捕获后降级到级③，不让记录流程崩在这里。
-        return when (level) {
-            StepLevel.COUNTER ->
-                createOrNull { SensorCounterStepSource(sm) } ?: accelOrUnavailable(sm)
-            StepLevel.DETECTOR ->
-                createOrNull { SensorDetectorStepSource(sm) } ?: accelOrUnavailable(sm)
-            StepLevel.ACCEL -> accelOrUnavailable(sm)
-            StepLevel.UNAVAILABLE -> UnavailableStepSource
+        // ⚠ 审查修复：`registerListener` 返回 false（部分 ROM 后台/省电模式拒绝注册）时
+        //   **同样降级**，而不是「构造成功但永远 0 步」（那会把「没有数据」显示成「0 步」）。
+        val counter: StepSource? = if (level == StepLevel.COUNTER) {
+            try {
+                SensorCounterStepSource(sm).takeIf { it.registered }
+            } catch (e: SecurityException) {
+                Timber.w(e, "计步传感器注册被拒，降级")
+                null
+            }
+        } else {
+            null
         }
+        val detector: StepSource? =
+            if (level == StepLevel.DETECTOR || (level == StepLevel.COUNTER && counter == null)) {
+                try {
+                    SensorDetectorStepSource(sm).takeIf { it.registered }
+                } catch (e: SecurityException) {
+                    Timber.w(e, "计步检测器注册被拒，降级")
+                    null
+                }
+            } else {
+                null
+            }
+        return counter
+            ?: detector
+            ?: when (level) {
+                StepLevel.ACCEL, StepLevel.COUNTER, StepLevel.DETECTOR -> accelOrUnavailable(sm)
+                StepLevel.UNAVAILABLE -> UnavailableStepSource
+            }
     }
 
     private fun accelOrUnavailable(sm: SensorManager): StepSource =

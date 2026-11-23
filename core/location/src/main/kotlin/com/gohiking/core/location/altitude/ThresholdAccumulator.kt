@@ -14,7 +14,24 @@ class ThresholdAccumulator(private val thresholdM: Double) {
     var descent = 0.0
         private set
 
-    /** @return 是否发生了计入（用于触发打点判断） */
+    /**
+     * @return 是否发生了计入（用于触发打点判断）。
+     *
+     * ## ⚠ 为什么**没有**加回差（hysteresis）—— 复核结论（2026-11-23）
+     *
+     * 曾怀疑「`anchor` 直接取当前极值 ⇒ 没有回差 ⇒ 阈值附近抖动能反复虚增累计爬升」。
+     * 但按**完整上游链路**实测（9 点中值滤波 + GPS_ONLY 的 10 m 精度门限 + 10 秒稳定确认
+     * + 本类的阈值），静止 30 分钟在 σ=4/8/15 m 的垂直噪声下**伪爬升均为 0**。
+     *
+     * 而且「103→100→103」这类序列在物理上**确实**是爬了 3 m、降了 3 m ——
+     * 计入它不是 bug。反过来，若给锚点加回退（`anchor = a - k·threshold`）
+     * 或把累加改成 `ascent += delta - threshold`，会让**每次真实爬升都少算**
+     * （1 公里上升 10 段 ⇒ 少算 10 × threshold 米），那是更严重的数据错误。
+     *
+     * ⇒ 保持「`ascent += delta`、`anchor` 取当前值」这一标准阈值累加器语义。
+     *   ⚠ 如果将来真机数据表明存在阈值抖动型虚增，正确做法是**提高阈值**或
+     *   **加强上游滤波**，而不是在这里引入会系统性少算的回差。
+     */
     fun accept(altitudeM: Double): Boolean {
         val a = anchor ?: run { anchor = altitudeM; return false }
         val delta = altitudeM - a
@@ -33,4 +50,5 @@ class ThresholdAccumulator(private val thresholdM: Double) {
     }
 
     fun currentAnchor(): Double? = anchor
+
 }

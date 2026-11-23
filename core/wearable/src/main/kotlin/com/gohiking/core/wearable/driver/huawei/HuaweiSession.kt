@@ -9,7 +9,8 @@ import com.gohiking.core.wearable.driver.DeviceSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,8 +33,15 @@ import java.security.SecureRandom
  * ⚠ **PRD 红线：数据不编造** ⇒ 解析到**未知**命令时**只记一条日志**（命令字 + 长度，
  * **不含载荷内容**），**不产出样本**。
  *
- * ⚠ **`linkLost` 是简化实现**：通道接口（D2a）**没有断链信号** ⇒ 这里用 `emptyFlow()`
- * （**断链不会触发上层重连**）⇒ 真机复测时需要补（见 D-95 的遗留项）。
+ * ## ⚠ 断链信号（`linkLost`）—— 审查修复
+ *
+ * 原实现是 `emptyFlow()`（理由：通道接口「没有断链信号」）⇒ **断链永远不会触发上层重连**：
+ * 读帧抛 `IOException` 被折成「没有响应」⇒ `refreshSnapshot` 拿空 ⇒ 上层一直以为
+ * 「设备没数据」，界面停在「已连接」而数据不再更新。
+ *
+ * ⇒ 现在：`samples()` 在**读帧失败（通道关闭）**时向 [linkLost] 发一个事件；
+ *   [HealthDriver] 的消费者（`HealthRepositoryImpl.watchLinkLost`）据此走退避重连。
+ *   ⚠ 只发「通道真的结束」——「暂时没有帧」仍走 `null` 分支（**不误报断链**）。
  */
 class HuaweiSession(
     override var device: HealthDevice,
@@ -381,7 +389,17 @@ class HuaweiSession(
      *
      * ⚠ **简化实现**：通道接口目前**没有断链信号** ⇒ 空流（**断链不会触发上层重连**）。
      */
-    override val linkLost: Flow<Unit> = emptyFlow()
+    /**
+     * **断链信号**（审查修复）。
+     *
+     * ⚠ 只在「通道读取结束」（对端断开 / 本地关闭）时发出，**不因「暂时没有帧」触发** ——
+     *   否则表息屏期间会被误判成断链、无限重连耗电。
+     * ⚠ `extraBufferCapacity = 1`：只关心「有没有断过」，不需要排队；用 `tryEmit`
+     *   ⇒ 读取协程绝不因为没人订阅而挂住。
+     */
+    private val linkLostEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    override val linkLost: Flow<Unit> = linkLostEvents.asSharedFlow()
 
     /**
      * 样本流：先发**连接阶段主动拉到的**样本，再持续读帧 → **解密** → 产出样本。
@@ -428,8 +446,10 @@ class HuaweiSession(
                 // ⚠⚠ **取消必须原样透传**（绝不当成「通道结束」吞掉）
                 throw e
             } catch (e: Exception) {
-                // 通道结束（对端断开 / 本地关闭）⇒ 结束流（**不抛给上层**）
-                Timber.w("wearable.huawei.fail 读取帧结束：%s", e.message)
+                // 通道结束（对端断开 / 本地关闭）⇒ 结束流（**不抛给上层**）+ **通知断链**
+                // ⚠ 审查修复：只结束流不发信号 ⇒ 上层永远不知道该重连（`linkLost` 曾是空流）。
+                Timber.w("wearable.huawei.fail 读取帧结束，发出断链信号：%s", e.message)
+                linkLostEvents.tryEmit(Unit)
                 return@flow
             }
             if (frame == null) {

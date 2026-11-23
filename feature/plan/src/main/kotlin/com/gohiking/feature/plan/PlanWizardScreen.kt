@@ -119,8 +119,21 @@ fun PlanWizardScreen(
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // 用户反馈 ⑤：每次进入向导都是全新草稿（放弃/保存后不再带出旧起终点）
-    LaunchedEffect(Unit) { viewModel.resetDraft() }
+    // 用户反馈 ⑤：每次**进入**向导都是全新草稿（放弃/保存后不再带出旧起终点）。
+    //
+    // ⚠⚠ 审查修复：原实现是 `LaunchedEffect(Unit) { resetDraft() }` —— 它会在
+    //   **每次进入新组合**时执行，而 `viewModel(key = "wizard")` 刻意让 VM 跨配置变更存活
+    //   ⇒ 旋转屏幕 / 系统回收后重建 / 多窗口切换都会把用户已选好的起终点、候选线路、
+    //   返程模式**全部抹掉**，且没有任何提示。
+    //   ⇒ 用 `rememberSaveable` 记住「本 VM 实例已经初始化过」：配置变更后重建时不再清空，
+    //     而真正**重新进入**向导（VM 被销毁后重建）时会重新走一次 reset。
+    var draftInitialized by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!draftInitialized) {
+            viewModel.resetDraft()
+            draftInitialized = true
+        }
+    }
     var showDiscard by remember { mutableStateOf(false) }
     var deleteWpIndex by remember { mutableStateOf<Int?>(null) }
 

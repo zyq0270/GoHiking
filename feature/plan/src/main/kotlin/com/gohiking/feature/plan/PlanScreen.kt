@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -516,8 +517,8 @@ private fun PlanContent(
                         .padding(top = 8.dp),
                 ) {
                     LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                        items(state.suggestions.size) { i ->
-                            val s = state.suggestions[i]
+                        // ⚠ 稳定 key（候选在换起终点时整体替换，用 index 会导致全量重建）
+                        items(state.suggestions, key = { it.name }) { s ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -758,9 +759,11 @@ private fun PlanContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.heightIn(max = 250.dp),
                 ) {
-                    items(state.candidates.size) { i ->
+                    // ⚠ 稳定 key：候选线路按几何折线标识（不含 index）
+                    items(state.candidates, key = { it.path.points.hashCode() }) { candidate ->
+                        val i = state.candidates.indexOf(candidate)
                         CandidateCard(
-                            candidate = state.candidates[i],
+                            candidate = candidate,
                             label = labels[i],
                             chosen = state.confirming && i == state.chosenIndex,
                             saved = state.chosenRouteId != null,

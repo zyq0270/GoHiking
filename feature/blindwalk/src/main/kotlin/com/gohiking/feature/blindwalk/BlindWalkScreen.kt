@@ -493,13 +493,31 @@ fun BlindWalkScreen(
             when (compassRenderMode(compassAvailability, state.relativeBearingDeg)) {
                 CompassRenderMode.RELATIVE_ARROW -> {
                     // ① 相对箭头：旋转到「目标相对设备朝向」的角度（纯函数保证此分支角度非 null）
+                    //
+                    // ⚠⚠ 审查修复：**这是全页最核心的信息，此前对屏幕阅读器完全不可见**。
+                    //   分支里只有一张 96dp 箭头 + 一个 Spacer、`contentDescription = null`
+                    //   ⇒ 打开 TalkBack 时这一屏**什么都不念**（而这是面向盲人用户的页面）。
+                    //   ⇒ 给容器挂语义（方向文案复用 TTS 的八向映射 ⇒ 念出来与实际播报一致）。
+                    val relativeDeg = state.relativeBearingDeg
+                    val headingText = relativeDeg?.let {
+                        stringResource(directionRes(it.toInt()))
+                    }.orEmpty()
                     Icon(
                         Icons.Filled.Navigation,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .size(96.dp)
-                            .rotate(requireNotNull(state.relativeBearingDeg).toFloat()),
+                            // ⚠ 仍保留 requireNotNull 的语义（该分支角度必然非 null），
+                            //   但改成「为 null 就不画」以免组合期抛异常打崩盲步页。
+                            .then(
+                                if (relativeDeg != null) {
+                                    Modifier.rotate(relativeDeg.toFloat())
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .semantics { contentDescription = headingText },
                     )
                     Spacer(Modifier.height(8.dp))
                 }

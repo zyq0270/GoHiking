@@ -89,7 +89,8 @@ fun WearDeviceDetailScreen(
     val deviceId = bound?.deviceId
     val device = deviceId?.let { known[it] }
     val name = bound?.displayName ?: connection.deviceName.orEmpty()
-    val trusted = connection.state == DeviceConnectionState.READY
+    // ⚠ 可信号由领域层给（唯一出处），UI 不再自己比较枚举
+    val trusted = connection.state.dataTrustworthy
     // 单位在 UI 层由枚举映射（core 不写死 "bpm" / "%"）
     val hrUnit = HealthCapability.HEART_RATE.unitText()
     val spo2Unit = HealthCapability.SPO2.unitText()

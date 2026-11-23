@@ -201,6 +201,12 @@ val verifyReleaseAssets by tasks.registering {
         "assets/icons_assets/",            // 图标资源
     )
     val minAssetCount = 170
+    // ⚠ 审查修复：**没找到 APK 时必须失败**，不能「跳过」。
+    //   `finalizedBy` 在 `assembleRelease` **失败**时也会执行 ⇒ 此时产物目录可能是空的或半成品，
+    //   原实现打印一行 lifecycle 就返回 ⇒ 恰好在最需要它说话的场合沉默（与 N-57 的初衷相反）。
+    //   确需放行（如只跑 lint）时显式加 `-PallowMissingReleaseApk=true`。
+    val allowMissingApk =
+        (project.findProperty("allowMissingReleaseApk") as String?).toBoolean()
 
     doLast {
         val candidates: List<File> = if (explicitApk != null) {
@@ -211,8 +217,18 @@ val verifyReleaseAssets by tasks.registering {
                 .orEmpty()
         }
         if (candidates.isEmpty()) {
-            logger.lifecycle("verifyReleaseAssets: 没有找到 release APK，跳过（请先跑 assembleRelease）")
-            return@doLast
+            if (allowMissingApk) {
+                logger.lifecycle(
+                    "verifyReleaseAssets: 没有找到 release APK，但已显式 -PallowMissingReleaseApk=true ⇒ 跳过",
+                )
+                return@doLast
+            }
+            throw GradleException(
+                "verifyReleaseAssets: 没有找到 release APK（${releaseApkDir}）。\n" +
+                    "若这是 assembleRelease 失败后触发的（finalizedBy），说明**出包本身失败了**——" +
+                    "此时静默跳过等于让「地图白屏包」漏检。\n" +
+                    "确需跳过请显式加 -PallowMissingReleaseApk=true。",
+            )
         }
         val problems = mutableListOf<String>()
         candidates.forEach { apk ->
@@ -262,7 +278,9 @@ val verifyReleaseAssets by tasks.registering {
 
 // AGP 的 assemble<Variant> 任务在 afterEvaluate 阶段才注册 → 必须惰性挂载，
 // 直接 tasks.named("assembleRelease") 会在脚本求值期报「task not found」。
-tasks.matching { it.name == "assembleRelease" }.configureEach {
+// ⚠ 审查修复：`bundleRelease`（AAB）此前**不受这个门禁保护** —— 但 AAB 同样是分发产物
+//   （Play 上传的就是它），地图白屏一样会流出去。两个都挂。
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
     finalizedBy(verifyReleaseAssets)
 }
 

@@ -57,15 +57,31 @@ Android Studio 自己用的 jbr 永远不要拿去跑 Gradle。
 6. **数据不编造**：传感器/网络不可用显示「—」并降级，绝不伪造数值。
 7. **i18n 一等公民**：字符串集中在 `core/resources`，`values/` 英文兜底、`values-zh-rCN/` 中文；枚举值不翻译。`checkStringKeys` 门禁强制两目录键集合对齐。
 8. **高德 SDK 隐私红线**：`updatePrivacyShow/updatePrivacyAgree` 必须在用户同意后才调用，且先于任何 MapView 创建。
-9. **文档生命周期**：`docs/` 根**只放活文档**（当前：`PRD.md` / `DEV-DESIGN.md` / `PROTOTYPE-ALIGNMENT.md` / `FEASIBILITY-TERRAIN.md` / `WEARABLE-HEALTH-DEVICE.md` / `BLE-RING-INTEGRATION.md` / `北京爬山攻略.md`）。**完成使命的文档（功能已发布、审查已闭环、报告已过时）移入 `docs/archive/`**，并在 `docs/archive/README.md` 补台账行（文档 / 判定依据 / 被谁引用）。归档用 **`git mv`**，**never `rm`**，内容一字未删；移动时**必须同步改写全部入站引用**（`docs/<name>` → `docs/archive/<name>`，含源码 KDoc、CHANGELOG、基线文档、跨文档链接），并**手工清扫裸文件名**（前缀匹配抓不到）；改完重跑死链检查，**零命中**才算完。判定标准以 `CHANGELOG.md` / 基线文档 / 所有者结论为准 —— **不要信文档自己的状态标记**（它会过期）。归档 ≠ 已解决：归档时仍未关闭的遗留必须逐条写进台账。
+9. **文档生命周期**：`docs/` 根**只放活文档**（当前 6 个：`PRD.md` / `DEV-DESIGN.md` / `PROTOTYPE-ALIGNMENT.md` / `FEASIBILITY-TERRAIN.md` / `WEARABLE-HEALTH-DEVICE.md` / `BLE-RING-INTEGRATION.md`；⚠ 另有 `docs/北京爬山攻略.md` 与 `docs/image-*.png` 属**本机内容资料**，已由 `.gitignore` 刻意排除、**不入库**，不参与归档判定）。**完成使命的文档（功能已发布、审查已闭环、报告已过时）移入 `docs/archive/`**，并在 `docs/archive/README.md` 补台账行（文档 / 判定依据 / 被谁引用）。归档用 **`git mv`**，**never `rm`**，内容一字未删；移动时**必须同步改写全部入站引用**（`docs/<name>` → `docs/archive/<name>`，含源码 KDoc、CHANGELOG、基线文档、跨文档链接），并**手工清扫裸文件名**（前缀匹配抓不到）；改完重跑死链检查，**零命中**才算完。判定标准以 `CHANGELOG.md` / 基线文档 / 所有者结论为准 —— **不要信文档自己的状态标记**（它会过期）。归档 ≠ 已解决：归档时仍未关闭的遗留必须逐条写进台账。
 
 ## 3. 提交前门禁（全绿才算完成）
 
 ```bash
 JAVA_HOME=<jdk17> ./gradlew assembleDebug :app:lintDebug :core:resources:checkStringKeys \
-  :core:data:testDebugUnitTest :core:datastore:testDebugUnitTest \
-  :core:location:testDebugUnitTest :core:common:testDebugUnitTest :core:elevation:testDebugUnitTest
+  testDebugUnitTest detektMain detektTest ktlintCheck
 ```
+
+> ⚠⚠ **订正（2026-11-23）**：本清单此前与 CI 的**阻塞 job 不一致** ——
+> 按它跑会漏掉 `detektMain` / `detektTest` / `ktlintCheck` 三个门禁，
+> 也漏掉 `:core:wearable`（最易回归的模块）的单测。现已与 `build.yml` 对齐：
+>
+> | 门禁 | 说明 |
+> |---|---|
+> | `testDebugUnitTest` | **全模块**单测（不再只列 5 个模块） |
+> | `detektMain` / `detektTest` | `main` 与**测试源集**都要扫（detekt 默认不扫测试树） |
+> | `ktlintCheck` | 行宽 120 等风格（detekt 的 `style` 组已关，行宽只由 ktlint 管） |
+> | `verifyReleaseAssets` | **仅在出 release 包时需要**：先 `assembleRelease` 会自动带上 |
+>
+> 出包（发版）时另需：
+>
+> ```bash
+> ./gradlew assembleRelease   # 自动 finalizedBy :app:verifyReleaseAssets（assets 少一条即失败）
+> ```
 
 - 算法层（抽稀/统计/聚类/坐标转换/IO 编解码）**必须带单元测试**；
 - UI 层改动请附截图或简述真机验证结论；
