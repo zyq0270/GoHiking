@@ -147,6 +147,7 @@ object TripJsonExporter {
         return PlannedRouteEnvelope(
             exportedAt = IoCodecs.toIso(exportedAtMs),
             generator = generator,
+            crs = crs,
             plannedRoute = route.toJson(legs, waypoints, convert),
         )
     }

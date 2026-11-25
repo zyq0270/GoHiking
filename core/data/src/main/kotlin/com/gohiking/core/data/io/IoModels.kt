@@ -286,6 +286,7 @@ data class PlannedRouteEnvelope(
     val schemaVersion: String = SUPPORTED_VERSION,
     val exportedAt: String? = null,
     val generator: GeneratorInfo? = null,
+    val crs: String? = null,
     val plannedRoute: PlannedRouteJson,
 ) {
     companion object {

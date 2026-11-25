@@ -61,6 +61,25 @@ interface PlannedRouteDao {
         insertLegs(legs)
     }
 
+    /**
+     * 详情编辑的完整替换：主表、legs 与编辑后的 waypoints 同事务落库。
+     *
+     * 删旧 legs 会触发 planned_waypoint 的 FK CASCADE，因此必须先保存调用方传来的
+     * waypoints 快照，再在本事务内按**明确的 legId** 重插；禁止按 legType 猜测归属
+     * （同类型段可以有多条，类型不是段标识）。任一写入失败则整批回滚。
+     */
+    @Transaction
+    suspend fun replaceLegsWaypointsAndSave(
+        route: PlannedRouteEntity,
+        legs: List<PlannedLegEntity>,
+        waypoints: List<PlannedWaypointEntity>,
+    ): Unit {
+        deleteLegsOf(route.id)
+        update(route)
+        insertLegs(legs)
+        if (waypoints.isNotEmpty()) insertWaypoints(waypoints)
+    }
+
     @Query("DELETE FROM planned_leg WHERE plannedRouteId = :routeId")
     suspend fun deleteLegsOf(routeId: String): Unit
 

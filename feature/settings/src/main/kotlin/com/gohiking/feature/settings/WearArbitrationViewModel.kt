@@ -29,16 +29,17 @@ import com.gohiking.core.wearable.domain.EDITABLE_SLEEP_STAGES
 import com.gohiking.core.wearable.domain.SleepStage
 import com.gohiking.core.wearable.domain.sleepStagePriorityOf
 import com.gohiking.core.wearable.domain.sleepStagePriorityWireOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 /**
  * 「数据仲裁」子页的状态（PRD `F-WEAR-39` / `F-WEAR-41`；DEV §9.3 **D-115** ⑧）。
@@ -60,6 +61,18 @@ class WearArbitrationViewModel(
     private val health: HealthRepository,
     private val settings: SettingsRepository,
 ) : ViewModel() {
+
+    private fun write(tag: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Timber.w(t, "仲裁设置写入失败 key=%s", tag)
+            }
+        }
+    }
 
     /**
      * ⭐⭐ **睡眠阶段优先级**（⚠ 审查整改：**D-151**；**用户可排**）。
@@ -90,7 +103,7 @@ class WearArbitrationViewModel(
         val next = editable.toMutableList()
         val moved = next.removeAt(index)
         next.add(index - 1, moved)
-        viewModelScope.launch {
+        write("sleepStagePriority") {
             settings.setSleepStagePriority(sleepStagePriorityWireOf(next))
         }
     }
@@ -163,9 +176,7 @@ class WearArbitrationViewModel(
     /** **单项恢复缺省** = 删掉这一格（指标 × 场景）的覆盖；⚠ 另一套场景不动。 */
     fun resetMetric(metric: MetricClass) {
         val scenario = _scenario.value
-        viewModelScope.launch {
-            settings.resetArbitrationOverride(metric, scenario)
-        }
+        write("resetMetric") { settings.resetArbitrationOverride(metric, scenario) }
     }
 
     /**
@@ -175,9 +186,7 @@ class WearArbitrationViewModel(
      *   这一下会把**两套场景**一起清掉 ⇒ 界面在确认框里说清楚。
      */
     fun resetAll() {
-        viewModelScope.launch {
-            settings.resetArbitrationSettings()
-        }
+        write("resetAll") { settings.resetArbitrationSettings() }
     }
 
     /**
@@ -198,14 +207,11 @@ class WearArbitrationViewModel(
         // ⚠ 设备属性族**不可编辑**（PRD F-WEAR-39 ④）—— 模型层也挡一道（`isEditable`）。
         if (!metric.isEditable) return
         val scenario = _scenario.value
-        viewModelScope.launch {
-            val current = settings.settings.first().arbitration
-                .entryOf(metric.storageKey, scenario.storageKey)
-                ?: ArbitrationOverrideEntry()
-            settings.setArbitrationEntry(
+        write(metric.storageKey) {
+            settings.updateArbitrationEntry(
                 metricKey = metric.storageKey,
                 scenarioKey = scenario.storageKey,
-                entry = transform(current),
+                transform = transform,
             )
         }
     }

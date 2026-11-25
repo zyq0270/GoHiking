@@ -145,13 +145,18 @@ class HealthViewModel(
      */
     private val storedHistory = MutableStateFlow<Map<HealthCapability, List<HealthSample>>>(emptyMap())
 
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+    private val refreshNotices = Channel<HealthRefreshNotice>(Channel.BUFFERED)
+    val refreshNotice: Flow<HealthRefreshNotice> = refreshNotices.receiveAsFlow()
+
     init {
         // ⚠ 读库是 suspend ⇒ 放进协程（不能直接在 init 里调）
-        viewModelScope.launch { reloadStoredHistory() }
+        viewModelScope.launch { reloadStoredHistorySafely() }
         // ⚠ 连接状态变成 READY ⇒ **先**重读一次（把库里**已有的**行显示出来，别等下一轮取数）
         viewModelScope.launch {
             repo.connection.map { it.state }.distinctUntilChanged().collect { state ->
-                if (state == DeviceConnectionState.READY) reloadStoredHistory()
+                if (state == DeviceConnectionState.READY) reloadStoredHistorySafely()
             }
         }
         // ⚠⚠ **落库完成后重读**（PRD `F-WEAR-44` ⑦；所有者裁定 2026-11-19）
@@ -163,7 +168,17 @@ class HealthViewModel(
         //
         // ⚠ `collectLatest`：信号来了就把上一次没读完的重读**取消** ⇒ 不会越攒越多。
         viewModelScope.launch {
-            repo.ambientPersisted.collectLatest { reloadStoredHistory() }
+            repo.ambientPersisted.collectLatest { reloadStoredHistorySafely() }
+        }
+    }
+
+    private suspend fun reloadStoredHistorySafely() {
+        try {
+            reloadStoredHistory()
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            timber.log.Timber.w(t, "自动读取健康历史失败")
         }
     }
 
@@ -180,24 +195,6 @@ class HealthViewModel(
     }
 
     // ————————————————————————————————— 手动刷新（PRD F-WEAR-49） —————————————————————————————————
-
-    /**
-     * **手动刷新中**（下拉指示器；PRD `F-WEAR-49` ③）。
-     *
-     * ⚠ **单独一个流**（不塞进 [state]）⇒ [state] 的 `combine` 已经有五路了
-     *   ⇒ 再加一路就得换成数组版 ⇒ 收益不抵可读性损失。
-     */
-    private val _refreshing = MutableStateFlow(false)
-    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
-
-    /**
-     * **手动刷新的提示**（一次性事件；PRD `F-WEAR-49` ③「失败也要收起并给出提示」）。
-     *
-     * ⚠ 用 [Channel] 而不是 `StateFlow` ⇒ 提示**只发一次**
-     *   （`StateFlow` 会一直拿着旧值 ⇒ 旋屏 / 切页时会重复弹）。
-     */
-    private val refreshNotices = Channel<HealthRefreshNotice>(Channel.BUFFERED)
-    val refreshNotice: Flow<HealthRefreshNotice> = refreshNotices.receiveAsFlow()
 
     /**
      * **手动刷新**（PRD `F-WEAR-49` ②）。

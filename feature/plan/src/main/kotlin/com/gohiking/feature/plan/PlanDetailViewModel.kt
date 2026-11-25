@@ -11,13 +11,15 @@ import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.database.entity.PlannedLegEntity
 import com.gohiking.core.database.entity.PlannedRouteEntity
 import com.gohiking.core.database.entity.PlannedRouteWithLegs
+import com.gohiking.core.database.entity.PlannedWaypointEntity
 import com.gohiking.core.elevation.RouteEvaluator
 import com.gohiking.core.elevation.RouteMetrics
+import com.gohiking.core.map.route.PlannedPath
 import com.gohiking.core.map.route.RouteSearchClient
 import com.gohiking.core.model.LatLngValue
-import com.gohiking.core.resources.R as CoreR
 import java.util.UUID
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +48,7 @@ data class PlanDetailUiState(
     val planning: Boolean = false,
     val planFailed: Boolean = false,
     val saving: Boolean = false,
+    val saveFailed: Boolean = false,
     val dirty: Boolean = false,
     // 段概要：RouteEvaluator 评估（DEM 估算，H-06 不可用为 null，绝不编造）
     val estimatedAscentM: Double? = null,      // 累计爬升（估算）
@@ -57,14 +60,28 @@ data class PlanDetailUiState(
     val hasReturn: Boolean get() = returnPoints.isNotEmpty()
 }
 
-class PlanDetailViewModel(
+class PlanDetailViewModel internal constructor(
     private val routeId: String,
     private val routeDao: PlannedRouteDao,
-    private val routeClient: RouteSearchClient,
+    private val walkRoutes: suspend (LatLng, LatLng) -> List<PlannedPath>,
     private val queryElevation: suspend (List<LatLngValue>) -> GhResult<List<Double?>>,
 ) : ViewModel() {
 
+    constructor(
+        routeId: String,
+        routeDao: PlannedRouteDao,
+        routeClient: RouteSearchClient,
+        queryElevation: suspend (List<LatLngValue>) -> GhResult<List<Double?>>,
+    ) : this(routeId, routeDao, routeClient::walkRoutes, queryElevation)
+
     private var original: PlannedRouteEntity? = null
+    private var originalLegs: List<PlannedLegEntity> = emptyList()
+    private var originalWaypoints: List<PlannedWaypointEntity> = emptyList()
+    private var originalOutboundLegId: String? = null
+    private var originalReturnLegId: String? = null
+    private var plannedOutboundInputs: RouteInputs? = null
+    private var plannedReturnInputs: Pair<LatLng, LatLng>? = null
+    private var returnFollowsOutbound: Boolean = false
     private var replanJob: Job? = null
     private var saveJob: Job? = null
 
@@ -83,13 +100,25 @@ class PlanDetailViewModel(
                 return@launch
             }
             original = withLegs.route
+            originalLegs = withLegs.legs
             val out = withLegs.legs.firstOrNull { it.legType == "OUTBOUND" }
             val ret = withLegs.legs.firstOrNull { it.legType == "RETURN" }
+            originalOutboundLegId = out?.id
+            originalReturnLegId = ret?.id
+            originalWaypoints = if (withLegs.legs.isEmpty()) {
+                emptyList()
+            } else {
+                routeDao.waypointsOfLegs(withLegs.legs.map { it.id })
+            }
             val outPts = out?.let { runCatching { PolylineJson.decode(it.polylineJson) }.getOrNull() }
                 .orEmpty()
                 .map { LatLng(it.latitude, it.longitude) }
             val retPts = ret?.let { runCatching { PolylineJson.decode(it.polylineJson) }.getOrNull() }
                 .orEmpty()
+                .map { LatLng(it.latitude, it.longitude) }
+            val outboundWaypoints = originalWaypoints
+                .filter { it.legId == originalOutboundLegId }
+                .sortedWith(compareBy<PlannedWaypointEntity> { it.orderIndex }.thenBy { it.id })
                 .map { LatLng(it.latitude, it.longitude) }
             _state.value = PlanDetailUiState(
                 loading = false,
@@ -98,11 +127,19 @@ class PlanDetailViewModel(
                 returnPoints = retPts,
                 start = outPts.firstOrNull(),
                 end = outPts.lastOrNull(),
+                waypoints = outboundWaypoints,
                 outboundDistM = out?.distanceM ?: 0.0,
                 outboundDurS = (out?.estimatedMin ?: 0) * 60L,
                 returnDistM = ret?.distanceM ?: 0.0,
                 returnDurS = (ret?.estimatedMin ?: 0) * 60L,
             )
+            plannedOutboundInputs = RouteInputs(
+                start = _state.value.start,
+                end = _state.value.end,
+                waypoints = outboundWaypoints,
+            )
+            plannedReturnInputs = if (retPts.size >= 2) retPts.first() to retPts.last() else null
+            returnFollowsOutbound = retPts.size >= 2 && retPts == outPts.reversed()
             // 段概要：后台重评 DEM 爬升/最高海拔/耗时/难度（实体未存 maxAltitude，故需评估）
             evaluateSummary(outPts, retPts)
         }
@@ -112,14 +149,10 @@ class PlanDetailViewModel(
     private fun evaluateSummary(outPts: List<LatLng>, retPts: List<LatLng>): Unit {
         viewModelScope.launch {
             val out = if (outPts.size >= 2) {
-                runCatching {
-                    RouteEvaluator.evaluate(outPts.map { LatLngValue(it.latitude, it.longitude) }, queryElevation)
-                }.getOrNull()
+                evaluateOrNull(outPts.map { LatLngValue(it.latitude, it.longitude) })
             } else null
             val ret = if (retPts.size >= 2) {
-                runCatching {
-                    RouteEvaluator.evaluate(retPts.map { LatLngValue(it.latitude, it.longitude) }, queryElevation)
-                }.getOrNull()
+                evaluateOrNull(retPts.map { LatLngValue(it.latitude, it.longitude) })
             } else null
             applyMetrics(out, ret)
         }
@@ -162,12 +195,30 @@ class PlanDetailViewModel(
     }
 
     fun undoWaypoint(): Unit {
+        if (_state.value.saving || _state.value.waypoints.isEmpty()) return
         _state.update { it.copy(waypoints = it.waypoints.dropLast(1), dirty = true) }
     }
 
     fun clearWaypoints(): Unit {
+        if (_state.value.saving) return
         replanJob?.cancel()
-        _state.update { it.copy(waypoints = emptyList(), dirty = true) }
+        replanJob = null
+        _state.update { it.copy(planning = false, waypoints = emptyList(), dirty = true) }
+    }
+
+    /** 起终点 → 途经点链的步行规划；任一段无有效路径即整体失败。 */
+    private suspend fun planOutbound(chain: List<LatLng>): RouteGeometry? {
+        if (chain.size < 2) return null
+        var points = listOf(chain.first())
+        var dist = 0.0
+        var dur = 0L
+        for (i in 0 until chain.size - 1) {
+            val path = walkRoutes(chain[i], chain[i + 1]).firstOrNull() ?: return null
+            points = points + path.points
+            dist += path.distanceM
+            dur += path.durationS
+        }
+        return RouteGeometry(points, dist, dur)
     }
 
     /** 重新规划去程：起点 →(各途经点)→ 终点 串行多段（高德 QPS 限制，DEV §4.8） */
@@ -178,25 +229,18 @@ class PlanDetailViewModel(
         replanJob?.cancel()
         replanJob = viewModelScope.launch {
             _state.update { it.copy(planning = true, planFailed = false) }
-            var points = listOf(chain.first())
-            var dist = 0.0
-            var dur = 0L
-            for (i in 0 until chain.size - 1) {
-                val path = routeClient.walkRoutes(chain[i], chain[i + 1]).firstOrNull()
-                if (path == null) {
-                    _state.update { it.copy(planning = false, planFailed = true) }
-                    return@launch
-                }
-                points = points + path.points
-                dist += path.distanceM
-                dur += path.durationS
+            val geometry = planOutbound(chain)
+            if (geometry == null) {
+                _state.update { it.copy(planning = false, planFailed = true) }
+                return@launch
             }
+            plannedOutboundInputs = RouteInputs(chain.first(), chain.last(), chain.drop(1).dropLast(1))
             _state.update {
                 it.copy(
                     planning = false,
-                    outboundPoints = points,
-                    outboundDistM = dist,
-                    outboundDurS = dur,
+                    outboundPoints = geometry.points,
+                    outboundDistM = geometry.distanceM,
+                    outboundDurS = geometry.durationS,
                     dirty = true,
                 )
             }
@@ -207,6 +251,8 @@ class PlanDetailViewModel(
     fun returnBack(): Unit {
         val s = _state.value
         if (s.outboundPoints.size < 2 || s.planning || s.saving) return
+        returnFollowsOutbound = true
+        if (s.start != null && s.end != null) plannedReturnInputs = s.end to s.start
         _state.update {
             it.copy(
                 returnPoints = s.outboundPoints.reversed(),
@@ -226,11 +272,13 @@ class PlanDetailViewModel(
         replanJob?.cancel()
         replanJob = viewModelScope.launch {
             _state.update { it.copy(planning = true, planFailed = false) }
-            val path = routeClient.walkRoutes(a, b).firstOrNull()
+            val path = walkRoutes(a, b).firstOrNull()
             if (path == null) {
                 _state.update { it.copy(planning = false, planFailed = true) }
                 return@launch
             }
+            returnFollowsOutbound = false
+            plannedReturnInputs = a to b
             _state.update {
                 it.copy(
                     planning = false,
@@ -243,73 +291,235 @@ class PlanDetailViewModel(
         }
     }
 
-    /** 保存：重评爬升（DEM，H-06 不可用为 null）→ 同事务替换 legs + 更新主表 */
+    /** 保存：必要时先按当前起终点/途经点重规划，再原子写入 legs + waypoints。 */
     fun save(): Unit {
         val s = _state.value
         val route = original ?: return
         if (s.saving || s.planning || !s.dirty || s.outboundPoints.size < 2) return
         saveJob?.cancel()
+        // 必须在 launch 前同步置位，避免连点或“先启动记录”副作用抢在保存前面。
+        _state.update { it.copy(saving = true, saveFailed = false, planFailed = false) }
         saveJob = viewModelScope.launch {
-            _state.update { it.copy(saving = true) }
             try {
-                val outPts = s.outboundPoints.map { LatLngValue(it.latitude, it.longitude) }
-                val retPts = s.returnPoints.map { LatLngValue(it.latitude, it.longitude) }
-                val outMetrics = runCatching { RouteEvaluator.evaluate(outPts, queryElevation) }.getOrNull()
-                val retMetrics = if (retPts.size >= 2) {
-                    runCatching { RouteEvaluator.evaluate(retPts, queryElevation) }.getOrNull()
-                } else {
-                    null
-                }
-                fun legOf(
-                    type: String,
-                    points: List<LatLng>,
-                    dist: Double,
-                    dur: Long,
-                    m: RouteMetrics?,
-                ): PlannedLegEntity {
-                    val simplified = PolylineSimplifier.simplify(
-                        points.map { LatLngValue(it.latitude, it.longitude) },
-                        POLYLINE_EPSILON_M,
-                    )
-                    return PlannedLegEntity(
-                        id = UUID.randomUUID().toString(),
-                        plannedRouteId = route.id,
-                        legType = type,
-                        distanceM = dist,
-                        // H-06：高程不可用落 null，绝不编造；difficulty 由距离+爬升重评
-                        ascentM = m?.ascentM,
-                        descentM = m?.descentM,
-                        estimatedMin = ceil(dur / 60.0).toInt(),
-                        difficulty = m?.let { mm ->
-                            mm.ascentM?.let { asc -> RouteEvaluator.difficultyOf(mm.distanceM, asc).name }
-                        },
-                        polylineJson = PolylineJson.encode(simplified),
-                    )
-                }
-                val legs = buildList {
-                    add(legOf("OUTBOUND", s.outboundPoints, s.outboundDistM, s.outboundDurS, outMetrics))
-                    if (retPts.size >= 2) {
-                        add(legOf("RETURN", s.returnPoints, s.returnDistM, s.returnDurS, retMetrics))
-                    }
-                }
-                fun sumOf2(a: Double?, b: Double?): Double? =
-                    if (a == null && b == null) null else (a ?: 0.0) + (b ?: 0.0)
-                val updated = route.copy(
-                    totalDistanceM = legs.sumOf { it.distanceM },
-                    totalAscentM = sumOf2(legs.getOrNull(0)?.ascentM, legs.getOrNull(1)?.ascentM),
-                    totalDescentM = sumOf2(legs.getOrNull(0)?.descentM, legs.getOrNull(1)?.descentM),
-                )
-                routeDao.replaceLegsAndSave(updated, legs)
-                original = updated
-                // 保存时的评估结果同步暴露到 UiState（与段概要同一口径）
-                applyMetrics(outMetrics, retMetrics)
-                _state.update { it.copy(saving = false, dirty = false) }
+                performSave(s, route)
             } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
+                if (t is CancellationException) throw t
+                _state.update { it.copy(saveFailed = true) }
+            } finally {
                 _state.update { it.copy(saving = false) }
             }
         }
     }
+
+    private suspend fun performSave(snapshot: PlanDetailUiState, route: PlannedRouteEntity): Unit {
+        var current = snapshot
+        val outboundInputs = RouteInputs(snapshot.start, snapshot.end, snapshot.waypoints)
+        if (plannedOutboundInputs != outboundInputs) {
+            val chain = listOfNotNull(snapshot.start) + snapshot.waypoints + listOfNotNull(snapshot.end)
+            _state.update { it.copy(planning = true) }
+            val geometry = try {
+                planOutbound(chain)
+            } finally {
+                _state.update { it.copy(planning = false) }
+            }
+            if (geometry == null) {
+                _state.update { it.copy(planFailed = true) }
+                return
+            }
+            current = current.copy(
+                outboundPoints = geometry.points,
+                outboundDistM = geometry.distanceM,
+                outboundDurS = geometry.durationS,
+            )
+            plannedOutboundInputs = outboundInputs
+        }
+
+        // “重新规划去程”可能已先更新折线；原路返回始终跟随当前去程，保存时再同步一次。
+        if (returnFollowsOutbound && current.returnPoints.isNotEmpty() &&
+            current.returnPoints != current.outboundPoints.reversed()
+        ) {
+            current = current.copy(
+                returnPoints = current.outboundPoints.reversed(),
+                returnDistM = current.outboundDistM,
+                returnDurS = current.outboundDurS,
+            )
+            if (current.start != null && current.end != null) {
+                plannedReturnInputs = current.end to current.start
+            }
+            publishGeometry(current)
+        }
+
+        val returnStart = current.end
+        val returnEnd = current.start
+        if (current.returnPoints.size >= 2 && returnStart != null && returnEnd != null &&
+            plannedReturnInputs != (returnStart to returnEnd)
+        ) {
+            _state.update { it.copy(planning = true) }
+            val path = try {
+                walkRoutes(returnStart, returnEnd).firstOrNull()
+            } finally {
+                _state.update { it.copy(planning = false) }
+            }
+            if (path == null) {
+                _state.update { it.copy(planFailed = true) }
+                return
+            }
+            current = current.copy(
+                returnPoints = path.points,
+                returnDistM = path.distanceM.toDouble(),
+                returnDurS = path.durationS,
+            )
+            returnFollowsOutbound = false
+            plannedReturnInputs = returnStart to returnEnd
+            publishGeometry(current)
+        }
+
+        val outPts = current.outboundPoints.map { LatLngValue(it.latitude, it.longitude) }
+        val retPts = current.returnPoints.map { LatLngValue(it.latitude, it.longitude) }
+        val outMetrics = evaluateOrNull(outPts)
+        val retMetrics = if (retPts.size >= 2) evaluateOrNull(retPts) else null
+        val outLeg = legOf(
+            type = "OUTBOUND",
+            points = current.outboundPoints,
+            dist = current.outboundDistM,
+            dur = current.outboundDurS,
+            metrics = outMetrics,
+            route = route,
+        )
+        val retLeg = if (retPts.size >= 2) {
+            legOf(
+                type = "RETURN",
+                points = current.returnPoints,
+                dist = current.returnDistM,
+                dur = current.returnDurS,
+                metrics = retMetrics,
+                route = route,
+            )
+        } else {
+            null
+        }
+        val legs = listOfNotNull(outLeg, retLeg) + originalLegs.filter {
+            it.id != originalOutboundLegId && it.id != originalReturnLegId
+        }
+        val waypoints = waypointsForSave(current.waypoints, outLeg.id, retLeg?.id)
+        fun sumOrNull(values: List<Double?>): Double? {
+            val available = values.filterNotNull()
+            return if (available.isEmpty()) null else available.sum()
+        }
+        val updated = route.copy(
+            totalDistanceM = legs.sumOf { it.distanceM },
+            totalAscentM = sumOrNull(legs.map { it.ascentM }),
+            totalDescentM = sumOrNull(legs.map { it.descentM }),
+        )
+        routeDao.replaceLegsWaypointsAndSave(updated, legs, waypoints)
+        original = updated
+        originalLegs = legs
+        originalOutboundLegId = outLeg.id
+        originalReturnLegId = retLeg?.id
+        originalWaypoints = waypoints
+        // 保存时的评估结果同步暴露到 UiState（与段概要同一口径）
+        applyMetrics(outMetrics, retMetrics)
+        _state.update { it.copy(dirty = false) }
+    }
+
+    private fun publishGeometry(s: PlanDetailUiState): Unit {
+        _state.update {
+            it.copy(
+                outboundPoints = s.outboundPoints,
+                outboundDistM = s.outboundDistM,
+                outboundDurS = s.outboundDurS,
+                returnPoints = s.returnPoints,
+                returnDistM = s.returnDistM,
+                returnDurS = s.returnDurS,
+            )
+        }
+    }
+
+    private fun legOf(
+        type: String,
+        points: List<LatLng>,
+        dist: Double,
+        dur: Long,
+        metrics: RouteMetrics?,
+        route: PlannedRouteEntity,
+    ): PlannedLegEntity {
+        val simplified = PolylineSimplifier.simplify(
+            points.map { LatLngValue(it.latitude, it.longitude) },
+            POLYLINE_EPSILON_M,
+        )
+        return PlannedLegEntity(
+            id = UUID.randomUUID().toString(),
+            plannedRouteId = route.id,
+            legType = type,
+            distanceM = dist,
+            // H-06：高程不可用落 null，绝不编造；difficulty 由距离+爬升重评
+            ascentM = metrics?.ascentM,
+            descentM = metrics?.descentM,
+            estimatedMin = ceil(dur / 60.0).toInt(),
+            difficulty = metrics?.let { mm ->
+                mm.ascentM?.let { asc -> RouteEvaluator.difficultyOf(mm.distanceM, asc).name }
+            },
+            polylineJson = PolylineJson.encode(simplified),
+        )
+    }
+
+    /** 编辑后的去程途经点按新 outbound legId 重挂；返程途经点按明确旧 legId 映射保留。 */
+    private fun waypointsForSave(
+        points: List<LatLng>,
+        outboundLegId: String,
+        returnLegId: String?,
+    ): List<PlannedWaypointEntity> {
+        val previousOutbound = originalWaypoints
+            .filter { it.legId == originalOutboundLegId }
+            .sortedWith(compareBy<PlannedWaypointEntity> { it.orderIndex }.thenBy { it.id })
+        val usedWaypointIds = mutableSetOf<String>()
+        val editedOutbound = points.mapIndexed { index, point ->
+            val previous = previousOutbound.firstOrNull {
+                it.id !in usedWaypointIds && it.latitude == point.latitude && it.longitude == point.longitude
+            }?.also { usedWaypointIds += it.id }
+            PlannedWaypointEntity(
+                id = previous?.id ?: UUID.randomUUID().toString(),
+                legId = outboundLegId,
+                orderIndex = index,
+                latitude = point.latitude,
+                longitude = point.longitude,
+                name = previous?.name,
+                source = previous?.source ?: "MANUAL",
+            )
+        }
+        val preservedReturn = if (returnLegId == null || originalReturnLegId == null) {
+            emptyList()
+        } else {
+            originalWaypoints
+                .filter { it.legId == originalReturnLegId }
+                .map { it.copy(legId = returnLegId) }
+        }
+        val unmanagedLegIds = originalLegs
+            .filter { it.id != originalOutboundLegId && it.id != originalReturnLegId }
+            .map { it.id }
+            .toSet()
+        val preservedUnmanaged = originalWaypoints.filter { it.legId in unmanagedLegIds }
+        return editedOutbound + preservedReturn + preservedUnmanaged
+    }
+
+    private suspend fun evaluateOrNull(points: List<LatLngValue>): RouteMetrics? = try {
+        RouteEvaluator.evaluate(points, queryElevation)
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        null
+    }
+
+    private data class RouteInputs(
+        val start: LatLng?,
+        val end: LatLng?,
+        val waypoints: List<LatLng>,
+    )
+
+    private data class RouteGeometry(
+        val points: List<LatLng>,
+        val distanceM: Double,
+        val durationS: Long,
+    )
 
     companion object {
         /** 与 PlanViewModel 同参：途经点上限 50（F-PLAN-28）、抽稀 ε（DEV §4.5） */

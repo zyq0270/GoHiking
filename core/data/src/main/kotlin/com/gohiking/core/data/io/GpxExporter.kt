@@ -61,15 +61,24 @@ object GpxExporter {
 
     /** XML 五个保留字符转义（属性/文本通用） */
     internal fun escape(s: String): String = buildString(s.length) {
-        for (c in s) {
-            when (c) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                else -> append(c)
+        var index = 0
+        while (index < s.length) {
+            val c = s[index]
+            if (Character.isHighSurrogate(c) && index + 1 < s.length && Character.isLowSurrogate(s[index + 1])) {
+                append(c).append(s[index + 1])
+                index += 2
+                continue
             }
+            when {
+                c == '&' -> append("&amp;")
+                c == '<' -> append("&lt;")
+                c == '>' -> append("&gt;")
+                c == '"' -> append("&quot;")
+                c == '\'' -> append("&apos;")
+                c == '\t' || c == '\n' || c == '\r' -> append(c)
+                c.code in 0x20..0xD7FF || c.code in 0xE000..0xFFFD -> append(c)
+            }
+            index++
         }
     }
 }

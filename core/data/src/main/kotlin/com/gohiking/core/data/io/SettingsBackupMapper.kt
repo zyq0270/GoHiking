@@ -1,15 +1,25 @@
 package com.gohiking.core.data.io
 
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.gohiking.core.datastore.AppSettings
+import com.gohiking.core.datastore.ArbitrationOverrideEntry
+import com.gohiking.core.datastore.ArbitrationSettings
 import com.gohiking.core.datastore.SettingsKeys
 import com.gohiking.core.datastore.SettingsRepository
-import kotlinx.coroutines.flow.first
+import com.gohiking.core.datastore.normalizeNickname
+import com.gohiking.core.datastore.replaceArbitrationSettings
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -21,12 +31,15 @@ import kotlinx.serialization.json.put
  */
 object SettingsBackupMapper {
 
+    private const val ARBITRATION_KEY = "arbitration"
+
     /** F-IO-37：永不导入的键 */
     val EXCLUDED_KEYS = setOf(SettingsKeys.APP_LANGUAGE, SettingsKeys.PRIVACY_AGREED)
 
     fun toJson(s: AppSettings): JsonObject = buildJsonObject {
         val k = SettingsKeys
         put(k.APP_LANGUAGE, s.language)
+        put(k.THEME_MODE, s.themeMode)
         put(k.BODY_WEIGHT_KG, s.bodyWeightKg)
         put(k.ALERT_MASTER_ENABLED, s.alertMasterEnabled)
         put(k.ALERT_VOICE_ENABLED, s.alertVoiceEnabled)
@@ -56,6 +69,16 @@ object SettingsBackupMapper {
             null -> put(k.MANUAL_ALTITUDE_CALIBRATION_M, JsonNull)
             else -> put(k.MANUAL_ALTITUDE_CALIBRATION_M, calibration)
         }
+        put(k.BLIND_DEFAULT_DISTANCE_M, s.blindDefaultDistanceM)
+        put(k.BLIND_DEFAULT_MODE, s.blindDefaultMode)
+        put(k.BLIND_VOICE_ENABLED, s.blindVoiceEnabled)
+        put(k.BLIND_SHOW_MAP, s.blindShowMap)
+        put(k.PROFILE_NICKNAME, s.profileNickname)
+        put(k.WEAR_COLLECT_ENABLED, s.wearCollectEnabled)
+        put(k.WEAR_SAVE_ENABLED, s.wearSaveEnabled)
+        put(k.WEAR_COLLECT_GRANULARITY, s.wearCollectGranularity)
+        put(k.SLEEP_STAGE_PRIORITY, s.sleepStagePriority)
+        put(ARBITRATION_KEY, arbitrationJson(s.arbitration))
     }
 
     data class Change(val key: String, val currentValue: String, val backupValue: String)
@@ -69,66 +92,109 @@ object SettingsBackupMapper {
             if (cur != bak) Change(key, cur, bak) else null
         }
 
-    /** 应用差异（先经用户二次确认）；阈值写回后过 validate 夹回合法域（F-ALERT-12/22） */
+    /** 在一次 DataStore 事务内应用全部差异，避免恢复中途失败留下半套设置。 */
     suspend fun apply(repository: SettingsRepository, changes: List<Change>, hasBarometer: Boolean) {
-        changes.forEach { change ->
-            when (change.key) {
-                SettingsKeys.BODY_WEIGHT_KG -> repository.setBodyWeightKg(change.backupValue.toIntOrNull() ?:
-                    return@forEach)
-                SettingsKeys.ALERT_MASTER_ENABLED ->
-                    repository.setAlertMasterEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_VOICE_ENABLED ->
-                    repository.setAlertVoiceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_DISTANCE_ENABLED ->
-                    repository.setAlertDistanceEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_DISTANCE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let {
-                    repository.setAlertDistanceIntervalM(it) }
-                SettingsKeys.ALERT_ALTITUDE_ENABLED ->
-                    repository.setAlertAltitudeEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.ALERT_ALTITUDE_INTERVAL_M -> change.backupValue.toIntOrNull()?.let {
-                    repository.setAlertAltitudeIntervalM(it) }
-                SettingsKeys.ALERT_VIBRATE_ENABLED ->
-                    repository.setAlertVibrateEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.RECORD_LOCATION_MODE -> repository.setRecordLocationMode(change.backupValue)
-                SettingsKeys.RECORD_AUTO_PAUSE ->
-                    repository.setRecordAutoPause(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.RECORD_KEEP_SCREEN_ON ->
-                    repository.setRecordKeepScreenOn(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.RECORD_BACKGROUND_ENABLED ->
-                    repository.setRecordBackgroundEnabled(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.UNIT_DISTANCE -> repository.setUnitDistance(change.backupValue)
-                SettingsKeys.UNIT_ALTITUDE -> repository.setUnitAltitude(change.backupValue)
-                SettingsKeys.UNIT_PACE_DISPLAY -> repository.setUnitPaceDisplay(change.backupValue)
-                SettingsKeys.MAP_TYPE -> repository.setMapType(change.backupValue)
-                SettingsKeys.MAP_TRACK_WIDTH -> repository.setMapTrackWidth(change.backupValue)
-                SettingsKeys.MAP_SHOW_MEDIA_CLUSTER ->
-                    repository.setMapShowMediaCluster(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.IO_EXPORT_CRS -> repository.setIoExportCrs(change.backupValue)
-                SettingsKeys.IO_EXTRA_FORMATS -> repository.setIoExtraFormats(change.backupValue.split(',').filter {
-                    it.isNotBlank() }.toSet())
-                SettingsKeys.IO_BACKUP_INCLUDE_MEDIA ->
-                    repository.setIoBackupIncludeMedia(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.IO_BACKUP_INCLUDE_CHECKSUM ->
-                    repository.setIoBackupIncludeChecksum(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.IO_IMPORT_CONFLICT_POLICY -> repository.setIoImportConflictPolicy(change.backupValue)
-                SettingsKeys.BAROMETER_HINT_SHOWN ->
-                    repository.setBarometerHintShown(change.backupValue.toBooleanStrictOrNull() ?: return@forEach)
-                SettingsKeys.STEP_ALGORITHM_WARN_ACCEPTED ->
-                    repository.setStepAlgorithmWarnAccepted(change.backupValue.toBooleanStrictOrNull() ?:
-                    return@forEach)
-                SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M ->
-                    repository.setManualAltitudeCalibrationM(change.backupValue.toDoubleOrNull())
+        val values = changes.filter { it.key !in EXCLUDED_KEYS }.associate { it.key to it.backupValue }
+        val validated = AppSettings(
+            alertDistanceIntervalM = values[SettingsKeys.ALERT_DISTANCE_INTERVAL_M]?.toIntOrNull()
+                ?: AppSettings().alertDistanceIntervalM,
+            alertAltitudeIntervalM = values[SettingsKeys.ALERT_ALTITUDE_INTERVAL_M]?.toIntOrNull()
+                ?: AppSettings().alertAltitudeIntervalM,
+            bodyWeightKg = values[SettingsKeys.BODY_WEIGHT_KG]?.toIntOrNull() ?: AppSettings().bodyWeightKg,
+            blindDefaultDistanceM = values[SettingsKeys.BLIND_DEFAULT_DISTANCE_M]?.toIntOrNull()
+                ?: AppSettings().blindDefaultDistanceM,
+        ).validate(hasBarometer)
+        repository.editPreferences { prefs ->
+            changes.filter { it.key !in EXCLUDED_KEYS }.forEach { change ->
+                writeChange(prefs, change, validated)
             }
         }
-        // 数值夹回合法域（无气压计下限 30 等，F-REC-63）
-        val validated = repository.settings.first().validate(hasBarometer)
-        repository.setAlertDistanceIntervalM(validated.alertDistanceIntervalM)
-        repository.setAlertAltitudeIntervalM(validated.alertAltitudeIntervalM)
-        repository.setBodyWeightKg(validated.bodyWeightKg)
+    }
+
+    private fun writeChange(prefs: MutablePreferences, change: Change, validated: AppSettings) {
+        val k = SettingsKeys
+        val value = change.backupValue
+        fun putString(key: String) { prefs[stringPreferencesKey(key)] = value }
+        fun putBoolean(key: String) {
+            value.toBooleanStrictOrNull()?.let { prefs[booleanPreferencesKey(key)] = it }
+        }
+        fun putInt(key: String) {
+            value.toIntOrNull()?.let { prefs[intPreferencesKey(key)] = it }
+        }
+        when (change.key) {
+            k.THEME_MODE, k.RECORD_LOCATION_MODE, k.UNIT_DISTANCE, k.UNIT_ALTITUDE,
+            k.UNIT_PACE_DISPLAY, k.MAP_TYPE, k.MAP_TRACK_WIDTH, k.IO_EXPORT_CRS,
+            k.IO_IMPORT_CONFLICT_POLICY, k.BLIND_DEFAULT_MODE, k.WEAR_COLLECT_GRANULARITY,
+            k.SLEEP_STAGE_PRIORITY,
+            -> putString(change.key)
+            k.ALERT_MASTER_ENABLED, k.ALERT_VOICE_ENABLED, k.ALERT_DISTANCE_ENABLED,
+            k.ALERT_ALTITUDE_ENABLED, k.ALERT_VIBRATE_ENABLED, k.RECORD_AUTO_PAUSE,
+            k.RECORD_KEEP_SCREEN_ON, k.RECORD_BACKGROUND_ENABLED, k.MAP_SHOW_MEDIA_CLUSTER,
+            k.IO_BACKUP_INCLUDE_MEDIA, k.IO_BACKUP_INCLUDE_CHECKSUM, k.BAROMETER_HINT_SHOWN,
+            k.STEP_ALGORITHM_WARN_ACCEPTED, k.BLIND_VOICE_ENABLED, k.BLIND_SHOW_MAP,
+            k.WEAR_COLLECT_ENABLED, k.WEAR_SAVE_ENABLED,
+            -> putBoolean(change.key)
+            k.ALERT_DISTANCE_INTERVAL_M -> prefs[intPreferencesKey(change.key)] =
+                validated.alertDistanceIntervalM
+            k.ALERT_ALTITUDE_INTERVAL_M -> prefs[intPreferencesKey(change.key)] =
+                validated.alertAltitudeIntervalM
+            k.BODY_WEIGHT_KG -> prefs[intPreferencesKey(change.key)] = validated.bodyWeightKg
+            k.BLIND_DEFAULT_DISTANCE_M -> prefs[intPreferencesKey(change.key)] =
+                validated.blindDefaultDistanceM
+            k.IO_EXTRA_FORMATS -> prefs[stringSetPreferencesKey(change.key)] =
+                value.split(',').filter { it.isNotBlank() }.toSet()
+            k.PROFILE_NICKNAME -> prefs[stringPreferencesKey(change.key)] = normalizeNickname(value)
+            k.MANUAL_ALTITUDE_CALIBRATION_M -> value.toDoubleOrNull()?.let {
+                prefs[doublePreferencesKey(change.key)] = it
+            } ?: prefs.remove(doublePreferencesKey(change.key))
+            ARBITRATION_KEY -> arbitrationFromJson(value)?.let { prefs.replaceArbitrationSettings(it) }
+        }
+    }
+
+    private fun arbitrationJson(settings: ArbitrationSettings): JsonObject = buildJsonObject {
+        settings.overrides.toSortedMap().forEach { (metricKey, scenarios) ->
+            put(metricKey, buildJsonObject {
+                scenarios.toSortedMap().forEach { (scenarioKey, entry) ->
+                    put(scenarioKey, buildJsonObject {
+                        entry.strategy?.let { put("strategy", it) }
+                        entry.sourcePreference?.let { put("sourcePreference", it) }
+                        entry.priority?.let { put("priority", JsonArray(it.map(::JsonPrimitive))) }
+                        entry.switchDebounceMs?.let { put("switchDebounceMs", it) }
+                        entry.minHoldMs?.let { put("minHoldMs", it) }
+                        entry.freezeOnFirstValid?.let { put("freezeOnFirstValid", it) }
+                        entry.fusionAllowed?.let { put("fusionAllowed", it) }
+                        entry.granularity?.let { put("granularity", it) }
+                    })
+                }
+            })
+        }
+    }
+
+    private fun arbitrationFromJson(value: String): ArbitrationSettings? = try {
+        val root = IoCodecs.json.parseToJsonElement(value).jsonObject
+        val overrides = root.entries.associate { (metricKey, metricValue) ->
+            metricKey to metricValue.jsonObject.entries.associate { (scenarioKey, scenarioValue) ->
+                val entry = scenarioValue.jsonObject
+                scenarioKey to ArbitrationOverrideEntry(
+                    strategy = entry["strategy"]?.jsonPrimitive?.content,
+                    sourcePreference = entry["sourcePreference"]?.jsonPrimitive?.content,
+                    priority = entry["priority"]?.jsonArray?.map { it.jsonPrimitive.content },
+                    switchDebounceMs = entry["switchDebounceMs"]?.jsonPrimitive?.content?.toLongOrNull(),
+                    minHoldMs = entry["minHoldMs"]?.jsonPrimitive?.content?.toLongOrNull(),
+                    freezeOnFirstValid = entry["freezeOnFirstValid"]?.jsonPrimitive?.content?.toBooleanStrictOrNull(),
+                    fusionAllowed = entry["fusionAllowed"]?.jsonPrimitive?.content?.toBooleanStrictOrNull(),
+                    granularity = entry["granularity"]?.jsonPrimitive?.content,
+                )
+            }
+        }
+        ArbitrationSettings(overrides)
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     private fun displayOf(s: AppSettings, key: String): String? = when (key) {
         SettingsKeys.APP_LANGUAGE -> s.language
+        SettingsKeys.THEME_MODE -> s.themeMode
         SettingsKeys.BODY_WEIGHT_KG -> s.bodyWeightKg.toString()
         SettingsKeys.ALERT_MASTER_ENABLED -> s.alertMasterEnabled.toString()
         SettingsKeys.ALERT_VOICE_ENABLED -> s.alertVoiceEnabled.toString()
@@ -155,6 +221,16 @@ object SettingsBackupMapper {
         SettingsKeys.BAROMETER_HINT_SHOWN -> s.barometerHintShown.toString()
         SettingsKeys.STEP_ALGORITHM_WARN_ACCEPTED -> s.stepAlgorithmWarnAccepted.toString()
         SettingsKeys.MANUAL_ALTITUDE_CALIBRATION_M -> s.manualAltitudeCalibrationM?.toString() ?: "null"
+        SettingsKeys.BLIND_DEFAULT_DISTANCE_M -> s.blindDefaultDistanceM.toString()
+        SettingsKeys.BLIND_DEFAULT_MODE -> s.blindDefaultMode
+        SettingsKeys.BLIND_VOICE_ENABLED -> s.blindVoiceEnabled.toString()
+        SettingsKeys.BLIND_SHOW_MAP -> s.blindShowMap.toString()
+        SettingsKeys.PROFILE_NICKNAME -> s.profileNickname
+        SettingsKeys.WEAR_COLLECT_ENABLED -> s.wearCollectEnabled.toString()
+        SettingsKeys.WEAR_SAVE_ENABLED -> s.wearSaveEnabled.toString()
+        SettingsKeys.WEAR_COLLECT_GRANULARITY -> s.wearCollectGranularity
+        SettingsKeys.SLEEP_STAGE_PRIORITY -> s.sleepStagePriority
+        ARBITRATION_KEY -> arbitrationJson(s.arbitration).toString()
         else -> null // 未知键 → 忽略（F-IO-50 向后兼容）
     }
 

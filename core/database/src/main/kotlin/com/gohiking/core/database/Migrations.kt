@@ -17,6 +17,33 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  */
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
+        // DROP parent 会触发子表 CASCADE，因此先把 legs 和途经点备份到无外键的临时表。
+        db.execSQL(
+            "CREATE TABLE `planned_waypoint_backup` (" +
+                "`id` TEXT NOT NULL, `legId` TEXT NOT NULL, `orderIndex` INTEGER NOT NULL, " +
+                "`latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `name` TEXT, `source` TEXT NOT NULL, " +
+                "PRIMARY KEY(`id`))",
+        )
+        db.execSQL(
+            "INSERT INTO `planned_waypoint_backup` " +
+                "(`id`,`legId`,`orderIndex`,`latitude`,`longitude`,`name`,`source`) " +
+                "SELECT `id`,`legId`,`orderIndex`,`latitude`,`longitude`,`name`,`source` " +
+                "FROM `planned_waypoint`",
+        )
+        db.execSQL(
+            "CREATE TABLE `planned_leg_backup` (" +
+                "`id` TEXT NOT NULL, `plannedRouteId` TEXT NOT NULL, `legType` TEXT NOT NULL, " +
+                "`distanceM` REAL NOT NULL, `ascentM` REAL, `descentM` REAL, `estimatedMin` INTEGER, " +
+                "`difficulty` TEXT, `polylineJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        )
+        db.execSQL(
+            "INSERT INTO `planned_leg_backup` " +
+                "(`id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`," +
+                    "`difficulty`,`polylineJson`) " +
+                "SELECT `id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`," +
+                    "`difficulty`,`polylineJson` " +
+                "FROM `planned_leg`",
+        )
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `planned_route_new` (" +
                 "`id` TEXT NOT NULL, `name` TEXT NOT NULL, `note` TEXT, `source` TEXT NOT NULL, " +
@@ -29,11 +56,12 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 "SELECT `id`,`name`,`note`,`source`,`createdAt`,`totalDistanceM`,`totalAscentM`,`totalDescentM` " +
                 "FROM `planned_route`",
         )
+        db.execSQL("DROP TABLE `planned_waypoint`")
+        db.execSQL("DROP TABLE `planned_leg`")
         db.execSQL("DROP TABLE `planned_route`")
         db.execSQL("ALTER TABLE `planned_route_new` RENAME TO `planned_route`")
-
         db.execSQL(
-            "CREATE TABLE IF NOT EXISTS `planned_leg_new` (" +
+            "CREATE TABLE `planned_leg_new` (" +
                 "`id` TEXT NOT NULL, `plannedRouteId` TEXT NOT NULL, `legType` TEXT NOT NULL, " +
                 "`distanceM` REAL NOT NULL, `ascentM` REAL, `descentM` REAL, `estimatedMin` INTEGER, " +
                 "`difficulty` TEXT, `polylineJson` TEXT NOT NULL, PRIMARY KEY(`id`), " +
@@ -46,11 +74,26 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                     "`difficulty`,`polylineJson`) " +
                 "SELECT `id`,`plannedRouteId`,`legType`,`distanceM`,`ascentM`,`descentM`,`estimatedMin`," +
                     "`difficulty`,`polylineJson` " +
-                "FROM `planned_leg`",
+                "FROM `planned_leg_backup`",
         )
-        db.execSQL("DROP TABLE `planned_leg`")
         db.execSQL("ALTER TABLE `planned_leg_new` RENAME TO `planned_leg`")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_planned_leg_plannedRouteId` ON `planned_leg` (`plannedRouteId`)")
+        db.execSQL(
+            "CREATE TABLE `planned_waypoint` (" +
+                "`id` TEXT NOT NULL, `legId` TEXT NOT NULL, `orderIndex` INTEGER NOT NULL, " +
+                "`latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `name` TEXT, `source` TEXT NOT NULL, " +
+                "PRIMARY KEY(`id`), FOREIGN KEY(`legId`) REFERENCES `planned_leg`(`id`) " +
+                "ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "INSERT INTO `planned_waypoint` " +
+                "(`id`,`legId`,`orderIndex`,`latitude`,`longitude`,`name`,`source`) " +
+                "SELECT `id`,`legId`,`orderIndex`,`latitude`,`longitude`,`name`,`source` " +
+                "FROM `planned_waypoint_backup`",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_planned_waypoint_legId` ON `planned_waypoint` (`legId`)")
+        db.execSQL("DROP TABLE `planned_leg_backup`")
+        db.execSQL("DROP TABLE `planned_waypoint_backup`")
     }
 }
 

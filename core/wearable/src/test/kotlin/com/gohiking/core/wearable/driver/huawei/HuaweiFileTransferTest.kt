@@ -612,7 +612,11 @@ class HuaweiFileTransferTest {
         val channel = SleepFileChannel(
             fileBytes = fileBytes,
             chunkSize = 1024,
-            onBlockRequested = { clock.set(600_000_000_000L) },
+            onFrameRead = { command ->
+                if (command == HuaweiFileTransfer.COMMAND_FILE_BLOCK) {
+                    clock.set(600_000_000_000L)
+                }
+            },
         )
         val session = huaweiTestSession(
             channel,
@@ -626,6 +630,70 @@ class HuaweiFileTransferTest {
         // ⚠ **已取到的部分照常保留**（不丢弃、不编造）
         assertEquals(1024, result.bytes.size)
         assertFalse(result.complete)
+    }
+
+    @Test
+    fun `内层持续成功 ack 也受整轮墙钟预算约束`() = runTest {
+        val clock = AtomicLong(0L)
+        val channel = SleepFileChannel(
+            fileBytes = ByteArray(64),
+            floodCommand = HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
+            floodPayload = hex("000186a000000000"),
+            floodLimit = 100,
+            onBlockRequested = { clock.set(900_000_000L) },
+            onFrameRead = { command ->
+                if (command == HuaweiFileTransfer.COMMAND_REQUEST_BLOCK) {
+                    clock.addAndGet(200_000_000L)
+                }
+            },
+        )
+        val session = huaweiTestSession(
+            channel,
+            deadline = VirtualHuaweiDeadline(),
+            nowNs = { clock.get() },
+        )
+
+        val result = session.fetchFileChunks(
+            HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE,
+            totalBudgetMs = 1_000L,
+        )
+
+        assertTrue(result.budgetExceeded)
+        assertEquals(0, result.bytes.size)
+        assertTrue(
+            "持续 ACK 应在预算耗尽后及时停止，实际读取 ${channel.readCommands.size} 帧",
+            channel.readCommands.count { it == HuaweiFileTransfer.COMMAND_REQUEST_BLOCK } <= 2,
+        )
+    }
+
+    @Test
+    fun `内层噪声帧洪流也受整轮墙钟预算约束`() = runTest {
+        val clock = AtomicLong(0L)
+        val channel = SleepFileChannel(
+            fileBytes = ByteArray(64),
+            floodCommand = 0x0101,
+            floodPayload = ByteArray(0),
+            floodLimit = 100,
+            onBlockRequested = { clock.set(900_000_000L) },
+            onFrameRead = { clock.addAndGet(200_000_000L) },
+        )
+        val session = huaweiTestSession(
+            channel,
+            deadline = VirtualHuaweiDeadline(),
+            nowNs = { clock.get() },
+        )
+
+        val result = session.fetchFileChunks(
+            HuaweiFileTransfer.FILE_TYPE_SLEEP_STATE,
+            totalBudgetMs = 1_000L,
+        )
+
+        assertTrue(result.budgetExceeded)
+        assertEquals(0, result.bytes.size)
+        assertTrue(
+            "持续噪声应在预算耗尽后及时停止，实际读取 ${channel.readCommands.size} 帧",
+            channel.readCommands.count { it == 0x0101 } <= 2,
+        )
     }
 
     @Test
@@ -790,12 +858,24 @@ internal class SleepFileChannel(
     private val protocolVersion: String = "1.0",
     /** 每次 `0x0A04` 之后触发（测试用它「跳墙钟」）。 */
     private val onBlockRequested: () -> Unit = {},
+    /** 块请求后持续返回的命令字；null = 正常返回 ACK + 分片。 */
+    private val floodCommand: Int? = null,
+    /** 持续返回帧的明文载荷。 */
+    private val floodPayload: ByteArray = ByteArray(0),
+    /** 有限洪流上限，确保回归测试在原实现上也能终止。 */
+    private val floodLimit: Int = 100,
+    /** 每次读出帧后触发（测试用它推进虚拟墙钟）。 */
+    private val onFrameRead: (Int) -> Unit = {},
 ) : HuaweiChannel {
 
     /** 客户端发来的请求（命令字 → **明文**载荷）。 */
     val requests: MutableList<Pair<Int, ByteArray>> = mutableListOf()
 
+    /** 实际读出的命令字，用于断言洪流被有界截断。 */
+    val readCommands: MutableList<Int> = mutableListOf()
+
     private val pending = ArrayDeque<HuaweiFrame>()
+    private var floodSent = 0
 
     /** 已经发出的分片数（= 分片序号）。 */
     private var chunkIndex = 0
@@ -849,19 +929,23 @@ internal class SleepFileChannel(
                 val length = tlvs.firstOrNull { it.tag == 0x03 }?.asUInt()
                     ?: fileBytes.size.toLong()
                 // ⚠ ack = `[errorCode 大端 4B][applyOffset 大端 4B]`
-                pending += response(
-                    HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
-                    hex("000186a0") + hex("%08x".format(offset)),
-                )
-                // ⚠ 分片 = `[index 1B][数据…]`
-                val from = offset.toInt().coerceIn(0, fileBytes.size)
-                val to = (from + length.toInt()).coerceIn(from, fileBytes.size)
-                val data = fileBytes.copyOfRange(from, to)
-                pending += response(
-                    HuaweiFileTransfer.COMMAND_FILE_BLOCK,
-                    byteArrayOf(chunkIndex.toByte()) + data,
-                )
-                chunkIndex += 1
+                if (floodCommand == null || floodCommand == HuaweiFileTransfer.COMMAND_REQUEST_BLOCK) {
+                    pending += response(
+                        HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
+                        hex("000186a0") + hex("%08x".format(offset)),
+                    )
+                }
+                // ⚠ 分片 = `[index 1B][数据…]；洪流模式刻意不分片。
+                if (floodCommand == null) {
+                    val from = offset.toInt().coerceIn(0, fileBytes.size)
+                    val to = (from + length.toInt()).coerceIn(from, fileBytes.size)
+                    val data = fileBytes.copyOfRange(from, to)
+                    pending += response(
+                        HuaweiFileTransfer.COMMAND_FILE_BLOCK,
+                        byteArrayOf(chunkIndex.toByte()) + data,
+                    )
+                    chunkIndex += 1
+                }
             }
             HuaweiFileTransfer.COMMAND_TRANSFER_END -> {
                 // ⚠ 官方**不回包** ⇒ 发了就当成了
@@ -870,8 +954,18 @@ internal class SleepFileChannel(
         }
     }
 
-    override suspend fun readFrame(): HuaweiFrame =
-        pending.removeFirstOrNull() ?: throw IOException("通道已关闭")
+    override suspend fun readFrame(): HuaweiFrame {
+        val flood = floodCommand
+        val frame = pending.removeFirstOrNull() ?: if (flood != null && floodSent < floodLimit) {
+            floodSent += 1
+            response(flood, floodPayload)
+        } else {
+            throw IOException("通道已关闭")
+        }
+        readCommands += frame.command
+        onFrameRead(frame.command)
+        return frame
+    }
 
     override fun close() = Unit
 

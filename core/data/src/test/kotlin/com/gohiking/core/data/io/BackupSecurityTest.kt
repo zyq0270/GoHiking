@@ -2,6 +2,7 @@ package com.gohiking.core.data.io
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
@@ -93,6 +94,10 @@ class BackupSecurityTest {
         }
         val contents = BackupReader.read(ByteArrayInputStream(out.toByteArray()))
         assertTrue(contents.warnings.any { it.code == ImportWarningCode.ENTRY_LIMIT })
+        assertEquals(ImportReasonCode.BACKUP_LIMIT, contents.fatalReason)
+        assertTrue(contents.trips.isEmpty())
+        assertTrue(contents.routes.isEmpty())
+        assertTrue(contents.invalid.any { it.code == ImportReasonCode.BACKUP_LIMIT })
     }
 
     @Test
@@ -168,6 +173,85 @@ class BackupSecurityTest {
                     it.args.firstOrNull()?.contains("README.txt") == true
             },
         )
+    }
+
+    @Test
+    fun `declared checksums cannot be bypassed by stripping checksum metadata`() {
+        val built = BackupBuilder.build(trips = listOf(sampleTripEnvelope("a")), routes = emptyList())
+        val tampered = built.manifest.copy(checksums = emptyMap())
+        val out = ByteArrayOutputStream()
+        java.util.zip.ZipInputStream(ByteArrayInputStream(built.bytes)).use { zip ->
+            ZipOutputStream(out).use { target ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    target.putNextEntry(ZipEntry(entry.name))
+                    val bytes = zip.readBytes()
+                    target.write(
+                        if (entry.name == "manifest.json") {
+                            IoCodecs.json.encodeToString(BackupManifest.serializer(), tampered).toByteArray()
+                        } else {
+                            bytes
+                        }
+                    )
+                    target.closeEntry()
+                }
+            }
+        }
+        val contents = BackupReader.read(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(ImportReasonCode.CHECKSUM_UNVERIFIED, contents.fatalReason)
+        assertTrue(contents.trips.isEmpty())
+    }
+
+    @Test
+    fun `tampered media fails package validation and is never restored`() {
+        val original = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip ->
+                BackupBuilder.writeWithMedia(
+                    zip = zip,
+                    trips = emptyList(),
+                    routes = emptyList(),
+                    settingsJson = null,
+                    includeChecksums = true,
+                    crs = "GCJ-02",
+                    generator = null,
+                    exportedAtMs = 1_700_000_000_000L,
+                    readme = "readme",
+                    media = listOf(
+                        BackupBuilder.MediaEntry(
+                            entryName = "media/m1.jpg",
+                            sizeBytes = 4,
+                            open = { ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)) },
+                        )
+                    ),
+                )
+            }
+        }.toByteArray()
+        val tampered = ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipInputStream(ByteArrayInputStream(original)).use { zip ->
+                ZipOutputStream(out).use { target ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        val bytes = zip.readBytes()
+                        target.putNextEntry(ZipEntry(entry.name))
+                        target.write(if (entry.name == "media/m1.jpg") byteArrayOf(9, 9, 9, 9) else bytes)
+                        target.closeEntry()
+                    }
+                }
+            }
+        }.toByteArray()
+
+        val contents = BackupReader.read(ByteArrayInputStream(tampered))
+        assertEquals(ImportReasonCode.CHECKSUM_MISMATCH, contents.fatalReason)
+        assertTrue(contents.invalid.any { it.name == "media/m1.jpg" })
+        assertTrue(contents.mediaFileNames.isEmpty())
+
+        val dir = Files.createTempDirectory("gh-tampered-media").toFile()
+        try {
+            assertTrue(extractVerifiedMedia(tampered, dir).isEmpty())
+            assertTrue(requireNotNull(dir.listFiles()).isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

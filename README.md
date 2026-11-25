@@ -3,7 +3,7 @@
 一款面向徒步登山爱好者的 Android 记录应用：离线可用、数据私有、专为山区场景设计。
 从选点规划、沿途记录到回顾分析，覆盖登山出行的完整闭环。
 
-> 当前版本 **0.10.0**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
+> 当前版本 **0.10.1**（开发期）· 变更记录见 [CHANGELOG.md](CHANGELOG.md) · English: [README_EN.md](README_EN.md)
 
 ## 功能特性
 
@@ -81,7 +81,7 @@ AMAP_KEY_RELEASE=你的发布Key
 ### 已知限制：16 KB 页对齐设备
 
 本项目使用的**高德三合一 SDK**（`3dmap-location-search` 10.0.700）自带的 native 库
-（`libamap3dmap.so` 等）ELF program header 的 `p_align` 仍是 4 KB，**未按 16 KB 页对齐**。
+（`libAMapSDK_MAP_v10_0_700.so` 等）ELF program header 的 `p_align` 仍是 4 KB，**未按 16 KB 页对齐**。
 
 - Android 15（API 35）起系统支持 16 KB 页大小，Google Play 自 2025-11-01 起对
   `targetSdk ≥ 35` 的应用强制要求 16 KB 对齐；
@@ -94,18 +94,18 @@ AMAP_KEY_RELEASE=你的发布Key
 
 <!-- 审查修复：SPC-8-16 / STD-8-13 —— 版本号唯一来源是 gradle.properties，APK 产物名按 CI 的 `APK_VERSION_DASHED` 规则（版本号点号换连字符）算 -->
 ```bash
-# 直接查 release APK（版本 0.10.0 → 产物名 GoHiking-release-v0-10-0.apk）
-python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-10-0.apk
+# 直接查 release APK（版本 0.10.1 → 产物名 GoHiking-release-v0-10-1.apk）
+python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-10-1.apk
 
 # 也可扫已解压的 lib/ 目录
 python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
 
 # CI 用 --allow-list 把已知的高德 .so 列为「只报告、不阻断」
-python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so
+python tools/verify_16kb_alignment.py --apk <apk> --allow-list 'libAMapSDK_MAP*'
 ```
 
 发现未豁免的不合规项时退出码为 1。**高德 SDK 未修复前，脚本必然报不合规**
-（`libamap3dmap.so` 等仍是 4 KB）—— 这是上游缺陷，脚本只是把它**可见化**，
+（`libAMapSDK_MAP_v10_0_700.so` 等仍是 4 KB）—— 这是上游缺陷，脚本只是把它**可见化**，
 不会也不能对齐第三方 `.so`。CI 的 `16kb-check` job 用 `--allow-list` 只报告不阻断，
 输出写入 Job Summary，避免发布流程因上游问题变红。
 在问题解除前，仍应在分发说明中标注「暂不支持 16 KB 页设备」。

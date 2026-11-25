@@ -4,7 +4,7 @@ import io, struct, zipfile, re
 
 
 def parse_class(data):
-    cp, p = {}, 8
+    cp, class_refs, p = {}, {}, 8
     cp_count = struct.unpack_from(">H", data, p)[0]; p += 2
     i = 1
     while i < cp_count:
@@ -12,7 +12,10 @@ def parse_class(data):
         if tag == 1:
             ln = struct.unpack_from(">H", data, p)[0]; p += 2
             cp[i] = data[p:p + ln].decode("utf-8", "replace"); p += ln
-        elif tag in (7, 8, 16, 19, 20):
+        elif tag == 7:
+            class_refs[i] = struct.unpack_from(">H", data, p)[0]
+            p += 2
+        elif tag in (8, 16, 19, 20):
             p += 2
         elif tag == 15:
             p += 3
@@ -39,7 +42,7 @@ def parse_class(data):
     p += 2
     this_cls = u2()
     super_cls = u2()
-    supers = [cp.get(this_cls, "?"), cp.get(super_cls, "?")]
+    supers = [cp.get(class_refs.get(this_cls), "?"), cp.get(class_refs.get(super_cls), "?")]
     for _ in range(u2()):
         p += 2
 
@@ -79,6 +82,10 @@ class Jar:
     def one(self, pattern):
         f = self.find(pattern)
         return (f[0], self.get(f[0])) if f else (None, None)
+
+    def methods_of(self, pattern):
+        _path, parsed = self.one(pattern)
+        return parsed
 
     def grep(self, needle, limit=10):
         out = []

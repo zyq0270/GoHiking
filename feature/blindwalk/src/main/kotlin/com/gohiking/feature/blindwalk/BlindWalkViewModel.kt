@@ -5,17 +5,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gohiking.core.common.format.DisplayUnitProvider
 import com.gohiking.core.common.format.Formatters
-import com.gohiking.core.data.recording.BlindContext
 import com.gohiking.core.data.recording.RecordingSession
+import com.gohiking.core.data.recording.RecordingRules
 import com.gohiking.core.data.recording.SessionState
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.data.stats.TripStatsCalculator
+import com.gohiking.core.database.dao.TrackPointDao
 import com.gohiking.core.datastore.AppSettings
 import com.gohiking.core.datastore.SettingsRepository
 import com.gohiking.core.map.search.AmapSearchClient
 import com.gohiking.core.model.BlindMoveMode
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,7 +39,7 @@ import kotlinx.coroutines.launch
  * 因此剩余距离在设置改为英里后**立即**变 `mi`，无需重启。
  */
 data class BlindWalkUiState(
-    /** 是否处于盲步行走中（会话非 Idle） */
+    /** 是否处于盲步行走中（仅 Active；Finished 草稿用于确认 / 揭晓） */
     val active: Boolean = false,
     /** 是否已暂停 */
     val paused: Boolean = false,
@@ -107,6 +109,8 @@ class BlindWalkViewModel(
     private val settingsRepository: SettingsRepository,
     /** 逆地理解析（揭晓面板的地点名）；`core:map` 无 Hilt，客户端由调用方构造传入 */
     private val searchClient: AmapSearchClient,
+    /** 重建揭晓页时读取真实已走轨迹；只查询已 Finished 的行程，不干扰实时 samples */
+    private val trackPointDao: TrackPointDao,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(BlindWalkUiState())
@@ -165,6 +169,9 @@ class BlindWalkViewModel(
     /** 当前会话的行程 id（换场时清空揭晓地点名） */
     private var currentTripId: String? = null
 
+    /** 已从 Room 恢复过轨迹的 Finished 行程，避免每次设置刷新重复查询 */
+    private var restoredFinishedTripId: String? = null
+
     /** 已发起过逆地理的行程（每场只解析一次） */
     private var revealTripId: String? = null
 
@@ -175,10 +182,12 @@ class BlindWalkViewModel(
                 Triple(s, settings, Unit)
             }.collect { (s, settings, _) -> recompute(s, settings) }
         }
-        // 轨迹累积（揭晓缩略图 + 底图折线）。samples 是无 replay 的 SharedFlow，
-        // 因此只能在**页面存活期间**累积 —— 盲步行走页从开始就常驻，语义正好吻合。
+        // 实时轨迹累积；samples 无 replay，Finished 后的重建由 recompute 从 Room 恢复真实轨迹。
         viewModelScope.launch {
             session.samples.collect { sample ->
+                // stop() 后迟到的 sample 不再追加，否则与 Room 恢复的真实轨迹重复。
+                val active = session.state.value as? SessionState.Active
+                if (active?.tripId != sample.tripId) return@collect
                 // 只丢异常速度点（2）；低精度点（1）也必须画 —— 否则户外整段 quality=1 时轨迹一条线都没有
                 if (sample.quality == 2) return@collect
                 if (pathTripId != sample.tripId) {
@@ -231,14 +240,29 @@ class BlindWalkViewModel(
 
     private fun recompute(s: SessionState, settings: AppSettings): Unit {
         val active = s as? SessionState.Active
+        val finished = s as? SessionState.Finished
+        val draft = finished?.draft
         val blind = active?.blindContext
+        val finishedBlind = draft?.blindWalk
+        val tripId = active?.tripId ?: draft?.trip?.id
         val routeAvailable = blind != null && blind.pathPoints.size >= 2
+        val revealed = active?.revealed == true || RecordingRules.isRevealedBlindDraft(draft)
         // 换场（「再走一个」）时清掉上一场的揭晓地点名，否则面板会短暂显示上一个目标的名字
-        if (active != null && active.tripId != currentTripId) {
-            currentTripId = active.tripId
+        if (tripId != null && tripId != currentTripId) {
+            currentTripId = tripId
             _revealPlaceName.value = null
             // 换场同时清空「走不到」判定的逐场历史，让新目标重新计时
             resetUnreachableTracking()
+        }
+
+        // Activity 重建后 samples 不会重放：只对真实 Finished 草稿从 Room 恢复轨迹。
+        if (finished != null && tripId != null && restoredFinishedTripId != tripId) {
+            restoredFinishedTripId = tripId
+            pathTripId = tripId
+            resetWalkedPath()
+            restoreFinishedWalkedPath(tripId)
+        } else if (active != null) {
+            restoredFinishedTripId = null
         }
 
         // —— 走不到 / 换目标判定（F-BLIND-27）：逐场历史 + 纯函数，只给建议不自动动作 ——
@@ -280,60 +304,99 @@ class BlindWalkViewModel(
             },
             relativeBearingDeg = active?.relativeBearingDeg,
             absoluteBearingDeg = active?.absoluteBearingDeg ?: 0.0,
-            walkedDistanceText = if (active != null) {
-                // 盲步有折线时用沿路线前进量（与 quality 无关），无折线退回 distanceM
-                Formatters.distanceText(if (routeAvailable) active.walkedAlongRouteM else active.distanceM)
-            } else {
-                ""
+            walkedDistanceText = when {
+                active != null -> {
+                    // 盲步有折线时用沿路线前进量（与 quality 无关），无折线退回 distanceM
+                    Formatters.distanceText(if (routeAvailable) active.walkedAlongRouteM else active.distanceM)
+                }
+                draft != null -> Formatters.distanceText(draft.trip.distanceM)
+                else -> ""
             },
             routeAvailable = routeAvailable,
             routeTurn = active?.routeTurn ?: RouteTurn.STRAIGHT,
             distanceToTurnM = active?.distanceToTurnM ?: 0.0,
             offRoute = active?.offRoute ?: false,
             offRouteM = active?.offRouteM ?: 0.0,
-            elapsedText = active?.let { Formatters.durationText(it.movingDurationSec) } ?: "0:00:00",
-            // F-BLIND-11：爬升与均配速同源同口径 —— 爬升直接取 `SessionState.Active.ascentM`
-            // （它就是 `statAccumulator.ascent`，与落库 `trip.totalAscentM` 同一个累加器）；
-            // 配速走 `TripStatsCalculator` 的唯一实现，与记录页保存时的算法完全一致。
-            // ⚠ `metersText` 对 null 返回 null（不把「没测到」渲染成 0 m）⇒ 这里用空串表示
-            //   「无可信数据」，由 BlindRevealSheet 的 `ifEmpty { common_stat_unknown }` 兜底。
-            ascentText = active?.let { Formatters.metersText(it.ascentM) }.orEmpty(),
-            avgPaceText = if (active != null) {
-                Formatters.paceText(
+            elapsedText = when {
+                active != null -> Formatters.durationText(active.movingDurationSec)
+                draft != null -> Formatters.durationText(draft.trip.movingDurationSec)
+                else -> "0:00:00"
+            },
+            // F-BLIND-11：爬升与均配速同源同口径。Finished 时直接读 stop() 已算好的真实草稿。
+            ascentText = when {
+                active != null -> Formatters.metersText(active.ascentM).orEmpty()
+                draft != null -> Formatters.metersText(draft.trip.totalAscentM).orEmpty()
+                else -> ""
+            },
+            avgPaceText = when {
+                active != null -> Formatters.paceText(
                     TripStatsCalculator.avgPaceSecPerKm(active.distanceM, active.movingDurationSec),
                 )
-            } else {
-                null
+                draft != null -> draft.trip.avgPaceSecPerKm?.let { Formatters.paceText(it) }
+                else -> null
             },
             voiceEnabled = settings.blindVoiceEnabled,
             showMap = settings.blindShowMap,
             compassAvailable = active?.compassAvailable ?: false,
-            revealed = active?.revealed ?: false,
-            targetLat = blind?.targetLat,
-            targetLng = blind?.targetLng,
-            targetLabel = blind?.targetLabel,
+            revealed = revealed,
+            targetLat = blind?.targetLat ?: finishedBlind?.targetLat,
+            targetLng = blind?.targetLng ?: finishedBlind?.targetLng,
+            targetLabel = blind?.targetLabel ?: finishedBlind?.targetLabel,
             // —— 本轮新增字段 ——
             straightRemainingDistanceText = straightDistanceText(active?.straightRemainingDistanceM),
             unreachable = unreachable,
             gpsSearching = active?.deviceNoFix ?: false,
-            bikeMode = isBikeMode(blind?.mode),
+            bikeMode = isBikeMode(blind?.mode ?: finishedBlind?.mode),
             planPathPoints = blind?.pathPoints ?: emptyList(),
-            startLat = blind?.startLat,
-            startLng = blind?.startLng,
+            startLat = blind?.startLat ?: finishedBlind?.startLat,
+            startLng = blind?.startLng ?: finishedBlind?.startLng,
         )
 
-        // app 层未接线 setSelection 时，从当前 blindContext 兜底推导「本次选择」，保证「再走一个」有值可读
-        if (_currentSelection.value == null && blind != null) {
-            _currentSelection.value = BlindSelection(
-                tier = BlindDistanceTier.ofDistance(blind.straightDistanceM.toInt()),
-                mode = if (isBikeMode(blind.mode)) BlindMoveMode.BIKE else BlindMoveMode.WALK,
-            )
+        // app 层未接线 setSelection 时，从当前真实上下文兜底推导「本次选择」，保证「再走一个」有值可读
+        if (_currentSelection.value == null) {
+            when {
+                blind != null -> _currentSelection.value = BlindSelection(
+                    tier = BlindDistanceTier.ofDistance(blind.straightDistanceM.toInt()),
+                    mode = if (isBikeMode(blind.mode)) BlindMoveMode.BIKE else BlindMoveMode.WALK,
+                )
+                finishedBlind != null -> _currentSelection.value = BlindSelection(
+                    tier = BlindDistanceTier.ofDistance(finishedBlind.plannedDistM.toInt()),
+                    mode = if (isBikeMode(finishedBlind.mode)) BlindMoveMode.BIKE else BlindMoveMode.WALK,
+                )
+            }
         }
 
         // 到达揭晓：地点名解析一次（优先用生成时拿到的 POI 名，否则逆地理）
-        if (active?.revealed == true && revealTripId != active.tripId) {
-            revealTripId = active.tripId
-            resolvePlaceName(blind)
+        if (revealed && tripId != null && revealTripId != tripId) {
+            revealTripId = tripId
+            resolvePlaceName(
+                label = blind?.targetLabel ?: finishedBlind?.targetLabel,
+                lat = blind?.targetLat ?: finishedBlind?.targetLat,
+                lng = blind?.targetLng ?: finishedBlind?.targetLng,
+            )
+        }
+    }
+
+    /** 从已落库轨迹恢复揭晓缩略图与分段折线；查询失败保留空路径，不编造轨迹。 */
+    private fun restoreFinishedWalkedPath(tripId: String): Unit {
+        viewModelScope.launch {
+            val points = try {
+                trackPointDao.allOf(tripId)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                emptyList()
+            }
+            val currentId = when (val current = session.state.value) {
+                is SessionState.Active -> current.tripId
+                is SessionState.Finished -> current.draft.trip.id
+                SessionState.Idle -> null
+            }
+            if (currentId != tripId || pathTripId != tripId) return@launch
+            points.filter { it.quality != 2 }.forEach { point ->
+                val latLng = LatLngValue(point.latitude, point.longitude)
+                _walkedPath.value = _walkedPath.value + latLng
+                appendToSegment(point.segmentIndex, latLng)
+            }
         }
     }
 
@@ -341,19 +404,17 @@ class BlindWalkViewModel(
      * 揭晓地点名：目标自带 POI 名优先；否则逆地理解析。
      * 解析失败返回 null → UI 显示「未知地点（坐标）」（A-7：不得留空）。
      */
-    private fun resolvePlaceName(blind: BlindContext?): Unit {
+    private fun resolvePlaceName(label: String?, lat: Double?, lng: Double?): Unit {
         viewModelScope.launch {
-            val label = blind?.targetLabel
             if (!label.isNullOrBlank()) {
                 _revealPlaceName.value = label
                 return@launch
             }
-            val lat = blind?.targetLat
-            val lng = blind?.targetLng
             if (lat == null || lng == null) return@launch
             _revealPlaceName.value = try {
                 searchClient.regeocode(lat, lng)
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 null
             }
         }

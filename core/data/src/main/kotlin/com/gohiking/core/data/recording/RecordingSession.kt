@@ -70,8 +70,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -127,6 +129,10 @@ class RecordingSession @Inject constructor(
 ) {
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
     val state: StateFlow<SessionState> = _state.asStateFlow()
+
+    private val _saveReceipt = MutableStateFlow<RecordingSaveReceipt?>(null)
+    val saveReceipt: StateFlow<RecordingSaveReceipt?> = _saveReceipt.asStateFlow()
+    private var saveReceiptSequence = 0L
 
     /**
      * N-26：「屏幕常亮」（F-REC-18，P0）此前是**死设置** —— 设置页能开关、能存、能随备份
@@ -326,12 +332,12 @@ class RecordingSession @Inject constructor(
     // 一个点都不再落库，整场轨迹丢失且用户无感知。这里用对象锁而非 Mutex，因为
     // onSample 不是 suspend 函数，无法挂起等待。
     private val bufferLock = Any()
+    private val flushMutex = Mutex()
     // markers 被 UI 线程（markSummit/dropMarker）与 Default 线程（addAlertMarker）并发写
     private val markersLock = Any()
-    // stop() 是 suspend 且中途有 IO，串行化「停止」这一动作：
-    // 盲步行走页的「结束本次」既有点击又有长按，两条路径可能几乎同时进来；
-    // 没有这把锁时两个调用都会通过 `as? SessionState.Active` 判断，产出两份 draft。
-    private val stopMutex = Mutex()
+    // stop / save / discard 共用同一把终态锁；start 以 tryLock 参与仲裁，
+    // 防止旧草稿尚未保存或丢弃时被新会话覆盖。
+    private val terminalGate = SessionTerminalGate()
     private var lastFlushAtMs: Long = 0
     private var lastStatePersistAtMs: Long = 0
 
@@ -467,8 +473,17 @@ class RecordingSession @Inject constructor(
         }
 
     /** —— 开始记录（F-REC-01/02）—— */
-    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {        if (_state.value !is
-        SessionState.Idle && _state.value !is SessionState.Finished) return
+    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {
+        if (!terminalGate.tryStart()) return
+        try {
+            startLocked(name, plannedRouteId, blindContext)
+        } finally {
+            terminalGate.finishStart()
+        }
+    }
+
+    private fun startLocked(name: String, plannedRouteId: String?, blindContext: BlindContext?) {
+        if (!RecordingRules.canStart(_state.value)) return
         // 气压计探测（DEV §4.4）：Sensor.TYPE_PRESSURE 定义在 Sensor 类上，
         // 通过 SensorManager.getDefaultSensor 判断气压计是否可用
         hasBarometer = context.getSystemService(SensorManager::class.java)
@@ -721,8 +736,8 @@ class RecordingSession @Inject constructor(
     }
 
     /** —— 停止（F-REC-06/07）：产出 TripDraft；save 落库 / discard 丢弃 —— */
-    suspend fun stop(): TripDraft? = stopMutex.withLock {
-        val s = _state.value as? SessionState.Active ?: return@withLock null
+    suspend fun stop(): TripDraft? = terminalGate.runTerminal {
+        val s = _state.value as? SessionState.Active ?: return@runTerminal null
         if (s.isRecording) {
             locationProvider.stop()
             tickJob?.cancel()
@@ -842,61 +857,80 @@ class RecordingSession @Inject constructor(
         _recoveredByService.value = false // 会话结束 → 清除恢复态
         _state.value = SessionState.Finished(draft)
         Timber.i("记录停止 distance=%.1fm points=%d markers=%d", distance, pointCount, finalMarkers.size)
-        return@withLock draft
+        return@runTerminal draft
     }
 
     /** 保存：一个大事务 insert trip → insert markers → insert blind_walk → insert health_sample → delete recording_state（DEV §3.4） */
-    suspend fun save(draft: TripDraft): Boolean = withContext(Dispatchers.IO) {
-        try {
-            db.withTransaction {
-                db.tripDao().insert(draft.trip)
-                if (draft.markers.isNotEmpty()) db.markerDao().insertAll(draft.markers)
-                // 盲步信息与 trip 同事务：半截数据（trip 有、blind_walk 无）会让揭晓页拿不到目标
-                draft.blindWalk?.let { db.blindWalkDao().insert(it) }
-                // 健康样本与 trip 同事务（D-83）：
-                // ⚠ **必须排在 insert(trip) 之后** —— health_sample 的外键指向 trip(id)，
-                // 行程行还没落库就插样本会被外键拒绝（FOREIGN KEY constraint failed）。
-                // ⚠ 审查修复：STD-6-01 / SPC-6-01 —— 缓冲产出的是**窗口行**（窗口五列齐全），
-                //   **原始行不再落库**（PRD F-WEAR-42）。
-                // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`insertWindowRowsIfAbsent`：
-                //   同一窗口第二次来时照样命中 ⇒ 不重复落；且**只认窗口行** ⇒ 老原始行不挡路）。
-                //   整个批次在**同一个事务**里 ⇒ 中途失败不留半截数据。
-                val healthEntities = healthBuffer.toEntities(draft.trip.id)
-                if (healthEntities.isNotEmpty()) {
-                    val inserted = db.healthSampleDao().insertWindowRowsIfAbsent(healthEntities)
-                    // ⚠ **诊断日志**：被唯一键挡下的行 = 同一窗口已存在（正常：重连重拉）
-                    if (inserted.any { it < 0L }) {
-                        Timber.i(
-                            "健康样本窗口行已存在（跳过）：本轮=%d 行 落库=%d 行",
-                            healthEntities.size,
-                            inserted.count { it >= 0L },
-                        )
+    suspend fun save(draft: TripDraft): Boolean = terminalGate.runTerminal {
+        if (!RecordingRules.isCurrentFinishedDraft(_state.value, draft)) {
+            Timber.w("忽略过期草稿保存 tripId=%s", draft.trip.id)
+            return@runTerminal false
+        }
+        withContext(Dispatchers.IO) {
+            try {
+                db.withTransaction {
+                    db.tripDao().insert(draft.trip)
+                    if (draft.markers.isNotEmpty()) db.markerDao().insertAll(draft.markers)
+                    // 盲步信息与 trip 同事务：半截数据（trip 有、blind_walk 无）会让揭晓页拿不到目标
+                    draft.blindWalk?.let { db.blindWalkDao().insert(it) }
+                    // 健康样本与 trip 同事务（D-83）：
+                    // ⚠ **必须排在 insert(trip) 之后** —— health_sample 的外键指向 trip(id)，
+                    // 行程行还没落库就插样本会被外键拒绝（FOREIGN KEY constraint failed）。
+                    // ⚠ 审查修复：STD-6-01 / SPC-6-01 —— 缓冲产出的是**窗口行**（窗口五列齐全），
+                    //   **原始行不再落库**（PRD F-WEAR-42）。
+                    // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`insertWindowRowsIfAbsent`：
+                    //   同一窗口第二次来时照样命中 ⇒ 不重复落；且**只认窗口行** ⇒ 老原始行不挡路）。
+                    //   整个批次在**同一个事务**里 ⇒ 中途失败不留半截数据。
+                    val healthEntities = healthBuffer.toEntities(draft.trip.id)
+                    if (healthEntities.isNotEmpty()) {
+                        val inserted = db.healthSampleDao().insertWindowRowsIfAbsent(healthEntities)
+                        // ⚠ **诊断日志**：被唯一键挡下的行 = 同一窗口已存在（正常：重连重拉）
+                        if (inserted.any { it < 0L }) {
+                            Timber.i(
+                                "健康样本窗口行已存在（跳过）：本轮=%d 行 落库=%d 行",
+                                healthEntities.size,
+                                inserted.count { it >= 0L },
+                            )
+                        }
                     }
+                    db.recordingStateDao().clear()
                 }
-                db.recordingStateDao().clear()
+                // ⚠ 事务**提交后**才清缓冲：事务失败（回滚）时缓冲仍在，用户重试保存不会丢健康数据
+                healthBuffer.clear()
+                _state.value = SessionState.Idle
+                _saveReceipt.value = RecordingSaveReceipt(++saveReceiptSequence, draft.trip.id)
+                true
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Timber.e(t, "保存失败 tripId=%s", draft.trip.id)
+                false
             }
-            // ⚠ 事务**提交后**才清缓冲：事务失败（回滚）时缓冲仍在，用户重试保存不会丢健康数据
-            healthBuffer.clear()
-            _state.value = SessionState.Idle
-            true
-        } catch (t: Throwable) {
-            Timber.e(t, "保存失败 tripId=%s", draft.trip.id)
-            false
         }
     }
 
     /** 丢弃：清掉已分批落库的轨迹点与状态快照 */
-    suspend fun discard(draft: TripDraft) {
-        withContext(Dispatchers.IO) {
-            db.trackPointDao().deleteOf(draft.trip.id)
-            // N-30：标记已即时落库，丢弃行程时必须一起删，否则留下无主标记
-            db.markerDao().deleteOf(draft.trip.id)
-            db.recordingStateDao().clear()
+    suspend fun discard(draft: TripDraft): Boolean = terminalGate.runTerminal {
+        if (!RecordingRules.isCurrentFinishedDraft(_state.value, draft)) {
+            Timber.w("忽略过期草稿丢弃 tripId=%s", draft.trip.id)
+            return@runTerminal false
         }
-        // 健康样本只在内存缓冲里（记录期没落库），丢弃即清空（D-83）
-        healthBuffer.clear()
-        releaseStepSource()
-        _state.value = SessionState.Idle
+        try {
+            withContext(Dispatchers.IO) {
+                db.trackPointDao().deleteOf(draft.trip.id)
+                // N-30：标记已即时落库，丢弃行程时必须一起删，否则留下无主标记
+                db.markerDao().deleteOf(draft.trip.id)
+                db.recordingStateDao().clear()
+            }
+            // 健康样本只在内存缓冲里（记录期没落库），丢弃即清空（D-83）
+            healthBuffer.clear()
+            releaseStepSource()
+            _state.value = SessionState.Idle
+            true
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Timber.e(t, "丢弃失败 tripId=%s", draft.trip.id)
+            false
+        }
     }
 
     /** 检测未结束记录（崩溃恢复 F-REC-09）：App 启动时调用 */
@@ -1885,23 +1919,45 @@ class RecordingSession @Inject constructor(
         _state.value = s.copy(markers = snapshot)
     }
 
-    private suspend fun flushBuffer(force: Boolean) {
+    private suspend fun flushBuffer(force: Boolean) = flushMutex.withLock {
         // N-17：「取走 + 清空」必须在锁内一次完成。原实现三步（isEmpty 检查 → toList → clear）
         // 无锁，两个并发 flush 可能都读到同一批点并各自 insertBatch，而 track_point 只有
         // 非唯一索引、主键自增，重复行会被静默写入（轨迹点与 trip 距离对不上）。
         val batch = synchronized(bufferLock) {
-            if (buffer.isEmpty()) return
-            if (!force && buffer.size < 10) return
+            if (buffer.isEmpty()) return@withLock
+            if (!force && buffer.size < 10) return@withLock
             val b = buffer.toList()
             buffer.clear()
             b
         }
         lastFlushAtMs = System.currentTimeMillis()
         try {
-            withContext(Dispatchers.IO) { db.trackPointDao().insertBatch(batch) }
+            // 批次已从内存摘下：取消必须等本地事务明确提交，不能留下「调用方以为失败、
+            // 下轮重插」或「已提交但缓冲区已清空却报失败」的歧义。
+            withContext(Dispatchers.IO + NonCancellable) { db.trackPointDao().insertBatch(batch) }
         } catch (t: Throwable) {
+            val restoreBatch = if (t is CancellationException) {
+                // DAO/框架仍可能抛出取消（例如事务提交后、协程恢复前）。按自然键核对已落库
+                // 点，只回填确实缺失的部分，避免把已提交批次再次插入形成重复轨迹。
+                val persistedKeys = try {
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        db.trackPointDao().allOf(batch.first().tripId)
+                            .map { Triple(it.tripId, it.segmentIndex, it.seq) }
+                            .toSet()
+                    }
+                } catch (reconcileError: Throwable) {
+                    Timber.e(reconcileError, "核对取消批次是否落库失败 size=%d", batch.size)
+                    emptySet()
+                }
+                batch.filterNot { Triple(it.tripId, it.segmentIndex, it.seq) in persistedKeys }
+            } else {
+                batch
+            }
+            if (restoreBatch.isNotEmpty()) {
+                synchronized(bufferLock) { buffer.addAll(0, restoreBatch) }
+            }
+            if (t is CancellationException) throw t
             Timber.e(t, "轨迹点批量写入失败 size=%d", batch.size)
-            synchronized(bufferLock) { buffer.addAll(0, batch) } // 失败回填，下次重试
         }
     }
 
@@ -1953,6 +2009,7 @@ class RecordingSession @Inject constructor(
                 ),
             )
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Timber.e(t, "recording_state 持久化失败")
         }
     }

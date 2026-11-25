@@ -62,6 +62,36 @@ class SettingsBackupMapperTest {
     }
 
     @Test
+    fun `backup includes theme blind wearable sleep and arbitration preferences`() {
+        val settings = AppSettings(
+            themeMode = "dark",
+            blindDefaultDistanceM = 2400,
+            blindVoiceEnabled = false,
+            wearCollectEnabled = false,
+            wearSaveEnabled = false,
+            wearCollectGranularity = "ONE_MINUTE",
+            sleepStagePriority = "LIGHT>DEEP>REM>AWAKE",
+            arbitration = com.gohiking.core.datastore.ArbitrationSettings(
+                overrides = mapOf(
+                    "HEART_RATE" to mapOf(
+                        "SPORT" to com.gohiking.core.datastore.ArbitrationOverrideEntry(strategy = "FALLBACK"),
+                    ),
+                ),
+            ),
+        )
+        val json = SettingsBackupMapper.toJson(settings)
+        val changes = SettingsBackupMapper.diff(AppSettings(), json).associate { it.key to it.backupValue }
+        assertEquals("dark", changes[SettingsKeys.THEME_MODE])
+        assertEquals("2400", changes[SettingsKeys.BLIND_DEFAULT_DISTANCE_M])
+        assertEquals("false", changes[SettingsKeys.BLIND_VOICE_ENABLED])
+        assertEquals("false", changes[SettingsKeys.WEAR_COLLECT_ENABLED])
+        assertEquals("false", changes[SettingsKeys.WEAR_SAVE_ENABLED])
+        assertEquals("ONE_MINUTE", changes[SettingsKeys.WEAR_COLLECT_GRANULARITY])
+        assertEquals("LIGHT>DEEP>REM>AWAKE", changes[SettingsKeys.SLEEP_STAGE_PRIORITY])
+        assertTrue(changes.getValue("arbitration").contains("HEART_RATE"))
+    }
+
+    @Test
     fun `toJson is valid json object`() {
         val obj = SettingsBackupMapper.toJson(AppSettings())
         assertEquals(obj, obj.jsonObject) // parseable shape sanity

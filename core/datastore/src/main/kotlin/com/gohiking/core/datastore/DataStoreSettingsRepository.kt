@@ -13,7 +13,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
@@ -33,7 +32,7 @@ const val MAX_NICKNAME_LENGTH = 24
 fun normalizeNickname(raw: String): String = raw.trim().take(MAX_NICKNAME_LENGTH)
 
 /** 设置仓储（DEV §3.1.1 ②）。所有设置项 DataStore 持久化（F-SET-01），修改即时生效（F-SET-02）。 */
-interface SettingsRepository {
+interface SettingsRepository : ArbitrationSettingsStore {
     val settings: Flow<AppSettings>
 
     // ⚠ 审查修复：STD-6-11 **公开 API 必须显式声明返回类型**（DEV §1.2）
@@ -122,8 +121,12 @@ interface SettingsRepository {
     suspend fun clearWearDevice(): Unit
     suspend fun resetToDefault(): Unit // F-SET-03
 
-    // —— 数据仲裁设置（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）——
+    /** 在一个事务内应用批量设置变更。 */
+    suspend fun editPreferences(transform: (MutablePreferences) -> Unit): Unit
+}
 
+/** 数据仲裁设置独立契约（PRD F-WEAR-39/41/43；DEV §9.3 D-115 ⑧）。 */
+interface ArbitrationSettingsStore {
     /**
      * 写入一项**仲裁覆盖**（指标 × 场景）。
      *
@@ -138,6 +141,13 @@ interface SettingsRepository {
 
     /** **恢复缺省** = 删掉这一项（指标 × 场景）的覆盖；⚠ 其它格**不动**。 */
     suspend fun resetArbitrationEntry(metricKey: String, scenarioKey: String): Unit
+
+    /** 在同一个 DataStore 事务内读取并修改一项覆盖，避免并发字段更新互相覆盖。 */
+    suspend fun updateArbitrationEntry(
+        metricKey: String,
+        scenarioKey: String,
+        transform: (ArbitrationOverrideEntry) -> ArbitrationOverrideEntry,
+    ): Unit
 
     /** **全部恢复缺省**（两套场景 × 15 项）。 */
     suspend fun resetArbitrationSettings(): Unit
@@ -155,8 +165,8 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
     /** 真机入口（进程内单例 DataStore，由 [preferencesDataStore] delegate 保证唯一）。 */
     constructor(context: Context) : this(context.settingsStore)
 
+    // 读失败不能伪装成空偏好，否则用户设置会被静默重置。
     private val flow: Flow<AppSettings> = store.data
-        .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
         .map { p -> p.toSettings() }
 
     override val settings: Flow<AppSettings> = flow
@@ -266,9 +276,11 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
         )
     }
 
-    private suspend fun edit(transform: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+    private suspend fun edit(transform: (MutablePreferences) -> Unit) {
         store.edit(transform)
     }
+
+    override suspend fun editPreferences(transform: (MutablePreferences) -> Unit): Unit = edit(transform)
 
     override suspend fun setLanguage(v: String): Unit = edit { it[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)] = v }
     override suspend fun setThemeMode(v: String): Unit = edit { it[stringPreferencesKey(SettingsKeys.THEME_MODE)] = v }
@@ -460,20 +472,17 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
         scenarioKey: String,
         entry: ArbitrationOverrideEntry,
     ): Unit = edit { prefs ->
-        val k = ArbitrationSettingsKeys
-        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_STRATEGY, entry.strategy)
-        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_SOURCE_PREFERENCE, entry.sourcePreference)
-        prefs.writeArbitrationString(
-            metricKey,
-            scenarioKey,
-            k.FIELD_PRIORITY,
-            entry.priority?.takeIf { it.isNotEmpty() }?.joinToString(","),
-        )
-        prefs.writeArbitrationLong(metricKey, scenarioKey, k.FIELD_SWITCH_DEBOUNCE_MS, entry.switchDebounceMs)
-        prefs.writeArbitrationLong(metricKey, scenarioKey, k.FIELD_MIN_HOLD_MS, entry.minHoldMs)
-        prefs.writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FREEZE_ON_FIRST_VALID, entry.freezeOnFirstValid)
-        prefs.writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FUSION_ALLOWED, entry.fusionAllowed)
-        prefs.writeArbitrationString(metricKey, scenarioKey, k.FIELD_GRANULARITY, entry.granularity)
+        prefs.writeArbitrationEntry(metricKey, scenarioKey, entry)
+    }
+
+    override suspend fun updateArbitrationEntry(
+        metricKey: String,
+        scenarioKey: String,
+        transform: (ArbitrationOverrideEntry) -> ArbitrationOverrideEntry,
+    ): Unit = edit { prefs ->
+        val current = prefs.toArbitrationSettings().entryOf(metricKey, scenarioKey)
+            ?: ArbitrationOverrideEntry()
+        prefs.writeArbitrationEntry(metricKey, scenarioKey, transform(current))
     }
 
     /**
@@ -489,65 +498,7 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
 
     /** **全部恢复缺省**（删掉所有 `arbitration_` 前缀的键）。 */
     override suspend fun resetArbitrationSettings(): Unit = edit { prefs ->
-        val names = prefs.asMap().keys.map { it.name }
-            .filter { it.startsWith(ArbitrationSettingsKeys.PREFIX) }
-        for (name in names) {
-            // ⚠ 偏好的键**相等性只看名字** ⇒ 用 string 类型删也能删掉 Long / Boolean 键
-            prefs.remove(stringPreferencesKey(name))
-        }
-    }
-
-    /** 写一个**字符串**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
-    private fun MutablePreferences.writeArbitrationString(
-        metricKey: String,
-        scenarioKey: String,
-        field: String,
-        value: String?,
-    ) {
-        val key = stringPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
-        if (value == null) remove(key) else this[key] = value
-    }
-
-    /** 写一个**数字**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
-    private fun MutablePreferences.writeArbitrationLong(
-        metricKey: String,
-        scenarioKey: String,
-        field: String,
-        value: Long?,
-    ) {
-        val key = longPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
-        if (value == null) remove(key) else this[key] = value
-    }
-
-    /** 写一个**布尔**字段（null ⇒ 删掉这个键 ⇒ 沿用缺省）。 */
-    private fun MutablePreferences.writeArbitrationBoolean(
-        metricKey: String,
-        scenarioKey: String,
-        field: String,
-        value: Boolean?,
-    ) {
-        val key = booleanPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
-        if (value == null) remove(key) else this[key] = value
-    }
-
-    /** 删掉一个字段键（按**字段类型**删 ⇒ 不依赖「键只看名字」这个内部细节）。 */
-    private fun MutablePreferences.removeArbitrationField(
-        metricKey: String,
-        scenarioKey: String,
-        field: String,
-    ) {
-        val name = ArbitrationSettingsKeys.key(metricKey, scenarioKey, field)
-        when (field) {
-            ArbitrationSettingsKeys.FIELD_SWITCH_DEBOUNCE_MS,
-            ArbitrationSettingsKeys.FIELD_MIN_HOLD_MS,
-            -> remove(longPreferencesKey(name))
-
-            ArbitrationSettingsKeys.FIELD_FREEZE_ON_FIRST_VALID,
-            ArbitrationSettingsKeys.FIELD_FUSION_ALLOWED,
-            -> remove(booleanPreferencesKey(name))
-
-            else -> remove(stringPreferencesKey(name))
-        }
+        prefs.clearArbitrationSettings()
     }
 
     /**
@@ -559,17 +510,102 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
      * 与 SettingsBackupMapper.EXCLUDED_KEYS（备份导入不覆盖语言与同意态）保持同一口径。
      */
     override suspend fun resetToDefault(): Unit {
-        // 先取出要保留的项（typed 读取，避免 Preferences.Key<*> 的泛型擦除问题）
-        val snapshot = store.data.first()
-        val language = snapshot[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)]
-        val privacyAgreed = snapshot[booleanPreferencesKey(SettingsKeys.PRIVACY_AGREED)]
         store.edit { prefs ->
+            val language = prefs[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)]
+            val privacyAgreed = prefs[booleanPreferencesKey(SettingsKeys.PRIVACY_AGREED)]
             prefs.clear()
             if (language != null) prefs[stringPreferencesKey(SettingsKeys.APP_LANGUAGE)] = language
             if (privacyAgreed != null) {
                 prefs[booleanPreferencesKey(SettingsKeys.PRIVACY_AGREED)] = privacyAgreed
             }
         }
+    }
+}
+
+internal fun MutablePreferences.writeArbitrationEntry(
+    metricKey: String,
+    scenarioKey: String,
+    entry: ArbitrationOverrideEntry,
+) {
+    val k = ArbitrationSettingsKeys
+    writeArbitrationString(metricKey, scenarioKey, k.FIELD_STRATEGY, entry.strategy)
+    writeArbitrationString(metricKey, scenarioKey, k.FIELD_SOURCE_PREFERENCE, entry.sourcePreference)
+    writeArbitrationString(
+        metricKey,
+        scenarioKey,
+        k.FIELD_PRIORITY,
+        entry.priority?.takeIf { it.isNotEmpty() }?.joinToString(","),
+    )
+    writeArbitrationLong(metricKey, scenarioKey, k.FIELD_SWITCH_DEBOUNCE_MS, entry.switchDebounceMs)
+    writeArbitrationLong(metricKey, scenarioKey, k.FIELD_MIN_HOLD_MS, entry.minHoldMs)
+    writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FREEZE_ON_FIRST_VALID, entry.freezeOnFirstValid)
+    writeArbitrationBoolean(metricKey, scenarioKey, k.FIELD_FUSION_ALLOWED, entry.fusionAllowed)
+    writeArbitrationString(metricKey, scenarioKey, k.FIELD_GRANULARITY, entry.granularity)
+}
+
+fun MutablePreferences.replaceArbitrationSettings(settings: ArbitrationSettings) {
+    clearArbitrationSettings()
+    settings.overrides.forEach { (metricKey, scenarios) ->
+        scenarios.forEach { (scenarioKey, entry) ->
+            writeArbitrationEntry(metricKey, scenarioKey, entry)
+        }
+    }
+}
+
+private fun MutablePreferences.clearArbitrationSettings() {
+    val names = asMap().keys.map { it.name }
+        .filter { it.startsWith(ArbitrationSettingsKeys.PREFIX) }
+    for (name in names) {
+        remove(stringPreferencesKey(name))
+    }
+}
+
+private fun MutablePreferences.writeArbitrationString(
+    metricKey: String,
+    scenarioKey: String,
+    field: String,
+    value: String?,
+) {
+    val key = stringPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+    if (value == null) remove(key) else this[key] = value
+}
+
+private fun MutablePreferences.writeArbitrationLong(
+    metricKey: String,
+    scenarioKey: String,
+    field: String,
+    value: Long?,
+) {
+    val key = longPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+    if (value == null) remove(key) else this[key] = value
+}
+
+private fun MutablePreferences.writeArbitrationBoolean(
+    metricKey: String,
+    scenarioKey: String,
+    field: String,
+    value: Boolean?,
+) {
+    val key = booleanPreferencesKey(ArbitrationSettingsKeys.key(metricKey, scenarioKey, field))
+    if (value == null) remove(key) else this[key] = value
+}
+
+private fun MutablePreferences.removeArbitrationField(
+    metricKey: String,
+    scenarioKey: String,
+    field: String,
+) {
+    val name = ArbitrationSettingsKeys.key(metricKey, scenarioKey, field)
+    when (field) {
+        ArbitrationSettingsKeys.FIELD_SWITCH_DEBOUNCE_MS,
+        ArbitrationSettingsKeys.FIELD_MIN_HOLD_MS,
+        -> remove(longPreferencesKey(name))
+
+        ArbitrationSettingsKeys.FIELD_FREEZE_ON_FIRST_VALID,
+        ArbitrationSettingsKeys.FIELD_FUSION_ALLOWED,
+        -> remove(booleanPreferencesKey(name))
+
+        else -> remove(stringPreferencesKey(name))
     }
 }
 

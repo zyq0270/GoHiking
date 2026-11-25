@@ -106,6 +106,9 @@ object HuaweiFrameCodec {
     /** 分片重组的字节上限（真机协议规格：102400 字节）。 */
     const val MAX_REASSEMBLED_BYTES: Int = 102_400
 
+    /** 单帧 payload 上限：length = payload + 1，而 length 只有 16 位。 */
+    const val MAX_PAYLOAD_BYTES: Int = 0xFFFF - 1
+
     /**
      * **CRC-16/XMODEM**（poly `0x1021`, init `0`，**不含反射、不异或输出**）。
      *
@@ -136,6 +139,9 @@ object HuaweiFrameCodec {
      * @return 完整帧字节（含魔数 / length / control / payload / CRC）。
      */
     fun encode(command: Int, tlvPayload: ByteArray): ByteArray {
+        require(tlvPayload.size <= MAX_PAYLOAD_BYTES - HuaweiFrame.COMMAND_SIZE) {
+            "TLV payload too large: ${tlvPayload.size}"
+        }
         val payload = ByteArray(HuaweiFrame.COMMAND_SIZE + tlvPayload.size)
         payload[0] = ((command shr 8) and 0xFF).toByte()
         payload[1] = (command and 0xFF).toByte()
@@ -147,6 +153,9 @@ object HuaweiFrameCodec {
      * 组一帧（**原始 payload**，供分片用：分片时 payload 首字节是片序号）。
      */
     fun encodeRaw(payload: ByteArray, control: HuaweiFrameControl): ByteArray {
+        require(payload.size <= MAX_PAYLOAD_BYTES) {
+            "Frame payload too large: ${payload.size}"
+        }
         val length = payload.size + 1 // ⚠ length = payload 长度 + 1
         val frame = ByteArray(HEADER_SIZE + payload.size + CRC_SIZE)
         frame[0] = MAGIC.toByte()
@@ -200,6 +209,7 @@ class HuaweiFrameReader {
      * @return 拆出的**完整原始帧**（每帧含魔数 / length / control / payload / CRC）。
      */
     fun push(chunk: ByteArray): List<ByteArray> {
+        if (chunk.isEmpty()) return emptyList()
         buffer = buffer + chunk
         val frames = mutableListOf<ByteArray>()
         var offset = 0
@@ -257,30 +267,39 @@ class HuaweiFrameReassembler(
 ) {
 
     private val fragments = mutableListOf<ByteArray>()
+    private var fragmentBytes = 0
+    private var collecting = false
 
     /**
      * 收一帧。
      *
-     * @return 重组完成的**逻辑帧**；单包帧直接返回；分片未完成 ⇒ null。
+     * @return 重组完成的**逻辑帧**；单包帧直接返回；分片未完成或非法 ⇒ null。
      */
     fun accept(frame: HuaweiFrame): HuaweiFrame? {
         return when (frame.control) {
-            HuaweiFrameControl.SINGLE -> frame
+            HuaweiFrameControl.SINGLE -> {
+                reset()
+                frame
+            }
             HuaweiFrameControl.FIRST -> {
-                fragments.clear()
-                fragments += fragmentData(frame)
+                reset()
+                collecting = true
+                appendFragment(fragmentData(frame))
                 null
             }
             HuaweiFrameControl.MIDDLE -> {
-                fragments += fragmentData(frame)
+                if (!collecting || !appendFragment(fragmentData(frame))) return null
                 null
             }
             HuaweiFrameControl.LAST -> {
-                fragments += fragmentData(frame)
-                val payload = fragments.fold(ByteArray(0)) { acc, part -> acc + part }
-                fragments.clear()
-                // ⚠ 超限 ⇒ 丢弃（不无限攒）
-                if (payload.size > maxBytes) return null
+                if (!collecting || !appendFragment(fragmentData(frame))) return null
+                val payload = ByteArray(fragmentBytes)
+                var offset = 0
+                for (part in fragments) {
+                    part.copyInto(payload, offset)
+                    offset += part.size
+                }
+                reset()
                 if (payload.size < HuaweiFrame.COMMAND_SIZE) return null
                 val command = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
                 HuaweiFrame(
@@ -302,4 +321,21 @@ class HuaweiFrameReassembler(
         } else {
             frame.payload.copyOfRange(1, frame.payload.size)
         }
+
+    /** 超限时立即丢弃整组，避免末片到达前无界积累。 */
+    private fun appendFragment(data: ByteArray): Boolean {
+        if (fragmentBytes > maxBytes || data.size > maxBytes - fragmentBytes) {
+            reset()
+            return false
+        }
+        fragments += data
+        fragmentBytes += data.size
+        return true
+    }
+
+    private fun reset() {
+        fragments.clear()
+        fragmentBytes = 0
+        collecting = false
+    }
 }

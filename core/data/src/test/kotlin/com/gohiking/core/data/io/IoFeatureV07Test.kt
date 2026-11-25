@@ -81,6 +81,13 @@ class IoFeatureV07Test {
         assertFalse(gpx.contains("<extensions>")) // F-IO-15 不写自定义扩展
     }
 
+    @Test
+    fun `GPX text escape removes XML 1 point 0 illegal control characters`() {
+        val escaped = GpxExporter.escape("a\u0000b\u0001c\td\ne\rf\uFFFDg")
+        assertEquals("abc\td\ne\rf\uFFFDg", escaped)
+        assertEquals("😀", GpxExporter.escape("😀"))
+    }
+
     // ---- 媒体条目命名 / 路径穿越拒绝（F-IO-10 写侧）----
 
     @Test
@@ -171,6 +178,37 @@ class IoFeatureV07Test {
         assertEquals(0, plain.counts.mediaFiles)
         assertFalse(plain.options.containsMedia)
         assertTrue(plain.checksums.keys.none { it.startsWith("media/") })
+    }
+
+    @Test
+    fun `oversize unknown-size media is omitted rather than truncated into backup`() {
+        val media = BackupBuilder.MediaEntry(
+            entryName = "media/big.bin",
+            sizeBytes = null,
+            open = { ByteArrayInputStream(ByteArray(32)) },
+        )
+        val out = ByteArrayOutputStream()
+        val manifest = ZipOutputStream(out).use { zip ->
+            BackupBuilder.writeWithMedia(
+                zip = zip,
+                trips = emptyList(),
+                routes = emptyList(),
+                settingsJson = null,
+                includeChecksums = true,
+                crs = "GCJ-02",
+                generator = null,
+                exportedAtMs = 0,
+                readme = "readme",
+                media = listOf(media),
+                mediaBytesLimit = 16,
+            )
+        }
+        assertEquals(0, manifest.counts.mediaFiles)
+        assertFalse(manifest.checksums.containsKey("media/big.bin"))
+        val names = java.util.zip.ZipInputStream(ByteArrayInputStream(out.toByteArray())).use { zip ->
+            generateSequence { zip.nextEntry }.map { it.name }.toList()
+        }
+        assertFalse(names.contains("media/big.bin"))
     }
 
     // ---- 分享 Uri 解析错误兜底（F-IO-23）----

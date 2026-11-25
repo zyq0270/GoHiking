@@ -78,7 +78,10 @@ class ImportEngine(private val sink: ImportSink) {
         }
         val startTimes = tripFiles.mapNotNull { IoCodecs.fromIso(it.envelope.trip.startTime, 0L).takeIf { ms -> ms > 0
             } }
-        val crsValues = tripFiles.map { it.envelope.trip.crs ?: WGS84 }.toSet() // 缺失按 WGS-84（PRD 7.5）
+        val crsValues = buildSet {
+            tripFiles.forEach { add(it.envelope.trip.crs ?: WGS84) }
+            routeFiles.forEach { add(it.envelope.crs ?: WGS84) }
+        }
         return ImportPreview(
             tripCount = tripFiles.size,
             routeCount = routeFiles.size,
@@ -114,13 +117,32 @@ class ImportEngine(private val sink: ImportSink) {
         val total = files.size
         var done = 0
 
+        // 解析失败与整包拒收也必须进入执行报告，不能只在预览里显示。
+        for (f in files.filterIsInstance<ParsedFile.Invalid>()) {
+            onProgress(done, total)
+            done++
+            items.add(ItemResult(f.name, ItemResult.Status.FAILED, f.code, f.arg))
+        }
+
         // 计划线路先行（trip 可能内嵌 plannedRoute，导入后回填 plannedRouteId）
         for (f in files.filterIsInstance<ParsedFile.RouteFile>()) {
             onProgress(done, total)
             done++
             val effective = decisions[f.name] ?: policy
             try {
-                val bundle = toRouteBundle(f.envelope)
+                val routeCrs = f.envelope.crs
+                if (routeCrs == null) {
+                    warnings.add(ImportWarning(code = ImportWarningCode.CRS_MISSING, fileName = f.name))
+                } else if (normalizeCrs(routeCrs) == null) {
+                    warnings.add(
+                        ImportWarning(
+                            code = ImportWarningCode.CRS_UNSUPPORTED,
+                            fileName = f.name,
+                            args = listOf(routeCrs),
+                        )
+                    )
+                }
+                var bundle = toRouteBundle(f.envelope)
                 val exists = bundle.route.id.let { sink.existingRouteIds(listOf(it)).isNotEmpty() }
                 when {
                     exists && effective == ConflictPolicy.SKIP ->
@@ -131,6 +153,11 @@ class ImportEngine(private val sink: ImportSink) {
                         items.add(
                             ItemResult(f.name, ItemResult.Status.SKIPPED, ImportReasonCode.ROUTE_CONFLICT_WAIT)
                         )
+                    exists && effective == ConflictPolicy.DUPLICATE -> {
+                        bundle = bundle.reid()
+                        sink.putPlannedRoute(bundle, overwrite = false)
+                        items.add(ItemResult(f.name, ItemResult.Status.IMPORTED))
+                    }
                     else -> {
                         sink.putPlannedRoute(bundle, overwrite = exists && effective == ConflictPolicy.OVERWRITE)
                         items.add(ItemResult(f.name, ItemResult.Status.IMPORTED))
@@ -231,9 +258,6 @@ class ImportEngine(private val sink: ImportSink) {
                 logImportFailure(t)
                 items.add(ItemResult(f.name, ItemResult.Status.FAILED, ImportReasonCode.IMPORT_FAILED))
             }
-        }
-        for (f in files.filterIsInstance<ParsedFile.Invalid>()) {
-            items.add(ItemResult(f.name, ItemResult.Status.FAILED, f.code, f.arg))
         }
         onProgress(total, total)
         return ImportReport(
@@ -488,7 +512,7 @@ class ImportEngine(private val sink: ImportSink) {
                 Timber.w("导入：trip 内嵌计划线路没有 id ⇒ 不建立关联（避免悬空引用）tripId=%s", t.id)
                 null
             } else {
-                toRouteBundle(PlannedRouteEnvelope(plannedRoute = routeJson))
+                toRouteBundle(PlannedRouteEnvelope(plannedRoute = routeJson), fallbackCrs = t.crs)
             }
         }
         return TripBundle(
@@ -543,8 +567,17 @@ class ImportEngine(private val sink: ImportSink) {
         )
     }
 
-    internal fun toRouteBundle(envelope: PlannedRouteEnvelope): PlannedRouteBundle {
+    internal fun toRouteBundle(
+        envelope: PlannedRouteEnvelope,
+        fallbackCrs: String? = null,
+    ): PlannedRouteBundle {
         val r = envelope.plannedRoute
+        val effectiveCrs = normalizeCrs(envelope.crs) ?: normalizeCrs(fallbackCrs) ?: WGS84
+        val convert = if (effectiveCrs == WGS84) {
+            { lat: Double, lng: Double -> CoordinateConverter.wgs84ToGcj02(lat, lng) }
+        } else {
+            { lat: Double, lng: Double -> lat to lng }
+        }
         val routeId = r.id ?: UUID.randomUUID().toString()
         val route = com.gohiking.core.database.entity.PlannedRouteEntity(
             id = routeId,
@@ -567,18 +600,22 @@ class ImportEngine(private val sink: ImportSink) {
                 descentM = leg.descentM,
                 estimatedMin = leg.estimatedMin,
                 difficulty = leg.difficulty,
-                polylineJson = IoCodecs.encodePolyline(leg.polyline.map { it[0] to it[1] }),
+                polylineJson = IoCodecs.encodePolyline(leg.polyline.map { point ->
+                    val (lat, lng) = convert(point[0], point[1])
+                    lat to lng
+                }),
             )
         }
-        val waypointEntities = r.legs.flatMap { leg ->
-            val legId = legEntities.firstOrNull { it.legType == leg.legType }?.id ?: return@flatMap emptyList()
+        val waypointEntities = r.legs.flatMapIndexed { legIndex, leg ->
+            val legId = legEntities[legIndex].id
             leg.waypoints.map { wp ->
+                val (lat, lng) = convert(wp.lat, wp.lng)
                 com.gohiking.core.database.entity.PlannedWaypointEntity(
                     id = UUID.randomUUID().toString(),
                     legId = legId,
                     orderIndex = wp.order,
-                    latitude = wp.lat,
-                    longitude = wp.lng,
+                    latitude = lat,
+                    longitude = lng,
                     name = wp.name,
                     source = wp.source ?: "MANUAL",
                 )

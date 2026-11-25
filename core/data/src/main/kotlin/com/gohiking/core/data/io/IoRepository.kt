@@ -306,11 +306,10 @@ class IoRepository @Inject constructor(
         destDir: File,
     ): Map<String, String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val restored = mutableMapOf<String, String>()
-        val sink = RoomImportSink(db)
         for ((name, bytes) in sources) {
             if (!name.endsWith(".zip", ignoreCase = true)) continue
             try {
-                restored.putAll(sink.extractMediaTo(destDir, ByteArrayInputStream(bytes)))
+                restored.putAll(extractVerifiedMedia(bytes, destDir))
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 // 媒体还原是 best-effort：失败时引用仍保留（见 ImportEngine 的 uri 兜底），不崩溃
@@ -474,6 +473,12 @@ internal suspend fun emitTripBatch(
     return items.size
 }
 
+internal fun extractVerifiedMedia(zipBytes: ByteArray, destDir: File): Map<String, String> {
+    val contents = BackupReader.read(ByteArrayInputStream(zipBytes))
+    if (contents.fatalReason != null) return emptyMap()
+    return BackupBuilder.extractMedia(ByteArrayInputStream(zipBytes), destDir)
+}
+
 /** [IoRepository.parseImportSources] 与 [parseSharedPayloads] 共用的同步解析核心。 */
 private fun parseSourcesBlocking(sources: List<Pair<String, ByteArray>>): IoRepository.ImportSources {
     val files = mutableListOf<ParsedFile>()
@@ -481,9 +486,13 @@ private fun parseSourcesBlocking(sources: List<Pair<String, ByteArray>>): IoRepo
     for ((name, bytes) in sources) {
         if (name.endsWith(".zip", ignoreCase = true)) {
             val contents = BackupReader.read(ByteArrayInputStream(bytes))
-            files += contents.trips
-            files += contents.routes
-            files += contents.invalid
+            if (contents.fatalReason != null) {
+                files += ParsedFile.Invalid(name, contents.fatalReason)
+            } else {
+                files += contents.trips
+                files += contents.routes
+                files += contents.invalid
+            }
             warnings += contents.warnings.map { w -> w.copy(fileName = w.fileName ?: name) }
         } else {
             files += IoParser.parse(name, bytes)

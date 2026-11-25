@@ -31,6 +31,8 @@ enum class ImportReasonCode {
     SCHEMA_UNKNOWN,
     PARSE_FAILED,
     CHECKSUM_MISMATCH,
+    CHECKSUM_UNVERIFIED,
+    BACKUP_LIMIT,
     UNSAFE_ENTRY,
 }
 

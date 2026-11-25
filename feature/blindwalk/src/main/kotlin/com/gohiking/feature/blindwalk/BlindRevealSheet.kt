@@ -88,6 +88,8 @@ fun BlindRevealSheet(
     plannedRouteDao: PlannedRouteDao,
     onAgain: () -> Unit,
     onFinish: () -> Unit,
+    busy: Boolean = false,
+    saveFailed: Boolean = false,
     /** 规划折线（GCJ-02，行进方向）；存线路时与起点/目标点拼成完整折线 */
     planPathPoints: List<LatLngValue> = emptyList(),
     /** 起点坐标（GCJ-02） */
@@ -194,11 +196,20 @@ fun BlindRevealSheet(
 
             Spacer(Modifier.height(16.dp))
 
+            if (saveFailed) {
+                Text(
+                    text = stringResource(CoreR.string.rec_save_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = onAgain, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onAgain, enabled = !busy, modifier = Modifier.weight(1f)) {
                     Text(stringResource(CoreR.string.blind_reveal_again))
                 }
-                Button(onClick = onFinish, modifier = Modifier.weight(1f)) {
+                Button(onClick = onFinish, enabled = !busy, modifier = Modifier.weight(1f)) {
                     Text(stringResource(CoreR.string.blind_reveal_finish))
                 }
             }
@@ -227,7 +238,7 @@ fun BlindRevealSheet(
                         planFailed = !ok
                     }
                 },
-                enabled = !planSaved,
+                enabled = !planSaved && !busy,
             ) {
                 Text(
                     stringResource(

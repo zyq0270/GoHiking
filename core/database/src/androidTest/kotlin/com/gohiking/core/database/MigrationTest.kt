@@ -33,6 +33,48 @@ class MigrationTest {
 
     private val dbName = "migration-test.db"
 
+    /** MIGRATION_1_2：高程与难度改可空时，计划线路、腿和途经点均不得被外键级联删除。 */
+    @Test
+    fun migrate1to2_plannedRouteHierarchyKeepsData() {
+        helper.createDatabase(dbName, 1).apply {
+            execSQL("PRAGMA foreign_keys=ON")
+            execSQL(
+                "INSERT INTO planned_route (id, name, note, source, createdAt, totalDistanceM, " +
+                    "totalAscentM, totalDescentM) VALUES ('r1','旧线路','备注','MANUAL',1000,5000.0,300.0,280.0)",
+            )
+            execSQL(
+                "INSERT INTO planned_leg (id, plannedRouteId, legType, distanceM, ascentM, descentM, " +
+                    "estimatedMin, difficulty, polylineJson) " +
+                    "VALUES ('l1','r1','OUTBOUND',2500.0,180.0,160.0,45,'MODERATE','[[39.9,116.4]]')",
+            )
+            execSQL(
+                "INSERT INTO planned_waypoint (id, legId, orderIndex, latitude, longitude, name, source) " +
+                    "VALUES ('w1','l1',0,39.9,116.4,'山口','MANUAL')",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 2, true, MIGRATION_1_2)
+
+        db.query("SELECT COUNT(*) FROM planned_route").use { c ->
+            c.moveToFirst()
+            assertEquals(1, c.getInt(0))
+        }
+        db.query("SELECT plannedRouteId, ascentM, descentM, difficulty FROM planned_leg").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("r1", c.getString(0))
+            assertEquals(180.0, c.getDouble(1), 0.0)
+            assertEquals(160.0, c.getDouble(2), 0.0)
+            assertEquals("MODERATE", c.getString(3))
+        }
+        db.query("SELECT legId, name FROM planned_waypoint").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("l1", c.getString(0))
+            assertEquals("山口", c.getString(1))
+        }
+        db.close()
+    }
+
     /** MIGRATION_3_4：trip 加 walkType 列 + 建 blind_walk 表 */
     @Test
     fun migrate3to4_existingTripsKeepData() {

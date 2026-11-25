@@ -137,6 +137,7 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-runtime-saveable = { group = "androidx.compose.runtime", name = "runtime-saveable" }
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
@@ -2827,11 +2828,11 @@ build/
 
 | 项 | 内容 |
 | --- | --- |
-| 触发 | `assembleRelease` 的 `finalizedBy` → **出包后自动跑**；CI 走同一条 `assembleRelease`，无需额外配置 |
-| 校验① | APK 内 `assets/` 条目总数 **≥ 170**（正常包 172 条 = 高德 170 + 本 App 自产 2） |
+| 触发 | `assembleRelease` 与 `bundleRelease` 的 `finalizedBy` → **出包后自动跑**；CI 走同一条 `assembleRelease`，无需额外配置 |
+| 校验① | release APK / AAB 内 `assets/` 条目总数 **≥ 170**（正常包 172 条 = 高德 170 + 本 App 自产 2） |
 | 校验② | 高德**锚点条目**必须在场：`assets/ae/res.zip`（离线底图）、`assets/amap_sdk_shaders/texture.glsl`（3D 着色器）、`assets/arrow/arrow_line_inner.png`（导航箭头）、`assets/map_assets/bktile.data`（瓦片索引）、`assets/map_assets/3d_sky_day.data`（3D 天空盒），且 `assets/map_assets/VM3DRes/`、`assets/map_custom/particle/`、`assets/icons_assets/` 三个目录各至少 1 条 |
 | 失败动作 | **构建失败**（`GradleException`），并打印缺哪些条目 + 「装到手机上所有页面的地图会白屏，禁止出包」+ 排查指引 |
-| 手动用法 | `./gradlew :app:verifyReleaseAssets`（校验 `outputs/apk/release/` 下所有 APK）；`-PverifyApk=<路径>` 校验指定 APK |
+| 手动用法 | `./gradlew :app:verifyReleaseAssets`（校验 `outputs/apk/release/` 下所有 APK 与 `outputs/bundle/release/` 下所有 AAB）；`-PverifyApk=<路径>` 校验指定 APK / AAB |
 | **双向验证** | ✅ 好包通过（`assets 172 条（≥ 170），高德锚点齐全`）；✅ **事故那个坏包被拦下**（报「缺少必需条目 assets/ae/res.zip, … / assets 仅 2 条（应 ≥ 170 条）」） |
 
 **教训（比结论本身更重要）**：

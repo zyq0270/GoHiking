@@ -115,28 +115,42 @@ object BackupBuilder {
             } catch (t: Throwable) {
                 null
             } ?: return false
-            input.use { inp ->
+            val spool = File.createTempFile("gohiking-media", ".tmp")
+            try {
+                input.use { inp ->
+                    FileOutputStream(spool).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var written = 0L
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            if (n.toLong() > mediaBytesLimit - written) return false
+                            out.write(buf, 0, n)
+                            written += n
+                        }
+                    }
+                }
                 zip.putNextEntry(ZipEntry(entry.entryName))
                 val md = if (digest != null) MessageDigest.getInstance("SHA-256") else null
-                val buf = ByteArray(64 * 1024)
-                var written = 0L
-                while (true) {
-                    val n = inp.read(buf)
-                    if (n < 0) break
-                    val remaining = mediaBytesLimit - written
-                    if (remaining <= 0) break
-                    val take = minOf(n.toLong(), remaining).toInt()
-                    zip.write(buf, 0, take)
-                    md?.update(buf, 0, take)
-                    written += take
-                    if (take < n) break // 触顶截断，绝不超上限
+                spool.inputStream().use { inp ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        zip.write(buf, 0, n)
+                        md?.update(buf, 0, n)
+                    }
                 }
                 zip.closeEntry()
                 md?.let {
                     checksums[entry.entryName] = it.digest().joinToString("") { b -> "%02x".format(b) }
                 }
+                return true
+            } catch (t: Throwable) {
+                return false
+            } finally {
+                spool.delete()
             }
-            return true
         }
 
         // 条目顺序：manifest 最后写（checksums 已收齐）
@@ -220,10 +234,12 @@ object BackupBuilder {
         zipInput: InputStream,
         destDir: File,
         maxBytesPerFile: Long = MAX_MEDIA_FILE_BYTES,
+        maxTotalBytes: Long = BackupReader.MAX_TOTAL_BYTES,
     ): Map<String, String> {
         if (!destDir.isDirectory && !destDir.mkdirs()) return emptyMap()
         val restored = mutableMapOf<String, String>()
         val buf = ByteArray(64 * 1024)
+        var totalBytes = 0L
         val zip = ZipInputStream(zipInput.buffered())
         try {
             while (true) {
@@ -239,17 +255,25 @@ object BackupBuilder {
                     if (mediaId.isNotBlank() && !simple.contains('/') && !simple.contains('\\') && inRoot) {
                         var written = 0L
                         var overflow = false
-                        FileOutputStream(target).use { out ->
-                            while (true) {
-                                val n = zip.read(buf)
-                                if (n < 0) break
-                                if (written + n > maxBytesPerFile) {
-                                    overflow = true
-                                    break
+                        try {
+                            FileOutputStream(target).use { out ->
+                                while (true) {
+                                    val n = zip.read(buf)
+                                    if (n < 0) break
+                                    if (n.toLong() > maxTotalBytes - totalBytes ||
+                                        written > maxBytesPerFile - n
+                                    ) {
+                                        overflow = true
+                                        break
+                                    }
+                                    out.write(buf, 0, n)
+                                    written += n
+                                    totalBytes += n
                                 }
-                                out.write(buf, 0, n)
-                                written += n
                             }
+                        } catch (t: java.io.IOException) {
+                            target.delete()
+                            throw t
                         }
                         if (overflow) target.delete()
                         else restored[mediaId] = target.toURI().toString()
@@ -334,6 +358,7 @@ object BackupReader {
     /** F-IO-61：解压后总大小 2 GB / 条目数 10000 上限 */
     const val MAX_TOTAL_BYTES: Long = 2L * 1024 * 1024 * 1024
     const val MAX_ENTRIES: Int = 10_000
+    const val MAX_JSON_ENTRY_BYTES: Long = 64L * 1024 * 1024
 
     data class Contents(
         val manifest: BackupManifest?,
@@ -343,11 +368,24 @@ object BackupReader {
         val settingsJson: String?,
         val mediaFileNames: List<String>,
         val warnings: List<ImportWarning>,
+        val fatalReason: ImportReasonCode? = null,
     )
 
     /** 读取并解析备份包：ZIP Slip/Bomb 防护 + manifest 校验和核验 + counts 比对（F-IO-25/60/61/62） */
     fun read(input: InputStream): Contents {
         val raw = collectEntries(input)
+        raw.aborted?.let { code ->
+            return Contents(
+                manifest = null,
+                trips = emptyList(),
+                routes = emptyList(),
+                invalid = listOf(ParsedFile.Invalid(MANIFEST_ENTRY, ImportReasonCode.BACKUP_LIMIT, code.name)),
+                settingsJson = null,
+                mediaFileNames = emptyList(),
+                warnings = raw.warnings,
+                fatalReason = ImportReasonCode.BACKUP_LIMIT,
+            )
+        }
         val manifest = raw.manifest
         val mismatched = mutableSetOf<String>()
         val unverified = mutableListOf<String>()
@@ -373,6 +411,42 @@ object BackupReader {
                 }
                 if (!actual.equals(expected, ignoreCase = true)) mismatched.add(name)
             }
+        }
+        val checksummedNames = raw.entries.keys + raw.extraBytes.keys + raw.mediaDigests.keys
+        val undeclaredChecksums = manifest?.takeIf { it.options.checksumsIncluded }
+            ?.checksums?.keys?.let { declared -> checksummedNames.filterNot { it in declared } }
+            .orEmpty()
+        val checksumMetadataInvalid = manifest != null && manifest.options.checksumsIncluded &&
+            (manifest.checksumAlgorithm != "SHA-256" || manifest.checksums.isEmpty() ||
+                undeclaredChecksums.isNotEmpty())
+        if (checksumMetadataInvalid) {
+            return Contents(
+                manifest = manifest,
+                trips = emptyList(),
+                routes = emptyList(),
+                invalid = listOf(
+                    ParsedFile.Invalid(MANIFEST_ENTRY, ImportReasonCode.CHECKSUM_UNVERIFIED)
+                ),
+                settingsJson = null,
+                mediaFileNames = emptyList(),
+                warnings = raw.warnings,
+                fatalReason = ImportReasonCode.CHECKSUM_UNVERIFIED,
+            )
+        }
+        val mismatchedMedia = raw.mediaDigests.keys.filter { it in mismatched }
+        if (mismatchedMedia.isNotEmpty()) {
+            return Contents(
+                manifest = manifest,
+                trips = emptyList(),
+                routes = emptyList(),
+                invalid = mismatchedMedia.map {
+                    ParsedFile.Invalid(it, ImportReasonCode.CHECKSUM_MISMATCH)
+                },
+                settingsJson = null,
+                mediaFileNames = emptyList(),
+                warnings = raw.warnings,
+                fatalReason = ImportReasonCode.CHECKSUM_MISMATCH,
+            )
         }
         val trips = mutableListOf<ParsedFile.TripFile>()
         val routes = mutableListOf<ParsedFile.RouteFile>()
@@ -448,6 +522,7 @@ object BackupReader {
          * 让 manifest 为媒体条目登记的校验和在导入侧也真能核验。
          */
         val mediaDigests: Map<String, String> = emptyMap(),
+        val aborted: ImportWarningCode? = null,
     )
 
     private fun collectEntries(input: InputStream): RawEntries {
@@ -461,6 +536,7 @@ object BackupReader {
         var settingsJson: String? = null
         var totalBytes = 0L
         var entryCount = 0
+        var aborted: ImportWarningCode? = null
 
         // Kotlin 2.1 不允许在 inline lambda（use）里 break/continue → 手动管理关闭
         val zip = ZipInputStream(input.buffered())
@@ -475,6 +551,7 @@ object BackupReader {
                             args = listOf(MAX_ENTRIES.toString()),
                         )
                     )
+                    aborted = ImportWarningCode.ENTRY_LIMIT
                     break
                 }
                 val name = entry.name
@@ -514,6 +591,7 @@ object BackupReader {
                     }
                     if (hitLimit) {
                         warnings.add(ImportWarning(code = ImportWarningCode.SIZE_LIMIT))
+                        aborted = ImportWarningCode.SIZE_LIMIT
                         break
                     }
                     mediaDigests[name] = md.digest().joinToString("") { b -> "%02x".format(b) }
@@ -524,6 +602,7 @@ object BackupReader {
                 val buf = ByteArrayOutputStream()
                 val chunk = ByteArray(64 * 1024)
                 var overflow = false
+                var entryTooLarge = false
                 while (true) {
                     val n = zip.read(chunk)
                     if (n < 0) break
@@ -532,11 +611,23 @@ object BackupReader {
                         overflow = true
                         break
                     }
-                    buf.write(chunk, 0, n)
+                    if (buf.size().toLong() + n > MAX_JSON_ENTRY_BYTES) {
+                        entryTooLarge = true
+                    } else {
+                        buf.write(chunk, 0, n)
+                    }
                 }
                 if (overflow) {
                     warnings.add(ImportWarning(code = ImportWarningCode.SIZE_LIMIT))
+                    aborted = ImportWarningCode.SIZE_LIMIT
                     break
+                }
+                if (entryTooLarge) {
+                    invalid.add(
+                        ParsedFile.Invalid(name, ImportReasonCode.PARSE_FAILED, "ENTRY_SIZE_LIMIT")
+                    )
+                    zip.closeEntry()
+                    continue
                 }
                 val bytes = buf.toByteArray()
                 when {
@@ -566,7 +657,17 @@ object BackupReader {
         } finally {
             zip.close()
         }
-        return RawEntries(manifest, entries, settingsJson, mediaNames, invalid, warnings, extraBytes, mediaDigests)
+        return RawEntries(
+            manifest = manifest,
+            entries = entries,
+            settingsJson = settingsJson,
+            mediaNames = mediaNames,
+            invalid = invalid,
+            warnings = warnings,
+            extraBytes = extraBytes,
+            mediaDigests = mediaDigests,
+            aborted = aborted,
+        )
     }
 
     private fun sha256(bytes: ByteArray): String =

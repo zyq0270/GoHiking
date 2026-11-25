@@ -1010,7 +1010,14 @@ class HealthRepositoryImpl @Inject constructor(
     private suspend fun armMeasurements(opened: DeviceSession) {
         val capabilities = opened.device.capabilities
         MeasurementArmingPolicy.targets(capabilities).forEach { capability ->
-            val started = runCatching { opened.startMeasurement(capability) }.getOrDefault(false)
+            val started = try {
+                opened.startMeasurement(capability)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Timber.w(t, "开启 %s 测量异常", capability)
+                false
+            }
             if (started) {
                 Timber.i("已开启 %s 测量", capability)
             } else {
@@ -1018,7 +1025,13 @@ class HealthRepositoryImpl @Inject constructor(
             }
         }
         if (MeasurementArmingPolicy.shouldRefreshBattery(capabilities)) {
-            runCatching { opened.startMeasurement(HealthCapability.BATTERY) }
+            try {
+                opened.startMeasurement(HealthCapability.BATTERY)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Timber.w(t, "开启电量测量异常")
+            }
         }
     }
 

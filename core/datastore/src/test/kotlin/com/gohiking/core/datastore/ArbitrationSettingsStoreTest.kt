@@ -4,7 +4,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,6 +142,23 @@ class ArbitrationSettingsStoreTest {
         assertNull(ArbitrationSettingsKeys.parse("arbitration_heart_rate_sport_unknown"))
         assertNull(ArbitrationSettingsKeys.parse("arbitration_heart_rate"))
         assertFalse(ArbitrationSettingsKeys.parse("arbitration_heart_rate_sport_granularity") == null)
+    }
+
+    @Test
+    fun `并发逐字段更新不会互相覆盖`() = runTest {
+        val repo = repository(backgroundScope)
+        coroutineScope {
+            launch {
+                repo.updateArbitrationEntry(METRIC, SCENARIO) { it.copy(strategy = "FALLBACK") }
+            }
+            launch {
+                repo.updateArbitrationEntry(METRIC, SCENARIO) { it.copy(granularity = "THIRTY_MINUTES") }
+            }
+        }
+
+        val entry = repo.settings.first().arbitration.entryOf(METRIC, SCENARIO)
+        assertEquals("FALLBACK", entry?.strategy)
+        assertEquals("THIRTY_MINUTES", entry?.granularity)
     }
 
     // ------------------------------------------------------------------ 辅助

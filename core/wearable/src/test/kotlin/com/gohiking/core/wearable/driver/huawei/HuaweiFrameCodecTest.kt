@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -145,6 +146,49 @@ class HuaweiFrameCodecTest {
     }
 
     @Test
+    fun `空字节块既不抛异常也不破坏半帧缓冲`() {
+        val reader = HuaweiFrameReader()
+        assertTrue(reader.push(ByteArray(0)).isEmpty())
+        assertEquals(0, reader.pendingBytes)
+
+        val raw = hex(TX_0101)
+        assertTrue(reader.push(raw.copyOfRange(0, 7)).isEmpty())
+        assertTrue(reader.push(ByteArray(0)).isEmpty())
+        assertEquals(7, reader.pendingBytes)
+
+        val frames = reader.push(raw.copyOfRange(7, raw.size))
+        assertEquals(1, frames.size)
+        assertEquals(0x0101, assertNotNull(HuaweiFrameCodec.decode(frames.first())).command)
+    }
+
+    @Test
+    fun `出站 payload 达到 16 位长度上限时可原样解码`() {
+        val payload = ByteArray(HuaweiFrameCodec.MAX_PAYLOAD_BYTES)
+        payload[0] = 0x01
+        payload[1] = 0x01
+
+        val raw = HuaweiFrameCodec.encodeRaw(payload, HuaweiFrameControl.SINGLE)
+        assertEquals(0xFFFF, ((raw[1].toInt() and 0xFF) shl 8) or (raw[2].toInt() and 0xFF))
+        assertArrayEquals(payload, assertNotNull(HuaweiFrameCodec.decode(raw)).payload)
+    }
+
+    @Test
+    fun `出站 payload 超过 16 位长度上限时拒绝编码`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            HuaweiFrameCodec.encodeRaw(
+                ByteArray(HuaweiFrameCodec.MAX_PAYLOAD_BYTES + 1),
+                HuaweiFrameControl.SINGLE,
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HuaweiFrameCodec.encode(
+                0x0101,
+                ByteArray(HuaweiFrameCodec.MAX_PAYLOAD_BYTES - 1),
+            )
+        }
+    }
+
+    @Test
     fun `分片能重组回一个逻辑帧`() {
         // 逻辑 payload = 命令字 + TLV；分片时每片首字节是片序号
         val logical = hex(TX_0101).copyOfRange(
@@ -167,7 +211,47 @@ class HuaweiFrameCodecTest {
     }
 
     @Test
-    fun `重组超过上限时丢弃`() {
+    fun `没有 FIRST 的 MIDDLE 和 LAST 不能拼成逻辑帧`() {
+        val reassembler = HuaweiFrameReassembler()
+
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.MIDDLE, byteArrayOf(0x0A, 0x02, 0x33))))
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x44))))
+        assertEquals(0, reassembler.pendingFragments)
+
+        val valid = reassembler.accept(fragment(HuaweiFrameControl.FIRST, byteArrayOf(0x0A, 0x03)))
+        assertNull(valid)
+        assertEquals(0x0A03, requireNotNull(
+            reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x55))),
+        ).command)
+    }
+
+    @Test
+    fun `SINGLE 会清掉上一组残留分片`() {
+        val reassembler = HuaweiFrameReassembler(maxBytes = 8)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.FIRST, byteArrayOf(0x0A, 0x02, 0x33))))
+        assertEquals(1, reassembler.pendingFragments)
+
+        val single = HuaweiFrame(0x0A01, byteArrayOf(0x0A, 0x01), HuaweiFrameControl.SINGLE)
+        assertEquals(single, reassembler.accept(single))
+        assertEquals(0, reassembler.pendingFragments)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x44))))
+    }
+
+    @Test
+    fun `新 FIRST 会替换上一组尚未结束的分片`() {
+        val reassembler = HuaweiFrameReassembler(maxBytes = 8)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.FIRST, byteArrayOf(0x0A, 0x02, 0x33))))
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.FIRST, byteArrayOf(0x0A, 0x03, 0x44))))
+
+        val merged = requireNotNull(
+            reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x55))),
+        )
+        assertEquals(0x0A03, merged.command)
+        assertArrayEquals(byteArrayOf(0x0A, 0x03, 0x44, 0x55), merged.payload)
+    }
+
+    @Test
+    fun `重组超过上限时立即丢弃整组`() {
         val reassembler = HuaweiFrameReassembler(maxBytes = 8)
         val first = HuaweiFrameCodec.encodeRaw(
             ByteArray(10) { 0x41 },
@@ -175,7 +259,36 @@ class HuaweiFrameCodecTest {
         )
 
         assertNull(reassembler.accept(assertNotNull(HuaweiFrameCodec.decode(first))))
+        assertEquals(0, reassembler.pendingFragments)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x42))))
     }
+
+    @Test
+    fun `多片累计超过上限时也立即丢弃`() {
+        val reassembler = HuaweiFrameReassembler(maxBytes = 8)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.FIRST, ByteArray(5) { 0x41 })))
+        assertEquals(1, reassembler.pendingFragments)
+
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.MIDDLE, ByteArray(4) { 0x42 })))
+        assertEquals(0, reassembler.pendingFragments)
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.LAST, byteArrayOf(0x43))))
+    }
+
+    @Test
+    fun `重组恰好达到上限时仍然有效`() {
+        val reassembler = HuaweiFrameReassembler(maxBytes = 8)
+        val expected = ByteArray(8) { (it + 1).toByte() }
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.FIRST, expected.copyOfRange(0, 5))))
+        assertNull(reassembler.accept(fragment(HuaweiFrameControl.MIDDLE, expected.copyOfRange(5, 7))))
+
+        val merged = requireNotNull(
+            reassembler.accept(fragment(HuaweiFrameControl.LAST, expected.copyOfRange(7, 8))),
+        )
+        assertArrayEquals(expected, merged.payload)
+    }
+
+    private fun fragment(control: HuaweiFrameControl, data: ByteArray): HuaweiFrame =
+        HuaweiFrame(command = 0, payload = byteArrayOf(0) + data, control = control)
 
     /** 断言：帧里带的 CRC 与我们算出来的一致（**独立于 decode**）。 */
     private fun assertCrcMatches(rawHex: String) {

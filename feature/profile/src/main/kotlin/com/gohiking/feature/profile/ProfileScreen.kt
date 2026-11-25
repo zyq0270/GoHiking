@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gohiking.core.datastore.MAX_NICKNAME_LENGTH
 import com.gohiking.core.resources.R as CoreR
+import kotlinx.coroutines.launch
 
 /**
  * 个人信息页（P-21，DEV §5.2）。
@@ -80,6 +83,7 @@ fun ProfileScreen(
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(false) }
 
     Column(
@@ -157,31 +161,68 @@ fun ProfileScreen(
 
         // ---- 累计统计（2×2）----
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard(
-                value = state.tripCount.toString(),
-                label = stringResource(CoreR.string.prof_stat_trips),
-                modifier = Modifier.weight(1f),
-            )
-            StatCard(
-                value = state.totalDistanceText,
-                label = stringResource(CoreR.string.prof_stat_distance),
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StatCard(
-                // ⚠ null = 无可信数据 ⇒ 显示占位符（不渲染成 0 m）
-                value = state.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
-                label = stringResource(CoreR.string.prof_stat_ascent),
-                modifier = Modifier.weight(1f),
-            )
-            StatCard(
-                value = state.totalDurationText,
-                label = stringResource(CoreR.string.prof_stat_duration),
-                modifier = Modifier.weight(1f),
-            )
+        when {
+            state.loading -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            state.loadFailed -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = stringResource(CoreR.string.error_generic),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = viewModel::retryLoad) {
+                        Text(stringResource(CoreR.string.common_action_retry))
+                    }
+                }
+            }
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard(
+                        value = state.tripCount.toString(),
+                        label = stringResource(CoreR.string.prof_stat_trips),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatCard(
+                        value = state.totalDistanceText,
+                        label = stringResource(CoreR.string.prof_stat_distance),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard(
+                        value = state.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
+                        label = stringResource(CoreR.string.prof_stat_ascent),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatCard(
+                        value = state.totalDurationText,
+                        label = stringResource(CoreR.string.prof_stat_duration),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (state.tripCount == 0) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(CoreR.string.prof_empty_stats),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
 
         // v0.7.0 换机备份弱提示：数据仅存本机，点击立即触发全量 ZIP 备份（app 壳层接线）。
@@ -194,17 +235,6 @@ fun ProfileScreen(
                 .clickable { onBackupNow() }
                 .padding(vertical = 10.dp),
         )
-
-        if (state.tripCount == 0) {
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = stringResource(CoreR.string.prof_empty_stats),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
 
         // ---- 入口区（P-14 设置 / P-15 关于）----
         Spacer(Modifier.height(20.dp))
@@ -266,10 +296,13 @@ fun ProfileScreen(
     if (editing) {
         NicknameDialog(
             current = state.nickname,
+            saving = state.nicknameSaving,
+            saveFailed = state.nicknameSaveFailed,
             onDismiss = { editing = false },
             onConfirm = { value ->
-                viewModel.setNickname(value)
-                editing = false
+                scope.launch {
+                    if (viewModel.setNickname(value)) editing = false
+                }
             },
         )
     }
@@ -317,39 +350,57 @@ private fun StatCard(
 @Composable
 private fun NicknameDialog(
     current: String,
+    saving: Boolean,
+    saveFailed: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ): Unit {
     var text by remember { mutableStateOf(current.take(MAX_NICKNAME_LENGTH)) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(CoreR.string.prof_edit_nickname)) },
         text = {
             OutlinedTextField(
                 value = text,
-                // ⚠ 输入时就限长（F-PROF-01）：仓储落库前也会截断，但那是**静默截断** ——
-                // 用户以为存了 30 字、结果只剩 24 字。输入层就挡住，并显示字数。
                 onValueChange = { text = it.take(MAX_NICKNAME_LENGTH) },
                 singleLine = true,
+                enabled = !saving,
+                isError = saveFailed,
                 label = { Text(stringResource(CoreR.string.prof_nickname_label)) },
                 supportingText = {
-                    Text(
-                        stringResource(
-                            CoreR.string.prof_nickname_counter,
-                            text.length,
-                            MAX_NICKNAME_LENGTH,
-                        ),
-                    )
+                    Column {
+                        Text(
+                            stringResource(
+                                CoreR.string.prof_nickname_counter,
+                                text.length,
+                                MAX_NICKNAME_LENGTH,
+                            ),
+                        )
+                        if (saveFailed) {
+                            Text(
+                                text = stringResource(CoreR.string.rec_save_failed),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 },
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(text) }) {
-                Text(stringResource(CoreR.string.common_action_save))
+            Button(onClick = { onConfirm(text) }, enabled = !saving) {
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(stringResource(CoreR.string.common_action_save))
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text(stringResource(CoreR.string.common_action_cancel))
             }
         },

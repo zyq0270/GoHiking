@@ -9,6 +9,8 @@ import com.gohiking.core.location.geo.RouteFollower
 import com.gohiking.core.model.BlindTarget
 import com.gohiking.core.model.LatLngValue
 import com.gohiking.core.model.RouteTurn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 记录会话状态（DEV §6.1）。RECORDING / PAUSED / FINISHED 对应 DEV 冻结决策 13；
@@ -87,6 +89,23 @@ sealed interface SessionState {
     data class Finished(val draft: TripDraft) : SessionState
 }
 
+/** 保存事务成功后的真实回执；Root 据此在后台错过 Finished 态时也能正确路由。 */
+data class RecordingSaveReceipt(val sequence: Long, val tripId: String)
+
+/**
+ * stop / save / discard 共用的终态串行门；start 用非阻塞方式先占同一把锁，
+ * 避免新会话与尚未完成的终态事务互相覆盖。单独抽出以便 JVM 测试并发语义。
+ */
+internal class SessionTerminalGate {
+    private val mutex = Mutex()
+
+    suspend fun <T> runTerminal(block: suspend () -> T): T = mutex.withLock { block() }
+
+    fun tryStart(): Boolean = mutex.tryLock()
+
+    fun finishStart() = mutex.unlock()
+}
+
 /**
  * 记录 / 恢复相关的可纯测判定逻辑（**零 Android 依赖**，供 JVM 单测直接调用）。
  *
@@ -99,6 +118,16 @@ object RecordingRules {
 
     /** 低电量 / 省电采样间隔（ms；PRD 6.3.7） */
     const val SAMPLE_INTERVAL_POWER_SAVE_MS = 3_000L
+
+    /** 已结束的草稿必须先保存或丢弃，不能启动新会话时静默覆盖。 */
+    fun canStart(state: SessionState): Boolean = state is SessionState.Idle
+
+    /** 保存 / 丢弃只允许作用于当前 Finished 草稿，防止过期回调误删新会话数据。 */
+    fun isCurrentFinishedDraft(state: SessionState, draft: TripDraft): Boolean =
+        (state as? SessionState.Finished)?.draft?.trip?.id == draft.trip.id
+
+    /** 揭晓完成以真实草稿字段为准，供 Activity 重建后恢复揭晓面板。 */
+    fun isRevealedBlindDraft(draft: TripDraft?): Boolean = draft?.blindWalk?.revealedAt != null
 
     /**
      * 提醒总开关判定（F-ALERT-04/05）：合并「设置 masterEnabled」与「会话级开关」。

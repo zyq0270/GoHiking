@@ -176,16 +176,17 @@ kotlin {
 //   ② 高德特有的**锚点条目**必须在场（每个锚点对应一类不可替代的资源）。
 //
 // 用法：
-//   ./gradlew :app:verifyReleaseAssets                     → 校验 outputs/apk/release/ 下所有 APK
-//   ./gradlew :app:verifyReleaseAssets -PverifyApk=<路径>  → 校验指定 APK
-//   （`assembleRelease` 通过 finalizedBy 自动带上它，CI 无需额外配置）
+//   ./gradlew :app:verifyReleaseAssets                     → 校验 release APK 与 AAB
+//   ./gradlew :app:verifyReleaseAssets -PverifyApk=<路径>  → 校验指定 APK / AAB
+//   （`assembleRelease` 与 `bundleRelease` 通过 finalizedBy 自动带上它，CI 无需额外配置）
 val verifyReleaseAssets by tasks.registering {
     group = "verification"
     description =
-        "Verifies the release APK still carries AMap SDK assets (a missing set means blank maps on every page)."
+        "Verifies release APK/AAB artifacts still carry AMap SDK assets (a missing set means blank maps on every page)."
 
     val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
-    val explicitApk = (project.findProperty("verifyApk") as String?)?.takeIf { it.isNotBlank() }
+    val releaseBundleDir = layout.buildDirectory.dir("outputs/bundle/release").get().asFile
+    val explicitArtifact = (project.findProperty("verifyApk") as String?)?.takeIf { it.isNotBlank() }
     // 必须精确命中的文件（每条对应一类不可替代的资源）
     val exactAnchors = listOf(
         "assets/ae/res.zip",                    // 离线底图资源包
@@ -201,49 +202,50 @@ val verifyReleaseAssets by tasks.registering {
         "assets/icons_assets/",            // 图标资源
     )
     val minAssetCount = 170
-    // ⚠ 审查修复：**没找到 APK 时必须失败**，不能「跳过」。
+    // ⚠ 审查修复：**没找到 release 产物时必须失败**，不能「跳过」。
     //   `finalizedBy` 在 `assembleRelease` **失败**时也会执行 ⇒ 此时产物目录可能是空的或半成品，
     //   原实现打印一行 lifecycle 就返回 ⇒ 恰好在最需要它说话的场合沉默（与 N-57 的初衷相反）。
     //   确需放行（如只跑 lint）时显式加 `-PallowMissingReleaseApk=true`。
-    val allowMissingApk =
+    val allowMissingArtifact =
         (project.findProperty("allowMissingReleaseApk") as String?).toBoolean()
 
     doLast {
-        val candidates: List<File> = if (explicitApk != null) {
-            listOf(File(explicitApk))
+        val candidates: List<File> = if (explicitArtifact != null) {
+            listOf(File(explicitArtifact))
         } else {
-            releaseApkDir.listFiles { f -> f.isFile && f.name.endsWith(".apk") }
-                ?.sortedBy { it.name }
-                .orEmpty()
+            val apks = releaseApkDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".apk") }
+            val bundles = releaseBundleDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".aab") }
+            (apks + bundles).sortedBy { it.name }
         }
         if (candidates.isEmpty()) {
-            if (allowMissingApk) {
+            if (allowMissingArtifact) {
                 logger.lifecycle(
-                    "verifyReleaseAssets: 没有找到 release APK，但已显式 -PallowMissingReleaseApk=true ⇒ 跳过",
+                    "verifyReleaseAssets: 没有找到 release APK/AAB，但已显式 -PallowMissingReleaseApk=true ⇒ 跳过",
                 )
                 return@doLast
             }
             throw GradleException(
-                "verifyReleaseAssets: 没有找到 release APK（${releaseApkDir}）。\n" +
-                    "若这是 assembleRelease 失败后触发的（finalizedBy），说明**出包本身失败了**——" +
+                "verifyReleaseAssets: 没有找到 release APK/AAB（${releaseApkDir} / ${releaseBundleDir}）。\n" +
+                    "若这是 assembleRelease 或 bundleRelease 失败后触发的（finalizedBy），说明**出包本身失败了**——" +
                     "此时静默跳过等于让「地图白屏包」漏检。\n" +
                     "确需跳过请显式加 -PallowMissingReleaseApk=true。",
             )
         }
         val problems = mutableListOf<String>()
-        candidates.forEach { apk ->
-            ZipFile(apk).use { zip ->
+        candidates.forEach { artifact ->
+            ZipFile(artifact).use { zip ->
                 val assets = zip.entries().toList().map { it.name }.filter { it.startsWith("assets/") }
                 val missingFiles = exactAnchors.filter { it !in assets }
                 val missingDirs = prefixAnchors.filter { p -> assets.none { it.startsWith(p) } }
                 val tooFew = assets.size < minAssetCount
                 if (missingFiles.isEmpty() && missingDirs.isEmpty() && !tooFew) {
                     logger.lifecycle(
-                        "verifyReleaseAssets OK: ${apk.name} —— assets ${assets.size} 条（≥ $minAssetCount），高德锚点齐全",
+                        "verifyReleaseAssets OK: ${artifact.name} —— assets ${assets.size} 条（≥ $minAssetCount），高德锚点齐全",
                     )
                 } else {
                     problems += buildString {
-                        append(apk.name).append(" —— ")
+                        append(artifact.name).append(" —— ")
                         if (missingFiles.isNotEmpty()) {
                             append("缺少必需条目 ").append(missingFiles.joinToString(", "))
                         }
@@ -266,7 +268,7 @@ val verifyReleaseAssets by tasks.registering {
         }
         if (problems.isNotEmpty()) {
             throw GradleException(
-                "release APK 缺少高德 SDK 的 assets（地图白屏包）：\n" +
+                "release APK/AAB 缺少高德 SDK 的 assets（地图白屏包）：\n" +
                     problems.joinToString("\n") +
                     "\n排查：DEV-DESIGN §7.7.1。解法：clean 后**单进程**重建（不要并发跑 gradle），" +
                     "并确认 com.amap.api:3dmap-location-search 的 jar 依赖已解析。" +

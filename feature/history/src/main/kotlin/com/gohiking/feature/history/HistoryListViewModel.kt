@@ -64,10 +64,12 @@ data class ListSummaryUi(
 
 data class HistoryUiState(
     val trips: List<TripRowUi> = emptyList(),
-    val summary: ListSummaryUi = ListSummaryUi(0, "0 m", "0:00:00", "0 m"),
+    val summary: ListSummaryUi? = null,
     val groupByMonth: Boolean = true,
     val query: String = "",
     val empty: Boolean = true,
+    val loading: Boolean = true,
+    val loadFailed: Boolean = false,
     val swipedId: String? = null,
     /** 记录类型筛选（盲步 F-BLIND-18）：null = 全部；当前只提供「全部 / 盲步」 */
     val walkTypeFilter: WalkType? = null,
@@ -99,6 +101,8 @@ sealed interface HistoryListEvent {
 
     /** 全选当前可见（过滤后）记录 */
     data object SelectAll : HistoryListEvent
+
+    data object RetryLoad : HistoryListEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,23 +128,40 @@ class HistoryListViewModel(
     /** 一次性导航事件（无 replay，复用 VM 不重放历史） */
     private val _openTripEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val openTripEvent: SharedFlow<String> = _openTripEvent.asSharedFlow()
+    private val _deleteFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val deleteFailures: SharedFlow<Unit> = _deleteFailures.asSharedFlow()
 
-    init {
-        // 盲步 F-BLIND-18：列表与汇总**同源**（同一 WHERE 条件），避免「列表筛了但汇总没筛」。
-        // 切换筛选时用 flatMapLatest 重新订阅 Room 流。
-        viewModelScope.launch {
-            walkTypeFilter.flatMapLatest { type ->
-                val wire = type?.wire()
-                combine(
-                    repo.observeFinishedByType(wire),
-                    repo.observeSummaryByType(wire),
-                ) { trips, summary -> trips to summary }
-            }.collect { (trips, summary) ->
-                rawTrips.value = trips
-                rawSummary.value = summary
-                recompute()
+    private var loadJob: kotlinx.coroutines.Job? = null
+
+    private fun loadHistory() {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            rawSummary.value = null
+            _state.update { it.copy(loading = true, loadFailed = false, summary = null) }
+            try {
+                walkTypeFilter.flatMapLatest { type ->
+                    val wire = type?.wire()
+                    combine(
+                        repo.observeFinishedByType(wire),
+                        repo.observeSummaryByType(wire),
+                    ) { trips, summary -> trips to summary }
+                }.collect { (trips, summary) ->
+                    rawTrips.value = trips
+                    rawSummary.value = summary
+                    _state.update { it.copy(loading = false) }
+                    recompute()
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Timber.w(t, "读取行程列表失败")
+                _state.update { it.copy(loading = false, loadFailed = true) }
             }
         }
+    }
+
+    init {
+        loadHistory()
         // N-07：订阅单位变化并重算全部文案。本 VM 挂在 Activity 的 ViewModelStore 上被复用，
         // 单位变更不会 recreate（只有语言变更才会），DB 也不会重新发射——不订阅就永远停在旧单位。
         viewModelScope.launch {
@@ -183,7 +204,18 @@ class HistoryListViewModel(
     fun onEvent(event: HistoryListEvent) {
         when (event) {
             is HistoryListEvent.Open -> _openTripEvent.tryEmit(event.id) // 真实导航事件
-            is HistoryListEvent.Delete -> viewModelScope.launch { repo.delete(event.id) }
+            is HistoryListEvent.Delete -> viewModelScope.launch {
+                try {
+                    repo.delete(event.id)
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Timber.w(t, "删除行程失败 tripId=%s", event.id)
+                    _deleteFailures.tryEmit(Unit)
+                } finally {
+                    _state.update { it.copy(swipedId = null) }
+                }
+            }
             is HistoryListEvent.Search -> query.value = event.q
             HistoryListEvent.ToggleGroupByMonth ->
                 _state.update { it.copy(groupByMonth = !it.groupByMonth) }
@@ -206,6 +238,7 @@ class HistoryListViewModel(
             HistoryListEvent.SelectAll -> _state.update {
                 it.copy(selectedIds = selectAllIds(visibleTrips().map { t -> t.id }))
             }
+            HistoryListEvent.RetryLoad -> loadHistory()
         }
     }
 
@@ -227,7 +260,7 @@ class HistoryListViewModel(
             it.copy(
                 trips = rows,
                 empty = rows.isEmpty(),
-                summary = summary ?: it.summary,
+                summary = summary,
             )
         }
     }

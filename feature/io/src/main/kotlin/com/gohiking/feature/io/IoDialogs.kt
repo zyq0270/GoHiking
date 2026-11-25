@@ -360,6 +360,8 @@ internal fun itemReasonText(item: ImportItemMessage): String = when (item.code) 
     ImportReasonCode.SCHEMA_UNKNOWN -> stringResource(CoreR.string.imp_schema_unknown, item.arg ?: "")
     ImportReasonCode.PARSE_FAILED -> stringResource(CoreR.string.imp_parse_failed, item.arg ?: "")
     ImportReasonCode.CHECKSUM_MISMATCH -> stringResource(CoreR.string.imp_checksum_mismatch)
+    ImportReasonCode.CHECKSUM_UNVERIFIED -> stringResource(CoreR.string.imp_checksum_mismatch)
+    ImportReasonCode.BACKUP_LIMIT -> stringResource(CoreR.string.imp_warn_size_limit)
     ImportReasonCode.UNSAFE_ENTRY ->
         stringResource(CoreR.string.imp_unsafe_entry, pathTokenText(item.arg))
 }

@@ -19,6 +19,7 @@ import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.resources.R as CoreR
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -93,6 +94,7 @@ class RecordingService : Service() {
         val has = try {
             session.hasRecoverableSession()
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Timber.w(t, "检查可恢复记录失败")
             false
         }
@@ -102,6 +104,7 @@ class RecordingService : Service() {
             if (ok) Timber.i("进程重启后已自动恢复未结束的记录") else Timber.w("恢复记录失败，服务退出")
             ok
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Timber.w(t, "恢复记录异常，服务退出")
             false
         }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,6 +126,11 @@ private fun HistoryListContent(
     LaunchedEffect(viewModel) {
         viewModel.openTripEvent.collect { onOpenTrip(it) }
     }
+    LaunchedEffect(viewModel) {
+        viewModel.deleteFailures.collect {
+            Toast.makeText(context, CoreR.string.error_generic, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -182,25 +188,28 @@ private fun HistoryListContent(
         }
 
         // P-10 汇总卡：次数 / 总距离 / 总时长 / 总爬升 四列指标
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                SummaryCell(stringResource(CoreR.string.hist_stat_count), state.summary.count.toString(),
-                    Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_distance), state.summary.totalDistanceText,
-                    Modifier.weight(1f))
-                SummaryCell(stringResource(CoreR.string.rec_stat_duration), state.summary.totalDurationText,
-                    Modifier.weight(1f))
-                SummaryCell(
-                    stringResource(CoreR.string.rec_stat_climb),
-                    state.summary.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
-                    Modifier.weight(1f),
-                )
+        val summary = state.summary
+        if (!state.loading && !state.loadFailed && summary != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    SummaryCell(stringResource(CoreR.string.hist_stat_count), summary.count.toString(),
+                        Modifier.weight(1f))
+                    SummaryCell(stringResource(CoreR.string.rec_stat_distance), summary.totalDistanceText,
+                        Modifier.weight(1f))
+                    SummaryCell(stringResource(CoreR.string.rec_stat_duration), summary.totalDurationText,
+                        Modifier.weight(1f))
+                    SummaryCell(
+                        stringResource(CoreR.string.rec_stat_climb),
+                        summary.totalAscentText ?: stringResource(CoreR.string.common_stat_unknown),
+                        Modifier.weight(1f),
+                    )
+                }
             }
         }
 
@@ -241,6 +250,30 @@ private fun HistoryListContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
         )
+
+        if (state.loading) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@Column
+        }
+        if (state.loadFailed) {
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.error_generic),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = { viewModel.onEvent(HistoryListEvent.RetryLoad) }) {
+                    Text(stringResource(CoreR.string.common_action_retry))
+                }
+            }
+            return@Column
+        }
 
         if (state.empty) {
             // P-10 空态：居中图标 + 标题 + 说明 + 开始记录入口

@@ -80,7 +80,7 @@ import com.gohiking.core.resources.R as CoreR
  * 计划详情编辑页（P-07→详情，需求③）：
  * 地图上显示该计划去程（蓝实线）/ 返程（深蓝虚线）与可拖动起终点 marker；
  * 调整后「重新规划去程 / 原路返回 / 重新规划返程」重算；开关添加途经点后
- * 点地图加中间点；保存同事务替换 legs（爬升 DEM 重评，H-06 不可用为 null）。
+ * 点地图加中间点；保存同事务替换 legs + waypoints（爬升 DEM 重评，H-06 不可用为 null）。
  */
 @Composable
 fun PlanDetailScreen(
@@ -109,6 +109,21 @@ fun PlanDetailScreen(
         },
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // “按此计划去走”必须先让当前编辑落库；保存仍在进行或失败时绝不带着旧路线启动。
+    var startAfterSave by remember(routeId) { mutableStateOf(false) }
+    LaunchedEffect(
+        startAfterSave,
+        state.saving,
+        state.planning,
+        state.dirty,
+        state.saveFailed,
+        state.planFailed,
+    ) {
+        if (!startAfterSave || state.saving || state.planning) return@LaunchedEffect
+        startAfterSave = false
+        if (!state.dirty && !state.saveFailed && !state.planFailed) onStartWithPlan(routeId)
+    }
 
     // F-PLAN-45：当前定位到计划线的横向偏离（纯函数 OffRouteCalc，供单测）；currentLatLng 为 null 时不判定
     val offRouteDistance = currentLatLng?.let { here ->
@@ -340,7 +355,7 @@ fun PlanDetailScreen(
                     )
                 }
             }
-            if (state.planFailed) {
+            if (state.planFailed || state.saveFailed) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -349,7 +364,9 @@ fun PlanDetailScreen(
                         .padding(top = if (waypointMode) 44.dp else 8.dp),
                 ) {
                     Text(
-                        text = stringResource(CoreR.string.plan_route_failed),
+                        text = stringResource(
+                            if (state.saveFailed) CoreR.string.rec_save_failed else CoreR.string.plan_route_failed,
+                        ),
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -416,7 +433,13 @@ fun PlanDetailScreen(
                 }
                 // F-PLAN-47：按此计划去走（底部主行动作，直达记录）
                 Button(
-                    onClick = { onStartWithPlan(routeId) },
+                    onClick = {
+                        if (startAfterSave) return@Button
+                        startAfterSave = true
+                        if (state.dirty) viewModel.save()
+                    },
+                    enabled = !state.loading && !state.notFound && !state.planning && !state.saving &&
+                        !state.planFailed && !state.saveFailed && state.outboundPoints.size >= 2,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(CoreR.string.plan_action_start))

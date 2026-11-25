@@ -56,6 +56,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = REPO / "core/database/schemas/com.gohiking.core.database.GhDatabase"
 MIGRATIONS_KT = REPO / "core/database/src/main/kotlin/com/gohiking/core/database/Migrations.kt"
+DATABASE_KT = REPO / "core/database/src/main/kotlin/com/gohiking/core/database/GhDatabase.kt"
 
 
 # ------------------------------------------------------------ 控制台编码 ----
@@ -88,8 +89,11 @@ force_utf8_console()
 def load_schema(version: int) -> dict:
     p = SCHEMA_DIR / f"{version}.json"
     if not p.exists():
-        sys.exit(f"缺少 schema 文件：{p}（需要 exportSchema=true 构建一次才会生成）")
-    return json.loads(p.read_text(encoding="utf-8"))["database"]
+        raise ValueError(f"缺少 schema 文件：{p}（需要 exportSchema=true 构建一次才会生成）")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))["database"]
+    except (KeyError, json.JSONDecodeError) as exc:
+        raise ValueError(f"schema 文件无效：{p}: {exc}") from exc
 
 
 def create_sql(entity: dict) -> str:
@@ -107,9 +111,15 @@ def create_sql(entity: dict) -> str:
         cols.append("PRIMARY KEY(" + ",".join(f"`{c}`" for c in pk) + ")")
     # Room schema JSON 的外键字段是 table / columns / referencedColumns（不是 *ColumnNames）
     for fk in entity.get("foreignKeys", []):
+        columns = fk.get("columns", [])
+        referenced = fk.get("referencedColumns", [])
+        if not columns or len(columns) != len(referenced):
+            raise ValueError(f"{entity['tableName']} 的外键列数不匹配: {fk!r}")
+        cols_sql = ",".join(f"`{c}`" for c in columns)
+        refs_sql = ",".join(f"`{c}`" for c in referenced)
         cols.append(
-            f"FOREIGN KEY(`{fk['columns'][0]}`) REFERENCES `{fk['table']}`"
-            f"(`{fk['referencedColumns'][0]}`) ON UPDATE {fk['onUpdate']}"
+            f"FOREIGN KEY({cols_sql}) REFERENCES `{fk['table']}`"
+            f"({refs_sql}) ON UPDATE {fk['onUpdate']}"
             f" ON DELETE {fk['onDelete']}"
         )
     return f"CREATE TABLE `{entity['tableName']}` (" + ", ".join(cols) + ")"
@@ -167,35 +177,36 @@ def read_foreign_keys(con: sqlite3.Connection, table: str) -> list[dict]:
 
 
 def normalize_default(value: str | None) -> str | None:
-    """归一化**列默认值** ⇒ 实际侧与期望侧用**同一套**规则 ⇒ 避免误报。
+    """按 Room 口径归一化默认值：仅去空白与包裹整个表达式的括号。
 
-    ⚠ SQLite 的 `PRAGMA table_info` 的 `dflt_value` 是**原始 SQL 字面量**
-      （例如 `'unknown'` / `0`），Room 导出的 JSON 里 `defaultValue` 也是同一形式
-      ⇒ 归一后按字符串比对即可。
-
-    归一规则（两侧同规则）：
-      - `None`（**没有**默认值）⇒ 保持 `None`；
-      - 去首尾空白；
-      - 去**成对**的外层单/双引号（`'unknown'` ⇒ `unknown`）⇒ 消除「引号写法差异」的误报；
-      - 字符串字面量**统一大小写**；
-      - 数字字面量归一（`0` / `0.0` / `+0` ⇒ `0`）。
-
-    ⚠ 本归一比 Room **更宽松**（Room 2.6.1 的 `defaultValueEquals` 是**区分大小写**的逐字比）：
-      统一大小写 / 去引号 / 数字写法归一 ⇒ 目的是**不误报**（别让闸门因字面量书写差异变红）；
-      ⚠ **真值不同照样被抓出来**（`'unknown'` vs `'other'` ⇒ 必报）。
+    不能去引号、统一大小写或把字符串数字转成数值，否则 `'UNKNOWN'`/`'unknown'`
+    与 `'0'`/`0` 会被误判为相同，造成门禁假绿。
     """
     if value is None:
         return None
     v = str(value).strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+    while v.startswith("(") and v.endswith(")"):
+        depth = 0
+        quote = None
+        enclosed = True
+        for index, ch in enumerate(v):
+            if quote:
+                if ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and index != len(v) - 1:
+                    enclosed = False
+                    break
+        if not enclosed or depth != 0 or quote:
+            break
         v = v[1:-1].strip()
-    try:
-        num = float(v)
-    except ValueError:
-        return v.lower()  # 非数字（字符串字面量 / 表达式）⇒ 统一大小写
-    if num != num or num in (float("inf"), float("-inf")):
-        return v.lower()  # NaN / inf ⇒ 当成普通字面量处理
-    return str(int(num)) if num == int(num) else repr(num)
+    return v or None
 
 
 def read_db(con: sqlite3.Connection) -> dict:
@@ -249,7 +260,11 @@ def expected_foreign_keys(entity: dict) -> list[dict]:
     """从 Room 导出的 schema JSON 推导**期望**的外键（与实际侧结构一致）。"""
     out = []
     for fk in entity.get("foreignKeys", []):
-        for col, ref in zip(fk.get("columns", []), fk.get("referencedColumns", [])):
+        columns = fk.get("columns", [])
+        referenced = fk.get("referencedColumns", [])
+        if not columns or len(columns) != len(referenced):
+            raise ValueError(f"{entity['tableName']} 的外键列数不匹配: {fk!r}")
+        for col, ref in zip(columns, referenced):
             out.append(
                 {
                     "table": fk["table"],
@@ -342,6 +357,10 @@ def diff(actual: dict, expected: dict) -> list[str]:
         if i not in a_i:
             problems.append(f"缺索引 {i}（Room 期望在 {e_i[i]['table']}({','.join(e_i[i]['columns'])})）")
             continue
+        if a_i[i]["table"] != e_i[i]["table"]:
+            problems.append(
+                f"索引 {i} 所属表 {a_i[i]['table']} != 期望 {e_i[i]['table']}"
+            )
         if a_i[i]["columns"] != e_i[i]["columns"]:
             problems.append(
                 f"索引 {i} 列 {a_i[i]['columns']} != 期望 {e_i[i]['columns']}（顺序敏感）"
@@ -366,62 +385,278 @@ def diff(actual: dict, expected: dict) -> list[str]:
 # ---------------------------------------------------- 解析 Migrations.kt ----
 
 STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+MIGRATION_HEADER_RE = re.compile(
+    r"\bval\s+(MIGRATION_\d+_\d+)\s*=\s*object\s*:\s*Migration"
+    r"\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*\{"
+)
 
 
-def parse_migrations() -> list[tuple[int, int, list[str]]]:
-    """从 Migrations.kt 提取 (from, to, [sql...])。
+def kotlin_code_mask(source: str) -> str:
+    """把注释/字符串/字符字面量换成等长空白，供括号与调用定位。"""
+    chars = list(source)
+    i = 0
+    state = "code"
+    depth = 0
+    while i < len(source):
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < len(source) else ""
+        if state == "line_comment":
+            if ch == "\n":
+                state = "code"
+            else:
+                chars[i] = " "
+        elif state == "block_comment":
+            if ch == "/" and nxt == "*":
+                chars[i] = chars[i + 1] = " "
+                depth += 1
+                i += 1
+            elif ch == "*" and nxt == "/":
+                chars[i] = chars[i + 1] = " "
+                depth -= 1
+                i += 1
+                if depth == 0:
+                    state = "code"
+            elif ch != "\n":
+                chars[i] = " "
+        elif state in ("string", "char"):
+            if ch == "\\" and i + 1 < len(source):
+                if source[i + 1] != "\n":
+                    chars[i + 1] = " "
+                chars[i] = " "
+                i += 1
+            elif (state == "string" and ch == '"') or (state == "char" and ch == "'"):
+                chars[i] = " "
+                state = "code"
+            elif ch != "\n":
+                chars[i] = " "
+        elif state == "triple_string":
+            if source.startswith('"""', i):
+                chars[i:i + 3] = [" ", " ", " "]
+                i += 2
+                state = "code"
+            elif ch != "\n":
+                chars[i] = " "
+        elif ch == "/" and nxt == "/":
+            chars[i] = chars[i + 1] = " "
+            i += 1
+            state = "line_comment"
+        elif ch == "/" and nxt == "*":
+            chars[i] = chars[i + 1] = " "
+            i += 1
+            depth = 1
+            state = "block_comment"
+        elif source.startswith('"""', i):
+            chars[i:i + 3] = [" ", " ", " "]
+            i += 2
+            state = "triple_string"
+        elif ch == '"':
+            chars[i] = " "
+            state = "string"
+        elif ch == "'":
+            chars[i] = " "
+            state = "char"
+        i += 1
+    return "".join(chars)
 
-    只支持 `db.execSQL("..." + "...")` 这一种写法（纯字符串拼接）。
-    若将来改用了变量或 trimIndent 原始字符串，本脚本会报告解析失败——
-    那时请改成手工维护 SQL，别让它静默跳过。
-    """
-    src = MIGRATIONS_KT.read_text(encoding="utf-8")
+
+def matching_delimiter(masked: str, opening: int, left="(", right=")") -> int:
+    """返回与 masked[opening] 配对的分隔符位置；注释/字符串已被抹空。"""
+    depth = 0
+    for index in range(opening, len(masked)):
+        if masked[index] == left:
+            depth += 1
+        elif masked[index] == right:
+            depth -= 1
+            if depth == 0:
+                return index
+    raise ValueError("Kotlin 源码存在未闭合的 %s" % left)
+
+
+def decode_kotlin_string(value: str) -> str:
+    """解码普通 Kotlin 字符串转义，保留非 ASCII 字符（不用 unicode_escape）。"""
+    escapes = {"b": "\b", "t": "\t", "n": "\n", "r": "\r", "f": "\f",
+               "'": "'", '"': '"', "\\": "\\", "$": "$"}
     out = []
-    # 逐个 object : Migration(a, b) { ... } 块
-    for m in re.finditer(
-        r"object\s*:\s*Migration\((\d+),\s*(\d+)\)\s*\{(.*?)\n\}", src, re.S
-    ):
-        frm, to, body = int(m.group(1)), int(m.group(2)), m.group(3)
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "$":
+            raise ValueError("不支持 Kotlin 字符串模板，请改为纯 SQL 字面量")
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= len(value):
+            raise ValueError("Kotlin 字符串末尾存在孤立反斜杠")
+        esc = value[i]
+        if esc == "u":
+            digits = value[i + 1:i + 5]
+            if len(digits) != 4 or not re.fullmatch(r"[0-9A-Fa-f]{4}", digits):
+                raise ValueError("Kotlin Unicode 转义无效")
+            out.append(chr(int(digits, 16)))
+            i += 5
+        elif esc in escapes:
+            out.append(escapes[esc])
+            i += 1
+        else:
+            raise ValueError("不支持的 Kotlin 转义: \\%s" % esc)
+    return "".join(out)
+
+
+def skip_space_and_comments(expr: str, i: int) -> int:
+    while i < len(expr):
+        if expr[i].isspace():
+            i += 1
+        elif expr.startswith("//", i):
+            end = expr.find("\n", i + 2)
+            i = len(expr) if end < 0 else end + 1
+        elif expr.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < len(expr) and depth:
+                if expr.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif expr.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth:
+                raise ValueError("execSQL 参数存在未闭合注释")
+        else:
+            break
+    return i
+
+
+def parse_sql_expression(expr: str) -> str:
+    """只接受字符串字面量以 + 连接；变量/函数/原始字符串一律报错。"""
+    parts = []
+    i = 0
+    expect_string = True
+    while True:
+        i = skip_space_and_comments(expr, i)
+        if i < len(expr) and expr[i] == ",":  # Kotlin 尾随逗号
+            i = skip_space_and_comments(expr, i + 1)
+        if i == len(expr):
+            break
+        if expect_string:
+            match = STR_RE.match(expr, i)
+            if not match:
+                raise ValueError("execSQL 只支持普通字符串字面量拼接: %r" % expr[i:i + 80])
+            parts.append(decode_kotlin_string(match.group(1)))
+            i = match.end()
+            expect_string = False
+        else:
+            if expr[i] != "+":
+                raise ValueError("execSQL 字符串之间必须用 + 连接: %r" % expr[i:i + 80])
+            i += 1
+            expect_string = True
+    if expect_string or not parts:
+        raise ValueError("execSQL 参数为空或缺少字符串字面量")
+    return "".join(parts)
+
+
+def database_version() -> int:
+    masked = kotlin_code_mask(DATABASE_KT.read_text(encoding="utf-8"))
+    match = re.search(r"\bversion\s*=\s*(\d+)", masked)
+    if not match:
+        raise ValueError("无法从 GhDatabase.kt 解析数据库 version")
+    return int(match.group(1))
+
+
+def parse_migrations(path=None, latest_version=None) -> list[tuple[int, int, list[str]]]:
+    """提取并校验迁移对象、注册表和连续版本链，避免静默跳过。"""
+    path = Path(path) if path is not None else MIGRATIONS_KT
+    src = path.read_text(encoding="utf-8")
+    masked = kotlin_code_mask(src)
+    out = []
+    names = []
+    for header in MIGRATION_HEADER_RE.finditer(masked):
+        opening = header.end() - 1
+        closing = matching_delimiter(masked, opening, "{", "}")
+        body = src[opening + 1:closing]
+        body_mask = masked[opening + 1:closing]
         sqls = []
-        for call in re.finditer(r"db\.execSQL\((.*?)\)\s*(?:\n|$)", body, re.S):
-            parts = STR_RE.findall(call.group(1))
-            if not parts:
-                sys.exit(
-                    f"MIGRATION_{frm}_{to} 里有无法解析的 execSQL：{call.group(1)[:80]!r}\n"
-                    "本脚本只支持纯字符串字面量拼接。"
-                )
-            sql = "".join(p.encode().decode("unicode_escape") for p in parts)
-            sqls.append(sql)
+        for call in re.finditer(r"\bdb\s*\.\s*execSQL\s*\(", body_mask):
+            arg_open = call.end() - 1
+            arg_close = matching_delimiter(body_mask, arg_open)
+            sqls.append(parse_sql_expression(body[arg_open + 1:arg_close]))
+        db_methods = set(re.findall(r"\bdb\s*\.\s*(\w+)", body_mask))
+        unsupported = db_methods - {"execSQL"}
+        if unsupported:
+            raise ValueError(f"{header.group(1)} 使用了不支持的 db 方法: {sorted(unsupported)}")
         if not sqls:
-            sys.exit(f"MIGRATION_{frm}_{to} 没解析到任何 SQL —— 脚本会静默跳过，这是不允许的")
-        out.append((frm, to, sqls))
+            raise ValueError(f"{header.group(1)} 没解析到任何 SQL，禁止静默跳过")
+        names.append(header.group(1))
+        out.append((int(header.group(2)), int(header.group(3)), sqls))
     if not out:
-        sys.exit("没有解析到任何迁移，请检查 Migrations.kt 结构是否变了")
+        raise ValueError("没有解析到任何迁移，请检查 Migrations.kt 结构是否变了")
+    if len(names) != len(set(names)):
+        raise ValueError("Migrations.kt 存在重复迁移对象")
+
+    registry = re.search(
+        r"\bval\s+MIGRATIONS\s*:\s*Array\s*<\s*Migration\s*>\s*=\s*arrayOf\s*\(",
+        masked,
+    )
+    if not registry:
+        raise ValueError("未找到 MIGRATIONS 注册表")
+    reg_open = registry.end() - 1
+    reg_close = matching_delimiter(masked, reg_open)
+    registered = re.findall(r"\bMIGRATION_\d+_\d+\b", masked[reg_open + 1:reg_close])
+    if len(registered) != len(set(registered)):
+        raise ValueError("MIGRATIONS 注册表存在重复条目")
+    if set(registered) != set(names):
+        raise ValueError(f"MIGRATIONS 注册表与迁移对象不一致: 注册 {registered}, 对象 {names}")
+
+    latest = database_version() if latest_version is None else latest_version
+    expected = {(version, version + 1) for version in range(1, latest)}
+    actual = {(frm, to) for frm, to, _ in out}
+    if len(actual) != len(out):
+        raise ValueError("存在重复的迁移版本对")
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise ValueError(f"迁移链不连续: 缺少 {missing}, 多出 {extra}, 最新版本 {latest}")
     return out
 
 
 # ------------------------------------------------------------------ main ----
 
-def main() -> int:
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true", help="打印每个迁移执行的 SQL")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    migrations = parse_migrations()
+    try:
+        migrations = parse_migrations()
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"[ERROR] 迁移源码/schema 配置无效: {exc}", file=sys.stderr)
+        return 2
     print(f"从 Migrations.kt 解析到 {len(migrations)} 个迁移\n")
 
     failed = 0
     for frm, to, sqls in migrations:
         print(f"── MIGRATION_{frm}_{to} " + "─" * 40)
-        src_schema = load_schema(frm)
-        con = build_db(src_schema)
-
-        # 先确认起点与 (frm).json 一致，否则后面的比对结论不可信
-        start_problems = diff(read_db(con), expected_from_schema(src_schema))
+        try:
+            src_schema = load_schema(frm)
+            con = build_db(src_schema)
+            # 起点还原失败时后续结论不可信，必须阻断而不是只警告。
+            start_problems = diff(read_db(con), expected_from_schema(src_schema))
+        except (OSError, UnicodeError, ValueError, KeyError, sqlite3.Error) as exc:
+            print(f"  ✗ 起点 schema（{frm}.json）还原失败：{exc}")
+            failed += 1
+            print()
+            continue
         if start_problems:
-            print(f"  ⚠ 起点 schema（{frm}.json）本身就还原不出来，比对不可信：")
+            print(f"  ✗ 起点 schema（{frm}.json）本身就还原不出来，比对不可信：")
             for p in start_problems[:5]:
                 print(f"      - {p}")
+            failed += 1
+            con.close()
+            print()
+            continue
 
         for s in sqls:
             if args.verbose:
@@ -433,16 +668,22 @@ def main() -> int:
                 failed += 1
                 break
         else:
-            con.commit()
-            problems = diff(read_db(con), expected_from_schema(load_schema(to)))
-            if problems:
+            try:
+                con.commit()
+                problems = diff(read_db(con), expected_from_schema(load_schema(to)))
+            except (OSError, UnicodeError, ValueError, KeyError, sqlite3.Error) as exc:
+                print(f"  ✗ 无法校验目标 schema（{to}.json）：{exc}")
                 failed += 1
-                print(f"  ✗ 迁移后 schema 与 {to}.json 不一致（Room 运行时会拒绝）：")
-                for p in problems:
-                    print(f"      - {p}")
             else:
-                n_idx = len(read_db(con)["indices"])
-                print(f"  ✓ 与 {to}.json 一致（{len(read_db(con)['tables'])} 表 / {n_idx} 索引）")
+                if problems:
+                    failed += 1
+                    print(f"  ✗ 迁移后 schema 与 {to}.json 不一致（Room 运行时会拒绝）：")
+                    for p in problems:
+                        print(f"      - {p}")
+                else:
+                    actual = read_db(con)
+                    print(f"  ✓ 与 {to}.json 一致（{len(actual['tables'])} 表 / {len(actual['indices'])} 索引）")
+        con.close()
         print()
 
     if failed:

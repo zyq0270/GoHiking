@@ -36,6 +36,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:database"))
     implementation(project(":core:datastore"))
+    implementation(libs.androidx.datastore.preferences)
     implementation(project(":core:location"))
     implementation(project(":core:resources")) // 通知文案（DEV 决策 8：字符串集中）
     // 可穿戴健康设备接入层（DEV §9.3 D-78/D-82）。

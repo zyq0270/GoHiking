@@ -507,7 +507,7 @@ class SettingsViewModel(
     }
 
     fun select(key: String, value: String) {
-        viewModelScope.launch {
+        write(key) {
             when (key) {
                 "app_language" -> {
                     repository.setLanguage(value)
@@ -538,7 +538,7 @@ class SettingsViewModel(
      * ⚠ **校验在写入前做**（⚠ 非法值**不写进库** ⇒ 库里永远只有合法值）。
      */
     fun textChanged(key: String, value: String) {
-        viewModelScope.launch {
+        write(key) {
             when (key) {
                 "wear_huawei_account_id" -> {
                     val normalized = HuaweiAccountIdGate.normalize(value).orEmpty()
@@ -551,7 +551,7 @@ class SettingsViewModel(
     }
 
     fun numberChanged(key: String, value: Int) {
-        viewModelScope.launch {
+        write(key) {
             when (key) {
                 "body_weight_kg" -> repository.setBodyWeightKg(value)
                 "alert_distance_interval" -> repository.setAlertDistanceIntervalM(value)

@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,6 +93,8 @@ import com.amap.api.maps.model.PolylineOptions
 import com.gohiking.core.common.format.Formatters
 import com.gohiking.core.common.tts.TtsSpeaker
 import com.gohiking.core.data.recording.RecordingSession
+import com.gohiking.core.data.recording.RecordingRules
+import com.gohiking.core.data.recording.SessionState
 import com.gohiking.core.data.recording.TripDraft
 import com.gohiking.core.database.dao.PlannedRouteDao
 import com.gohiking.core.common.map.MapDisplayProvider
@@ -106,6 +109,9 @@ import com.gohiking.core.resources.R as CoreR
 import java.time.LocalTime
 import kotlinx.coroutines.launch
 import timber.log.Timber
+
+/** 草稿处理完成后的后续动作；用 saveable 保存，Activity 重建不丢「换目标」意图。 */
+private enum class BlindDraftFollowUp { NONE, CHANGE_TARGET }
 
 /** 停止需长按 1.5 秒（与记录页 F-REC-06 同款口径，避免误触） */
 private const val STOP_HOLD_MS = 1500L
@@ -198,6 +204,11 @@ fun BlindWalkScreen(
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val walkedPath by viewModel.walkedPath.collectAsStateWithLifecycle()
+    val sessionState by session.state.collectAsStateWithLifecycle()
+    // Finished(draft) 是会话层唯一真实草稿；不再依赖 recreation 会丢失的 remember 副本。
+    val finishedDraft = (sessionState as? SessionState.Finished)?.draft
+    val finishedRevealed = RecordingRules.isRevealedBlindDraft(finishedDraft)
+    val revealVisible = (sessionState as? SessionState.Active)?.revealed == true || finishedRevealed
     val walkedPathSegments by viewModel.walkedPathSegments.collectAsStateWithLifecycle()
     val revealPlaceName by viewModel.revealPlaceName.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -223,11 +234,46 @@ fun BlindWalkScreen(
         isNight(now.hour, now.minute)
     }
 
-    var pendingDraft by remember { mutableStateOf<TripDraft?>(null) }
+    var draftFollowUp by rememberSaveable { mutableStateOf(BlindDraftFollowUp.NONE) }
     var saving by remember { mutableStateOf(false) }
+    var discarding by remember { mutableStateOf(false) }
     var saveFailed by remember { mutableStateOf(false) }
     var holdingStop by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    val terminalBusy = busy || saving || discarding
+
+    LaunchedEffect(finishedDraft?.trip?.id) {
+        saveFailed = false
+        if (finishedDraft == null) draftFollowUp = BlindDraftFollowUp.NONE
+    }
+
+    fun completeDraftFollowUp(followUp: BlindDraftFollowUp) {
+        draftFollowUp = BlindDraftFollowUp.NONE
+        if (followUp == BlindDraftFollowUp.CHANGE_TARGET) onChangeTarget() else onFinished()
+    }
+
+    fun stopForDraft(followUp: BlindDraftFollowUp) {
+        if (terminalBusy) return
+        scope.launch {
+            busy = true
+            try {
+                val draft = finishedDraft ?: viewModel.stop()
+                if (draft != null) draftFollowUp = followUp
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    suspend fun saveThenStartAnother(draft: TripDraft?): Boolean {
+        if (draft == null) return false
+        saveFailed = false
+        if (!viewModel.save(draft)) {
+            saveFailed = true
+            return false
+        }
+        return onStartAnother()
+    }
 
     // F-REC-18：屏幕常亮跟随设置
     val keepScreenOn by session.keepScreenOn.collectAsStateWithLifecycle()
@@ -659,21 +705,9 @@ fun BlindWalkScreen(
                 semanticsLabel = stringResource(CoreR.string.rec_action_stop),
                 onHoldingChange = { holdingStop = it },
                 // 点击 = 弹「保存 / 丢弃」确认框（与记录页 F-REC-07 同款）
-                onClick = {
-                    scope.launch {
-                        busy = true
-                        pendingDraft = viewModel.stop()
-                        busy = false
-                    }
-                },
+                onClick = { stopForDraft(BlindDraftFollowUp.NONE) },
                 // 长按 1.5 秒 = 跳过确认，直接结束
-                onLongPress = {
-                    scope.launch {
-                        busy = true
-                        pendingDraft = viewModel.stop()
-                        busy = false
-                    }
-                },
+                onLongPress = { stopForDraft(BlindDraftFollowUp.NONE) },
             )
             BlindCtrlButton(
                 label = stringResource(CoreR.string.blind_reveal_again),
@@ -684,13 +718,16 @@ fun BlindWalkScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 onClick = {
                     scope.launch {
+                        if (terminalBusy) return@launch
                         busy = true
-                        // 先把当前这一场保存掉，再由调用方生成新目标
-                        val draft = viewModel.stop()
-                        if (draft != null) viewModel.save(draft)
-                        val ok = onStartAnother()
-                        busy = false
-                        if (!ok) onFinished()
+                        try {
+                            // 保存失败时保留 Finished(draft)，绝不启动下一场覆盖旧草稿。
+                            val draft = finishedDraft ?: viewModel.stop()
+                            val ok = saveThenStartAnother(draft)
+                            if (ok && session.state.value is SessionState.Idle) onFinished()
+                        } finally {
+                            busy = false
+                        }
                     }
                 },
             )
@@ -754,8 +791,8 @@ fun BlindWalkScreen(
         }
     }
 
-    // ---- 到达揭晓面板（P-20）----
-    if (state.revealed) {
+    // ---- 到达揭晓面板（P-20）；Finished 草稿也按真实 revealedAt 恢复 ----
+    if (revealVisible) {
         BlindRevealSheet(
             placeName = revealPlaceName,
             targetLat = state.targetLat,
@@ -769,25 +806,31 @@ fun BlindWalkScreen(
             planPathPoints = state.planPathPoints,
             startLat = state.startLat,
             startLng = state.startLng,
+            busy = terminalBusy,
+            saveFailed = saveFailed,
             onAgain = {
                 scope.launch {
+                    if (terminalBusy) return@launch
                     busy = true
-                    val draft = viewModel.stop()
-                    if (draft != null) viewModel.save(draft)
-                    val ok = onStartAnother()
-                    busy = false
-                    if (!ok) onFinished()
+                    try {
+                        val draft = finishedDraft ?: viewModel.stop()
+                        val ok = saveThenStartAnother(draft)
+                        if (ok && session.state.value is SessionState.Idle) onFinished()
+                    } finally {
+                        busy = false
+                    }
                 }
             },
             onFinish = {
                 scope.launch {
+                    if (terminalBusy) return@launch
                     busy = true
-                    val draft = viewModel.stop()
-                    if (draft != null) {
-                        val ok = viewModel.save(draft)
-                        busy = false
-                        if (ok) onFinished()
-                    } else {
+                    try {
+                        val draft = finishedDraft ?: viewModel.stop()
+                        val saved = draft != null && viewModel.save(draft)
+                        saveFailed = draft != null && !saved
+                        if (saved && session.state.value is SessionState.Idle) onFinished()
+                    } finally {
                         busy = false
                     }
                 }
@@ -795,8 +838,8 @@ fun BlindWalkScreen(
         )
     }
 
-    // ---- 停止确认（未到达时手动结束）----
-    pendingDraft?.let { draft ->
+    // ---- 停止确认（未到达时手动结束）；Activity 重建后从 Finished 恢复 ----
+    finishedDraft?.takeUnless { finishedRevealed }?.let { draft ->
         AlertDialog(
             onDismissRequest = { },
             title = { Text(stringResource(CoreR.string.rec_stop_confirm)) },
@@ -825,17 +868,18 @@ fun BlindWalkScreen(
                 TextButton(
                     onClick = {
                         scope.launch {
+                            val followUp = draftFollowUp
                             saving = true
-                            val ok = viewModel.save(draft)
-                            saving = false
-                            saveFailed = !ok
-                            if (ok) {
-                                pendingDraft = null
-                                onFinished()
+                            val ok = try {
+                                viewModel.save(draft)
+                            } finally {
+                                saving = false
                             }
+                            saveFailed = !ok
+                            if (ok) completeDraftFollowUp(followUp)
                         }
                     },
-                    enabled = !saving,
+                    enabled = !terminalBusy,
                 ) {
                     Text(
                         stringResource(
@@ -845,39 +889,50 @@ fun BlindWalkScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        viewModel.discard(draft)
-                        pendingDraft = null
-                        onFinished()
-                    }
-                }) { Text(stringResource(CoreR.string.rec_action_discard)) }
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val followUp = draftFollowUp
+                            discarding = true
+                            val ok = try {
+                                viewModel.discard(draft)
+                            } finally {
+                                discarding = false
+                            }
+                            if (ok) completeDraftFollowUp(followUp)
+                        }
+                    },
+                    enabled = !terminalBusy,
+                ) { Text(stringResource(CoreR.string.rec_action_discard)) }
             },
         )
     }
 
     // ---- 走不到 / 换目标（F-BLIND-27）：只弹建议，绝不自动结束 / 自动换目标 ----
-    if (state.unreachable && state.active && !state.revealed) {
+    if (state.unreachable && state.active && !revealVisible) {
         AlertDialog(
             onDismissRequest = { /* 必须做出选择，不随手划掉 */ },
             title = { Text(stringResource(CoreR.string.blind_unreachable_title)) },
             text = { Text(stringResource(CoreR.string.blind_unreachable_body)) },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.dismissUnreachable()
-                    onChangeTarget()
-                }) { Text(stringResource(CoreR.string.blind_change_target)) }
+                TextButton(
+                    onClick = {
+                        viewModel.dismissUnreachable()
+                        // 先结束旧会话并保留真实草稿；保存 / 丢弃成功后才由完成回调换目标。
+                        stopForDraft(BlindDraftFollowUp.CHANGE_TARGET)
+                    },
+                    enabled = !terminalBusy,
+                ) { Text(stringResource(CoreR.string.blind_change_target)) }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    viewModel.dismissUnreachable()
-                    // 结束 → 走现有「保存 / 丢弃」确认流程（与底部「结束本次」点击同款）
-                    scope.launch {
-                        busy = true
-                        pendingDraft = viewModel.stop()
-                        busy = false
-                    }
-                }) { Text(stringResource(CoreR.string.blind_off_route_action)) }
+                TextButton(
+                    onClick = {
+                        viewModel.dismissUnreachable()
+                        // 结束 → 走现有「保存 / 丢弃」确认流程（与底部「结束本次」点击同款）
+                        stopForDraft(BlindDraftFollowUp.NONE)
+                    },
+                    enabled = !terminalBusy,
+                ) { Text(stringResource(CoreR.string.blind_off_route_action)) }
             },
         )
     }

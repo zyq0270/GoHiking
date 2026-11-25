@@ -310,6 +310,7 @@ private fun Root(
         if (!RecordingService.startChecked(context)) toastRes = CoreR.string.rec_service_failed
     }
     val sessionState by session.state.collectAsStateWithLifecycle()
+    val saveReceipt by session.saveReceipt.collectAsStateWithLifecycle()
 
     // ---- 盲步（core:map 无 Hilt，高德客户端由调用方构造）----
     val searchClient = remember { AmapSearchClient(context) }
@@ -325,28 +326,44 @@ private fun Root(
     }
     val blindViewModel: BlindWalkViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { BlindWalkViewModel(session, settingsRepository, searchClient) }
+            initializer { BlindWalkViewModel(session, settingsRepository, searchClient, trackPointDao) }
         },
     )
     val hasBarometer = remember {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_SENSOR_BAROMETER)
     }
-    var showBlindWalk by rememberSaveable { mutableStateOf(false) }
+    val initiallyBlindPage = when (val current = sessionState) {
+        is SessionState.Active -> current.blindContext != null
+        is SessionState.Finished -> current.draft.blindWalk != null
+        SessionState.Idle -> false
+    }
+    var showBlindWalk by rememberSaveable { mutableStateOf(initiallyBlindPage) }
     var showBlindDialog by rememberSaveable { mutableStateOf(false) }
     var blindRunIndex by rememberSaveable { mutableStateOf(0) }
 
-    // ---- 保存成功后落地历史（Finished → Idle 且 trip 确实入库才算「保存」）----
-    var prevSessionState by remember { mutableStateOf<SessionState?>(null) }
-    LaunchedEffect(sessionState) {
-        val prev = prevSessionState
-        prevSessionState = sessionState
-        if (prev is SessionState.Finished && sessionState is SessionState.Idle) {
-            if (tripRepository.byId(prev.draft.trip.id) != null) {
-                nav.clear()
-                nav.setTab("history")
-                toastRes = CoreR.string.rec_saved
-            }
+    // ---- 保存事务的真实回执：后台错过 Finished 态也能正确离开盲步页并进入历史 ----
+    var handledSaveSequence by rememberSaveable { mutableStateOf(0L) }
+    LaunchedEffect(saveReceipt, sessionState) {
+        val receipt = saveReceipt ?: return@LaunchedEffect
+        if (receipt.sequence <= handledSaveSequence) return@LaunchedEffect
+        if (session.state.value !is SessionState.Idle) return@LaunchedEffect
+        val saved = tripRepository.byId(receipt.tripId) != null
+        // 「再走一个」可能在查库期间已启动新会话：此时不能把新盲步页切去历史。
+        if (session.state.value !is SessionState.Idle) {
+            handledSaveSequence = receipt.sequence
+            return@LaunchedEffect
         }
+        handledSaveSequence = receipt.sequence
+        showBlindWalk = false
+        if (saved) {
+            nav.clear()
+            nav.setTab("history")
+            toastRes = CoreR.string.rec_saved
+        }
+    }
+    // 丢弃或旧状态恢复为 Idle 时不能残留盲步空页；真正的 Active / Finished 由下方状态效果恢复。
+    LaunchedEffect(sessionState) {
+        if (sessionState is SessionState.Idle && showBlindWalk) showBlindWalk = false
     }
     // 服务自恢复采集中：给用户一次可读提示（F-REC / rec_warn_service）
     var serviceRecoverNotified by remember { mutableStateOf(false) }
@@ -427,15 +444,20 @@ private fun Root(
         null
     }
 
-    fun startBlindWith(target: BlindTarget): Unit {
+    fun startBlindWith(target: BlindTarget): Boolean {
+        if (session.state.value !is SessionState.Idle) return false
         session.start(name = "", plannedRouteId = null, blindContext = BlindContext.from(target))
+        val started = session.state.value as? SessionState.Active
+        if (started?.blindContext == null) return false
         showBlindWalk = true
         pendingServiceStart = true
         blindRunIndex += 1
+        return true
     }
 
     /** 「再走一个」优先沿用本次对话框选择，settings 仅作兜底（F-BLIND-27） */
     suspend fun startAnotherBlindWalk(): Boolean {
+        if (session.state.value !is SessionState.Idle) return false
         val fix = resolveBlindLocation() ?: return false
         val selection = blindViewModel.currentSelection.value
         val (range, mode) = if (selection != null) {
@@ -457,10 +479,7 @@ private fun Root(
             blindRunIndex,
         )
         return when (val r = blindGenerator.generate(fix.lat, fix.lng, range, mode, seed)) {
-            is GhResult.Ok -> {
-                startBlindWith(r.value)
-                true
-            }
+            is GhResult.Ok -> startBlindWith(r.value)
             is GhResult.Err -> {
                 Timber.w("盲步目标生成失败：再走一个")
                 false
@@ -483,7 +502,10 @@ private fun Root(
     }
 
     fun startRecordingWithPlan(routeId: String): Unit {
+        if (session.state.value !is SessionState.Idle) return
         session.start(name = "", plannedRouteId = routeId)
+        if (session.state.value !is SessionState.Active) return
+        showBlindWalk = false
         nav.clear()
         pendingServiceStart = true
         toastRes = CoreR.string.plan_started
@@ -573,10 +595,13 @@ private fun Root(
         }
     }
 
-    // 盲步会话（含崩溃恢复）必须回到行走页，而不是普通记录页
+    // 盲步会话（Active 与 Finished 草稿）都必须回到行走页，而不是普通记录页或空白页。
     LaunchedEffect(sessionState) {
-        val active = sessionState as? SessionState.Active
-        if (active?.blindContext != null && !showBlindWalk) showBlindWalk = true
+        when (val current = sessionState) {
+            is SessionState.Active -> showBlindWalk = current.blindContext != null
+            is SessionState.Finished -> showBlindWalk = current.draft.blindWalk != null
+            SessionState.Idle -> Unit
+        }
     }
 
     // ---- 盲步入口对话框 ----
@@ -611,7 +636,11 @@ private fun Root(
             onBack = { (context as? Activity)?.moveTaskToBack(true) },
             onFinished = { showBlindWalk = false },
             onStartAnother = { startAnotherBlindWalk() },
-            onChangeTarget = { scope.launch { startAnotherBlindWalk() } },
+            onChangeTarget = {
+                scope.launch {
+                    if (!startAnotherBlindWalk()) showBlindWalk = false
+                }
+            },
             modifier = modifier,
         )
         sessionState !is SessionState.Idle -> RecordingScreen(

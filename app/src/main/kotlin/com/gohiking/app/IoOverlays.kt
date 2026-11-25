@@ -32,7 +32,10 @@ import com.gohiking.core.resources.R as CoreR
 import com.gohiking.feature.io.ImportPreviewDialog
 import com.gohiking.feature.io.ImportReportDialog
 import com.gohiking.feature.io.IoProgressDialog
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -51,6 +54,22 @@ internal fun queryDisplayName(resolver: android.content.ContentResolver, uri: Ur
         if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
     }
     return null
+}
+
+private const val MAX_IMPORT_DOCUMENT_BYTES: Int = 256 * 1024 * 1024
+
+internal fun readImportDocument(input: InputStream): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        if (count > MAX_IMPORT_DOCUMENT_BYTES - out.size()) {
+            throw IOException("import document exceeds $MAX_IMPORT_DOCUMENT_BYTES bytes")
+        }
+        out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
 }
 
 /** app 层提供给各 Screen 的 IO 动作入口（全部经 SAF，绝不持有 Context 之外的状态） */
@@ -111,6 +130,7 @@ internal fun rememberIoOverlays(
     var pendingShareTrip by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun ioRun(block: suspend () -> Unit): Unit {
+        if (ioJob?.isActive == true) return
         ioJob = scope.launch {
             ioBusy = true
             ioErrorMsg = null
@@ -171,7 +191,7 @@ internal fun rememberIoOverlays(
             val rawSources = uris.mapNotNull { uri ->
                 val name = queryDisplayName(resolver, uri) ?: uri.lastPathSegment ?: return@mapNotNull null
                 if (!name.endsWith(".zip", ignoreCase = true)) return@mapNotNull null
-                val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                val bytes = resolver.openInputStream(uri)?.use { readImportDocument(it) }
                     ?: return@mapNotNull null
                 name to bytes
             }
@@ -198,6 +218,7 @@ internal fun rememberIoOverlays(
                 )
                     ?: userError(CoreR.string.io_error_create_file, fileName)
                 resolver.openOutputStream(docUri)?.use { content(it) }
+                    ?: userError(CoreR.string.io_error_write_file)
                 done++
                 ioProgress = ImportEngine.Progress(done, ioProgress?.total ?: 0)
             }
@@ -241,7 +262,7 @@ internal fun rememberIoOverlays(
                 val name = queryDisplayName(resolver, uri)
                     ?: uri.lastPathSegment
                     ?: context.getString(CoreR.string.common_unknown_file)
-                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytes = resolver.openInputStream(uri)?.use { readImportDocument(it) }
                     ?: userError(CoreR.string.io_error_open_file, name)
                 name to bytes
             }
@@ -330,6 +351,7 @@ internal fun rememberIoOverlays(
                 )
                     ?: userError(CoreR.string.io_error_create_file, fileName)
                 resolver.openOutputStream(docUri)?.use { content(it) }
+                    ?: userError(CoreR.string.io_error_write_file)
                 done++
                 ioProgress = ImportEngine.Progress(done, ioProgress?.total ?: 0)
             }

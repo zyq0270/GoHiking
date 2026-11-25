@@ -116,7 +116,7 @@ data class AppSettings(
     // ⚠ 两套场景（SPORT 记录进行中 / AMBIENT 常态采集）× 每项指标的可覆盖项
     //   （策略 / 优先级 / 滞回 / 记录期冻结 / 是否融合 / **输出颗粒度**）。
     // ⚠ **缺省 = 仲裁缺省规则表** ⇒ 「恢复缺省」= 删掉该项覆盖（不是存一份副本）。
-    // ⚠ **不进备份导出**（core:data 的 SettingsBackupMapper 是显式列举的白名单 ⇒ 不含这些键）。
+    // ⚠ **设备标识与长期密钥不进备份**；仲裁规则本身随设置备份。
     val arbitration: ArbitrationSettings = ArbitrationSettings(),
 ) {
     companion object {

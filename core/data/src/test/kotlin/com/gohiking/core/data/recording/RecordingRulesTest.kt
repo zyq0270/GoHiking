@@ -1,7 +1,17 @@
 package com.gohiking.core.data.recording
 
 import com.gohiking.core.data.blind.BlindSpokenMarks
+import com.gohiking.core.database.entity.BlindWalkEntity
+import com.gohiking.core.database.entity.TripEntity
 import com.gohiking.core.model.LatLngValue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -114,4 +124,105 @@ class RecordingRulesTest {
             }
         }
     }
+
+    @Test
+    fun 终态门_保存丢弃停止串行执行() = runBlocking {
+        val gate = SessionTerminalGate()
+        var running = 0
+        var maxRunning = 0
+        val jobs = (1..4).map {
+            async {
+                gate.runTerminal {
+                    running += 1
+                    maxRunning = maxOf(maxRunning, running)
+                    delay(10L)
+                    running -= 1
+                }
+            }
+        }
+        jobs.awaitAll()
+        assertEquals(1, maxRunning)
+    }
+
+    @Test
+    fun 终态门_终态事务进行时拒绝新会话且取消后释放锁() = runBlocking {
+        val gate = SessionTerminalGate()
+        val entered = CompletableDeferred<Unit>()
+        val job = launch {
+            gate.runTerminal {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        entered.await()
+        assertFalse(gate.tryStart())
+        job.cancelAndJoin()
+        assertTrue(gate.tryStart())
+        gate.finishStart()
+    }
+
+    @Test
+    fun 草稿终态_仅Idle可启动且不能覆盖Finished() {
+        val draft = testDraft("trip-1")
+        assertTrue(RecordingRules.canStart(SessionState.Idle))
+        assertFalse(RecordingRules.canStart(SessionState.Finished(draft)))
+        assertTrue(RecordingRules.isCurrentFinishedDraft(SessionState.Finished(draft), draft))
+        assertFalse(RecordingRules.isCurrentFinishedDraft(SessionState.Finished(draft), testDraft("trip-2")))
+        assertFalse(RecordingRules.isCurrentFinishedDraft(SessionState.Idle, draft))
+    }
+
+    @Test
+    fun 盲步揭晓_只按真实revealedAt恢复() {
+        val trip = testDraft("trip-1")
+        val blind = BlindWalkEntity(
+            tripId = trip.trip.id,
+            targetLat = 30.0,
+            targetLng = 120.0,
+            targetLabel = "目标",
+            targetKind = "POI",
+            startLat = 29.9,
+            startLng = 119.9,
+            plannedDistM = 1_000.0,
+            plannedPathM = null,
+            seed = 1L,
+            mode = "WALK",
+            createdAt = 1L,
+            revealedAt = null,
+        )
+        assertFalse(RecordingRules.isRevealedBlindDraft(trip))
+        assertFalse(RecordingRules.isRevealedBlindDraft(trip.copy(blindWalk = blind)))
+        assertTrue(RecordingRules.isRevealedBlindDraft(trip.copy(blindWalk = blind.copy(revealedAt = 2L))))
+    }
+
+    private fun testDraft(id: String): TripDraft = TripDraft(
+        trip = TripEntity(
+            id = id,
+            name = "测试",
+            note = null,
+            plannedRouteId = null,
+            startTime = 1L,
+            endTime = 2L,
+            durationSec = 1L,
+            movingDurationSec = 1L,
+            pausedDurationSec = 0L,
+            distanceM = 100.0,
+            totalAscentM = 5.0,
+            totalDescentM = 5.0,
+            maxAltitudeM = null,
+            minAltitudeM = null,
+            avgSpeedMps = null,
+            avgPaceSecPerKm = null,
+            maxSpeedMps = null,
+            steps = -1,
+            stepSource = "UNAVAILABLE",
+            caloriesKcal = null,
+            altitudeSource = "GPS_ONLY",
+            hasBarometer = false,
+            status = "FINISHED",
+            createdAt = 2L,
+        ),
+        markers = emptyList(),
+        droppedCount = 0,
+        pointCount = 0,
+    )
 }

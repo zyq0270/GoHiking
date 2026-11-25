@@ -11,13 +11,14 @@ targetSdk >= 35 的应用要求 native 库按 16 KB 对齐。GoHiking 使用的�
 问题**可见化**，不能也无意修复第三方 .so（不要重打包 SDK）。
 
 用法：
-    python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-7-0.apk
+    python tools/verify_16kb_alignment.py --apk app/build/outputs/apk/release/GoHiking-release-v0-10-1.apk
     python tools/verify_16kb_alignment.py --dir app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
     # 已知不合规项只报告、不阻断（CI 用这个模式）
-    python tools/verify_16kb_alignment.py --apk <apk> --allow-list libamap3dmap.so ...
+    python tools/verify_16kb_alignment.py --apk <apk> --allow-list 'libAMapSDK_MAP*'
 
-退出码：存在**未列入 --allow-list** 的不合规 .so 时为 1；全合规或不合规项全部被
-豁免时为 0。--allow-list 匹配 .so 文件名（basename），不含路径。
+退出码：存在**未列入 --allow-list** 的不合规 .so、ELF 解析失败或没有可检查对象时为 1；
+输入/参数不合法时为 2；全合规或不合规项全部被豁免时为 0。
+--allow-list 匹配 .so 文件名（basename），支持精确名与 glob，不含路径。
 """
 
 import argparse
@@ -73,6 +74,8 @@ def parse_program_headers(data):
 
     if e_phentsize < ph_struct_size:
         raise ValueError("e_phentsize(%d) 小于 program header 结构大小(%d)" % (e_phentsize, ph_struct_size))
+    if e_phnum == 0:
+        raise ValueError("ELF 没有 program header，不是有效的共享库")
 
     result = []
     for index in range(e_phnum):
@@ -81,13 +84,18 @@ def parse_program_headers(data):
             raise ValueError("第 %d 个 program header 越界" % index)
         p_type = struct.unpack_from(type_fmt, data, off)[0]
         p_align = struct.unpack_from(align_fmt, data, off + align_off)[0]
+        if p_align and p_align & (p_align - 1):
+            raise ValueError("第 %d 个 program header 的 p_align 不是 2 的幂" % index)
         result.append((p_type, p_align))
     return result
 
 
 def load_alignments(data):
     """返回所有 PT_LOAD 段的 p_align 列表（保持表内顺序）。"""
-    return [align for p_type, align in parse_program_headers(data) if p_type == PT_LOAD]
+    aligns = [align for p_type, align in parse_program_headers(data) if p_type == PT_LOAD]
+    if not aligns:
+        raise ValueError("ELF 没有 PT_LOAD 段，不是有效的共享库")
+    return aligns
 
 
 def noncompliant_load_alignments(data, page=PAGE_16K):
@@ -96,26 +104,65 @@ def noncompliant_load_alignments(data, page=PAGE_16K):
 
 
 def iter_so_from_apk(apk_path):
-    """产出 (abi, filename, bytes)，遍历 APK 内 lib/<abi>/<name>.so。"""
+    """产出 (abi, filename, bytes)，只接受规范的 lib/<abi>/<name>.so 条目。"""
+    seen = set()
     with zipfile.ZipFile(apk_path) as archive:
         for info in archive.infolist():
-            parts = info.filename.split("/")
-            if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
-                yield parts[1], parts[2], archive.read(info)
+            name = info.filename
+            if info.is_dir() or not name.endswith(".so"):
+                continue
+            parts = name.split("/")
+            unsafe = ("\\" in name or name.startswith("/")
+                      or any(part in ("", ".", "..") for part in parts))
+            if unsafe:
+                raise ValueError("APK 含不安全的 native 路径: %r" % name)
+            if parts[0] != "lib":
+                continue  # assets/ 等目录里的 .so 不是 Android native 库
+            if len(parts) != 3:
+                raise ValueError("APK native 路径不是 lib/<abi>/<name>.so: %r" % name)
+            abi, filename = parts[1], parts[2]
+            key = (abi, filename)
+            if key in seen:
+                raise ValueError("APK 含重复 native 条目: %s/%s" % key)
+            seen.add(key)
+            yield abi, filename, archive.read(info)
 
 
 def iter_so_from_dir(lib_dir):
     """产出 (abi, filename, bytes)，遍历解压后的 lib/ 目录下任意深度的 .so。"""
-    for dirpath, _dirnames, filenames in os.walk(lib_dir):
+    def raise_walk_error(error):
+        raise error
+
+    for dirpath, dirnames, filenames in os.walk(lib_dir, onerror=raise_walk_error):
+        dirnames.sort()
         for filename in sorted(filenames):
             if not filename.endswith(".so"):
                 continue
             full_path = os.path.join(dirpath, filename)
+            if os.path.islink(full_path):
+                raise ValueError("拒绝读取符号链接 .so: %s" % full_path)
             rel = os.path.relpath(full_path, lib_dir).replace("\\", "/")
             parts = rel.split("/")
             abi = parts[0] if len(parts) >= 2 else "."
             with open(full_path, "rb") as handle:
                 yield abi, filename, handle.read()
+
+
+def validate_allow_list(patterns):
+    for pattern in patterns:
+        if (not pattern or pattern in (".", "..")
+                or any(ch in pattern for ch in ("/", "\\", "\x00"))):
+            raise ValueError("allow-list 必须是非空 basename/glob，不能含路径: %r" % pattern)
+
+
+def force_utf8_console():
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
 
 
 def main(argv=None):
@@ -127,30 +174,36 @@ def main(argv=None):
     source.add_argument("--dir", help="已解压的 lib/ 目录路径（其下为 <abi>/*.so）")
     parser.add_argument(
         "--allow-list", nargs="*", default=[], metavar="NAME",
-        help="已知不合规的 .so 文件名，命中者只报告不阻断（上游 SDK 未修复时用）",
+        help="已知不合规的 .so 文件名/glob，命中者只报告不阻断（basename，不含路径）",
     )
     args = parser.parse_args(argv)
+    force_utf8_console()
 
     allow = set(args.allow_list)
-    if args.apk:
-        source_desc = "APK " + args.apk
-        entries = list(iter_so_from_apk(args.apk))
-    else:
-        source_desc = "目录 " + args.dir
-        if not os.path.isdir(args.dir):
-            print("[ERROR] --dir 不是有效目录: %s" % args.dir, file=sys.stderr)
-            return 2
-        entries = list(iter_so_from_dir(args.dir))
+    try:
+        validate_allow_list(allow)
+        if args.apk:
+            source_desc = "APK " + args.apk
+            entries = list(iter_so_from_apk(args.apk))
+        else:
+            source_desc = "目录 " + args.dir
+            if not os.path.isdir(args.dir):
+                print("[ERROR] --dir 不是有效目录: %s" % args.dir, file=sys.stderr)
+                return 2
+            entries = list(iter_so_from_dir(args.dir))
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        print("[ERROR] 无法读取检查对象: %s" % exc, file=sys.stderr)
+        return 2
 
     print("16 KB 页对齐复核 | 来源: %s" % source_desc)
     print("规则: PT_LOAD 段 p_align 必须 >= 16384 (0x4000)")
     if allow:
-        print("allow-list (只报告不阻断，按 basename 精确匹配或前缀 glob): %s"
+        print("allow-list (只报告不阻断，按 basename 精确匹配或 glob): %s"
               % ", ".join(sorted(allow)))
 
     if not entries:
-        print("[WARN] 未找到任何 lib/*/*.so —— 无可检查对象（不算不合规）")
-        return 0
+        print("[ERROR] 未找到任何 lib/*/*.so，无法完成 16 KB 对齐复核", file=sys.stderr)
+        return 1
 
     bad_libs = []       # (abi, name, [(load_index, p_align), ...])
     parse_errors = []
@@ -164,58 +217,39 @@ def main(argv=None):
         if bad:
             bad_libs.append((abi, name, bad))
 
-    def is_allowed(lib_name):
-        """
-        该 .so 是否被 allow-list 豁免。
-
-        ⚠⚠ **审查修复**：原实现只做 basename **精确匹配**，而 CI 传的是
-        `libamap3dmap.so`、实际 .so 名是 `libAMapSDK_MAP_v10_0_700.so`
-        ⇒ **豁免永远命中 0 条**，报告里「阻断 N」与「豁免 0」并存，而 `|| true`
-        把非零退出码吞掉 ⇒ 门禁看起来在、实际从未生效。
-        ⇒ 现在支持三种写法：
-          ① basename 精确（`libfoo.so`）
-          ② 前缀 / glob（`libAMapSDK_MAP*` / `libamap*`）
-          ③ 大小写不敏感（`libamap3dmap.so` vs `libAMapSDK...` 不会因此误命中，但
-             `LIBAAMAP*` 这类写法能被正确识别）
-        """
+    def matching_patterns(lib_name):
+        """只接受 basename 精确匹配或 glob；空串/隐式前缀不能豁免全部库。"""
         lib_lower = lib_name.lower()
-        for pattern in allow:
-            pat_lower = pattern.lower()
-            if lib_lower == pat_lower:
-                return True
-            if any(ch in pat_lower for ch in "*?["):
-                if fnmatch.fnmatchcase(lib_lower, pat_lower):
-                    return True
-            elif lib_lower.startswith(pat_lower):
-                # 前缀写法（`libAMapSDK_MAP*` 省略 `*` 也能命中）
-                return True
-        return False
+        return [pattern for pattern in allow
+                if lib_lower == pattern.lower()
+                or (any(ch in pattern for ch in "*?[")
+                    and fnmatch.fnmatchcase(lib_lower, pattern.lower()))]
 
     allowed_hits = {}   # allow 里的模式 -> 命中的 .so 名集合
     for abi, name, bad in bad_libs:
-        hit = is_allowed(name)
-        if hit:
-            for pattern in allow:
-                pat_lower = pattern.lower()
-                if (name.lower() == pat_lower
-                        or (any(ch in pat_lower for ch in "*?[") and fnmatch.fnmatchcase(name.lower(), pat_lower))
-                        or (not any(ch in pat_lower for ch in "*?[") and name.lower().startswith(pat_lower))):
-                    allowed_hits.setdefault(pattern, set()).add(name)
-        tag = "ALLOWED" if hit else "NG"
+        hits = matching_patterns(name)
+        for pattern in hits:
+            allowed_hits.setdefault(pattern, set()).add(name)
+        tag = "ALLOWED" if hits else "NG"
         for load_index, p_align in bad:
             print("[%s] abi=%-12s name=%-32s LOAD#%d p_align=0x%x (%d) < 16384"
                   % (tag, abi, name, load_index, p_align, p_align))
 
     for err in parse_errors:
-        print("[WARN] 无法解析 %s（跳过，不计入合规）" % err, file=sys.stderr)
+        print("[ERROR] 无法解析 %s（门禁失败）" % err, file=sys.stderr)
 
-    allowed = [item for item in bad_libs if is_allowed(item[1])]
-    blocking = [item for item in bad_libs if not is_allowed(item[1])]
+    allowed = [item for item in bad_libs if matching_patterns(item[1])]
+    blocking = [item for item in bad_libs if not matching_patterns(item[1])]
     total_bad_segments = sum(len(item[2]) for item in bad_libs)
+    compliant = len(entries) - len(bad_libs) - len(parse_errors)
     print("汇总: 总 .so %d / 合规 %d / 不合规 %d (其中 allow-list 豁免 %d, 阻断 %d) "
           "/ 不合规 LOAD 段 %d / 解析失败 %d"
-          % (len(entries), len(entries) - len(bad_libs), len(bad_libs),
+          % (len(entries), compliant, len(bad_libs),
              len(allowed), len(blocking), total_bad_segments, len(parse_errors)))
+
+    if parse_errors:
+        print("结论: %d 个 .so 无法解析，不能判定为合规" % len(parse_errors), file=sys.stderr)
+        return 1
 
     # ⚠⚠ 审查修复：**豁免清单命中 0 条 = 清单失效 = 门禁失效**，必须当成失败。
     #   历史上 allow-list 写 `libamap3dmap.so`、实际 .so 是 `libAMapSDK_MAP_v10_0_700.so`

@@ -1405,14 +1405,21 @@ class HuaweiSession(
             var ack: HuaweiBlockAck? = null
             var gotChunk = false
             while (true) {
+                // ⚠ 内层每次读包前也查整轮预算：持续 ACK / 坏分片不能绕过外层检查。
+                if (wallClock.expired()) {
+                    budgetExceeded = true
+                    break
+                }
                 val reply = awaitAnyResponseOrNull(
                     commands = setOf(
                         HuaweiFileTransfer.COMMAND_REQUEST_BLOCK,
                         HuaweiFileTransfer.COMMAND_FILE_BLOCK,
                     ),
                     timeoutMs = responseTimeoutMs,
+                    wallClock = wallClock,
                 )
                 if (reply == null) {
+                    if (wallClock.expired()) budgetExceeded = true
                     // ⚠ 超时 ⇒ 这一块**没拿到数据** ⇒ 放弃这一轮（**已取到的照常保留**）
                     Timber.w(
                         "wearable.huawei.file cmd=0a04 offset=%d 等回包超时 ⇒ 放弃这一轮",
@@ -1483,6 +1490,11 @@ class HuaweiSession(
                     }
                 }
                 if (failed) break
+                // ⚠ 本步可能被大量立即返回的响应消耗掉预算。
+                if (wallClock.expired()) {
+                    budgetExceeded = true
+                    break
+                }
                 // ⚠ **收全了就停**（分片字节数 == 文件总大小）
                 if (assembler.receivedBytes >= info.totalSize) break
                 // ⚠ ack 与分片都拿到了 ⇒ 这一块结束
@@ -1506,17 +1518,7 @@ class HuaweiSession(
         }
 
         // ⑤ 0x0A06 传输结束（⚠ **官方不回包** ⇒ 发了就当成了）
-        Timber.i("wearable.huawei.file tx cmd=0a06")
-        try {
-            sendCommand(
-                HuaweiFileTransfer.COMMAND_TRANSFER_END,
-                HuaweiFileTransfer.transferEndPayload(),
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w("wearable.huawei.file cmd=0a06 发送失败：%s", e.message)
-        }
+        sendTransferEndSafely()
 
         // ⑥ 收尾：拼字节 + 落盘 + 日志
         val bytes = assembler.assemble()
@@ -1569,6 +1571,20 @@ class HuaweiSession(
             )
         }
         return result
+    }
+
+    private suspend fun sendTransferEndSafely() {
+        Timber.i("wearable.huawei.file tx cmd=0a06")
+        try {
+            sendCommand(
+                HuaweiFileTransfer.COMMAND_TRANSFER_END,
+                HuaweiFileTransfer.transferEndPayload(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("wearable.huawei.file cmd=0a06 发送失败：%s", e.message)
+        }
     }
 
     /**
@@ -1636,11 +1652,13 @@ class HuaweiSession(
      *
      * @param commands 期望的命令字集合。
      * @param timeoutMs 单步等回包的超时。
+     * @param wallClock 可选的整轮墙钟兜底；噪声帧持续立即返回时也能及时退出。
      * @return 回包；**没等到 ⇒ null**。
      */
     private suspend fun awaitAnyResponseOrNull(
         commands: Set<Int>,
         timeoutMs: Long,
+        wallClock: HuaweiWallClockBudget? = null,
     ): HuaweiPendingResponse? = try {
         // ⚠⚠ 用**自有的截止时间**（不是 `withTimeoutOrNull`）—— 后者挂在全局
         //   `kotlinx.coroutines.DefaultExecutor` 上 ⇒ 那根线程被卡住时**超时也会失效**
@@ -1649,6 +1667,7 @@ class HuaweiSession(
             var found: HuaweiPendingResponse? = null
             val skipped = mutableListOf<Int>()
             while (found == null) {
+                if (wallClock?.expired() == true) return@within null
                 val frame = channel.readFrame()
                 if (frame.command !in commands) {
                     // ⚠ 心跳 / 别的命令的回包 ⇒ 记下来（**在协程体里打**，这里只收集）

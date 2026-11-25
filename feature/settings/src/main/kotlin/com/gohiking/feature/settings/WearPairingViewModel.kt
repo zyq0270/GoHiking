@@ -130,6 +130,10 @@ class WearPairingViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
+    private var scanJob: kotlinx.coroutines.Job? = null
+    private var connectJob: kotlinx.coroutines.Job? = null
+    private var operationGeneration = 0L
+
     /**
      * 重新进入本页时复位（回到「权限」起点）。
      *
@@ -137,6 +141,9 @@ class WearPairingViewModel(
      * 「已连接 ⇒ 回设备列表」的副作用弹出去 ⇒ **根本看不到设备列表**。
      */
     fun reset() {
+        operationGeneration++
+        scanJob?.cancel()
+        connectJob?.cancel()
         _phase.value = Phase.Permission
         _found.value = emptyList()
         _foundCount.value = 0
@@ -145,14 +152,24 @@ class WearPairingViewModel(
 
     /** 开始列举系统里的蓝牙设备。 */
     fun scan() {
+        operationGeneration++
+        val generation = operationGeneration
+        scanJob?.cancel()
+        connectJob?.cancel()
         _phase.value = Phase.Listing
         _foundCount.value = 0
         // ⚠ 列举时顺手刷新一次链路状态（ACL 广播是**事件驱动**的，
         //   两次列举之间如果链路变了、又没有广播，就只能靠这次轮询纠正）。
         linkTracker.refresh()
-        viewModelScope.launch {
-            val result = runCatching { health.discover() }
-                .getOrElse { DeviceDiscoveryResult(emptyList(), DeviceReason.UNKNOWN) }
+        scanJob = viewModelScope.launch {
+            val result = try {
+                health.discover()
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                DeviceDiscoveryResult(emptyList(), DeviceReason.UNKNOWN)
+            }
+            if (generation != operationGeneration) return@launch
             val failure = result.failure
             when {
                 failure != null && result.devices.isEmpty() -> _phase.value = Phase.Empty(failure)
@@ -183,21 +200,35 @@ class WearPairingViewModel(
 
     /** 发起连接（连接 → 成功则回列表，失败则进失败态）。 */
     private fun startConnect(device: HealthDevice, clearFailureCache: Boolean = false) {
+        operationGeneration++
+        val generation = operationGeneration
+        scanJob?.cancel()
+        connectJob?.cancel()
         _phase.value = Phase.Connecting(device)
-        viewModelScope.launch {
-            if (clearFailureCache) {
-                // ⚠ **必须先作废失败负缓存**：它防的是**手抖连点**（一次探测要逐个驱动试、
-                //   每个传输层 8 s 超时），**不是**用户的**主动重试**
-                //   ⇒ 不作废的话，PRD §6.11.5 写的「解绑后**一键重试**」会被挡 60 s。
-                health.invalidateConnectCache(device)
-            }
-            when (val result = health.connectAndBind(device)) {
-                is HealthResult.Success -> {
-                    _connectedDevice.value = device
-                    _phase.value = Phase.Done
+        connectJob = viewModelScope.launch {
+            try {
+                if (clearFailureCache) {
+                    health.invalidateConnectCache(device)
                 }
-                is HealthResult.Failure -> _phase.value = Phase.Failed(
-                    reason = result.reason,
+                val result = health.connectAndBind(device)
+                if (generation != operationGeneration) return@launch
+                when (result) {
+                    is HealthResult.Success -> {
+                        _connectedDevice.value = device
+                        _phase.value = Phase.Done
+                    }
+                    is HealthResult.Failure -> _phase.value = Phase.Failed(
+                        reason = result.reason,
+                        device = device,
+                        failedAtMs = System.currentTimeMillis(),
+                    )
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                if (generation != operationGeneration) return@launch
+                _phase.value = Phase.Failed(
+                    reason = DeviceReason.UNKNOWN,
                     device = device,
                     failedAtMs = System.currentTimeMillis(),
                 )
