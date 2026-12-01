@@ -626,13 +626,16 @@ fun RecordingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = { showPlanPicker = true }) {
+                    val linkedText = active.plannedRouteId?.let { id ->
+                        val planName = savedPlans.firstOrNull { it.route.id == id }?.route?.name
+                        stringResource(
+                            CoreR.string.rec_plan_linked,
+                            planName?.takeIf { it.isNotEmpty() }
+                                ?: stringResource(CoreR.string.plan_unnamed_label),
+                        )
+                    } ?: stringResource(CoreR.string.rec_plan_associate)
                     Text(
-                        text = active.plannedRouteId?.let { id ->
-                            stringResource(
-                                CoreR.string.rec_plan_linked,
-                                savedPlans.firstOrNull { it.route.id == id }?.route?.name ?: "",
-                            )
-                        } ?: stringResource(CoreR.string.rec_plan_associate),
+                        text = linkedText,
                         fontSize = 12.sp,
                     )
                 }

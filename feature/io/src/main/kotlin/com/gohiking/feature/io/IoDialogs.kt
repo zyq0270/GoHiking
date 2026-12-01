@@ -329,7 +329,7 @@ private fun ContentNoteLine(includeGpx: Boolean, includeMedia: Boolean): Unit {
                 IoContentFlag.MEDIA -> stringResource(CoreR.string.set_io_backup_media)
             }
             Text(
-                text = "• $label",
+                text = stringResource(CoreR.string.label_with_bullet, label),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

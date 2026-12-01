@@ -39,7 +39,9 @@ jobs:
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1 || true
+          # ⚠ 第三轮审阅修复（N-07）：**安装步骤不再吞失败** —— 装失败时构建稍后以
+          #   晦涩错误爆雷、排障成本高；licenses 接受可重复 ⇒ 保留 `|| true`。
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1
 
       # 签名密钥双模式（与 NASMusicTV 同款）：
       #   - 模式 A（正式签名）：仓库 Secrets 配置 SIGNING_KEYSTORE_BASE64（keystore 文件的 base64）
@@ -201,7 +203,9 @@ jobs:
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1 || true
+          # ⚠ 第三轮审阅修复（N-07）：**安装步骤不再吞失败** —— 装失败时构建稍后以
+          #   晦涩错误爆雷、排障成本高；licenses 接受可重复 ⇒ 保留 `|| true`。
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1
       # v0.7.0：DEV §8.7 覆盖率目标改用「用例数基线」代理门禁（Kover 未接入，
       # 原因见 tools/check_test_baseline.py 头注释）；:core:resources:checkStringKeys 与
       # 本地提交前门禁同口径。lintDebug 已有独立 lint job（本文件下方），此处不重复。
@@ -248,7 +252,9 @@ jobs:
       - name: Set up Android SDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1 || true
+          # ⚠ 第三轮审阅修复（N-07）：**安装步骤不再吞失败** —— 装失败时构建稍后以
+          #   晦涩错误爆雷、排障成本高；licenses 接受可重复 ⇒ 保留 `|| true`。
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-35" "build-tools;35.0.0" 2>&1
       - name: Run lint
         run: ./gradlew lintDebug --stacktrace
       - name: Upload lint report
@@ -296,7 +302,8 @@ jobs:
       # ⚠⚠ 审查修复：STD-4-03 —— **测试源集也要扫**。
       #   ⚠ `detekt.yml` 与 DEV §1.2 都声明「**清空 detekt 默认的『排除测试树』⇒ 测试树同样禁 `!!`**」
       #   ⇒ ⇒ 此前 CI 只跑 `detektMain` ⇒ **测试树零覆盖** ⇒ 那句声明是**空头承诺**。
-      #   ⇒ ⇒ `detektTest` 覆盖各变体的测试源集（unit test + android test）。
+      #   ⇒ ⇒ `detektTest` 覆盖各变体的**单元测试**源集（androidTest 另立任务 `detektDebugAndroidTest`，
+      #       当前 CI 未跑 —— androidTest 仅 5 个插桩文件、无违规故暂无实害；扩覆盖另议）。
       - name: detekt (test sources)
         run: ./gradlew detektTest --continue
       - name: ktlint
@@ -331,8 +338,10 @@ jobs:
         run: |
           APK=$(find downloaded -name '*.apk' -print -quit)
           if [ -z "$APK" ]; then
-            echo "::warning::未下载到 release APK，跳过 16 KB 复核"
-            exit 0
+            # ⚠ 第三轮审阅修复（N-01）：未下载到 APK = 构建产物缺失 ⇒ **主动失败**，
+            #   不再静默 exit 0（与 verifyReleaseAssets 同口径；「空输入静默通过」是门禁漏洞）。
+            echo "::error::未下载到 release APK，16 KB 复核无法执行"
+            exit 1
           fi
           {
             echo "## 16 KB 页对齐复核（只报告，不阻断）"

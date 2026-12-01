@@ -446,7 +446,12 @@ private fun Root(
 
     fun startBlindWith(target: BlindTarget): Boolean {
         if (session.state.value !is SessionState.Idle) return false
-        session.start(name = "", plannedRouteId = null, blindContext = BlindContext.from(target))
+        // ⚠ 第三轮审阅修复（N-DATA-06）：`start()` 现在会返回 false（终态门被占 /
+        //   上一场还在收尾）⇒ 给用户提示，不静默吞掉这次点击。
+        if (!session.start(name = "", plannedRouteId = null, blindContext = BlindContext.from(target))) {
+            toastRes = CoreR.string.rec_start_busy
+            return false
+        }
         val started = session.state.value as? SessionState.Active
         if (started?.blindContext == null) return false
         showBlindWalk = true
@@ -503,7 +508,11 @@ private fun Root(
 
     fun startRecordingWithPlan(routeId: String): Unit {
         if (session.state.value !is SessionState.Idle) return
-        session.start(name = "", plannedRouteId = routeId)
+        // ⚠ 第三轮审阅修复（N-DATA-06）：start() 失败（终态门被占 / 上一场还在收尾）⇒ 提示，不静默吞点击
+        if (!session.start(name = "", plannedRouteId = routeId)) {
+            toastRes = CoreR.string.rec_start_busy
+            return
+        }
         if (session.state.value !is SessionState.Active) return
         showBlindWalk = false
         nav.clear()

@@ -160,7 +160,18 @@ class HealthSampleBuffer(
      *   可空列**不参与外键检查** ⇒ 删行程不会动到它。
      * @return 按时间戳（= 窗口起点）升序的窗口行列表；缓冲为空时返回空列表。
      */
-    fun toEntities(tripId: String?): List<HealthSampleEntity> = synchronized(lock) {
+    fun toEntities(tripId: String?): List<HealthSampleEntity> =
+        drainedWindows().mapNotNull { it.toEntity(tripId) }.sortedBy { it.timestamp }
+
+    /**
+     * **取走**缓冲里的全部已定稿窗口（**不做实体转换**）。
+     *
+     * ⚠⚠ 第三轮审阅修复（N-DATA-01）：实体转换必须由调用方在**事务之外**做 ——
+     *   转换在事务内进行时，事务回滚会把「已取走」的窗口行**留在缓冲外**，
+     *   重试时缓冲为空 ⇒ 整场健康数据静默丢弃。
+     *   ⇒ 本方法只负责「取走」，实体化交给调用方；失败时调用方用 [restoreWindows] 回灌。
+     */
+    fun drainedWindows(): List<AggregatedWindow> = synchronized(lock) {
         // ⚠⚠ 审查修复：**必须取走**（drain）而不是只读。
         //   原实现用 `aggregator.finalizeAll()`（纯读、窗口不移除）+ 不清 `finalizedWindows`
         //   ⇒ `toEntities()` 第二次调用（「保存失败 → 重试」这条 UI 路径）会产出**同一批行**，
@@ -168,8 +179,18 @@ class HealthSampleBuffer(
         val drained = finalizedWindows + aggregator.drainFinalized()
         finalizedWindows.clear()
         drained
-            .mapNotNull { it.toEntity(tripId) }
-            .sortedBy { it.timestamp }
+    }
+
+    /**
+     * **回灌**一批实体对应的窗口（第三轮审阅 N-DATA-01：保存失败时把取走的窗口还回去）。
+     *
+     * ⚠ 只在调用方确认「这批实体**没有**写入数据库」时调用（事务回滚 / 写入失败）；
+     *   绝不能对「已提交」的批次回灌（会重复落库）。
+     * ⚠ 回灌**按时间升序插到队头**（`addAll(0, …)`）—— 与 [drainedWindows] 的排序口径一致，
+     *   保证重试时 `toEntities()` 的输出顺序不变。
+     */
+    fun restoreWindows(entities: List<HealthSampleEntity>) = synchronized(lock) {
+        finalizedWindows.addAll(0, entities.mapNotNull { it.toWindow() })
     }
 
     /** 当前缓冲的**窗口行**条数（已定稿 + 进行中；各指标 × 各来源之和）。 */
@@ -237,6 +258,25 @@ class HealthSampleBuffer(
             minValue = min,
             maxValue = max,
             sampleCount = sampleCount,
+        )
+    }
+
+    /** 实体 ⇒ 窗口行的逆转换（仅用于 [restoreWindows] 的失败回灌）。 */
+    private fun HealthSampleEntity.toWindow(): AggregatedWindow? {
+        // ⚠ 老原始行（窗口列为 NULL）不在回灌范围 —— 它本来就不该出现在这条路径上
+        val windowStart = windowStartMs ?: return null
+        // ⚠ 第三轮审阅（N-DATA-01）：wire 串解码（`toEntity` 的逆转换）；
+        //   认不出的能力（UNKNOWN）不出现在回灌范围
+        val metric = HealthCapability.fromWire(capability).toMetricClass() ?: return null
+        return AggregatedWindow(
+            metric = metric,
+            sourceId = sourceId,
+            windowStartMs = timestamp,
+            windowEndMs = windowStart,
+            value = value,
+            min = minValue,
+            max = maxValue,
+            sampleCount = sampleCount ?: 0,
         )
     }
 

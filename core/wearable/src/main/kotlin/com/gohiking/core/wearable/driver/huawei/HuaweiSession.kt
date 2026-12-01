@@ -1836,7 +1836,14 @@ class HuaweiSession(
             return null
         }
         // ⚠ 原始字节（首次真机跑用它校准解析器）
-        Timber.i("wearable.huawei.fetch block=%d raw=%s", index, payload.toHex())
+        // ⚠ 第三轮审阅修复（N-WEAR-03）：块载荷可达数 KB，全量 hex 与全仓截断口径不一致
+        //   ⇒ 只打前 64 字节（与 `FILE_RAW_HEX_DUMP_BYTES` 同口径，够认结构、不刷屏）。
+        val rawDumpLen = minOf(payload.size, FILE_RAW_HEX_DUMP_BYTES)
+        Timber.i(
+            "wearable.huawei.fetch block=%d raw=%s",
+            index,
+            payload.copyOfRange(0, rawDumpLen).toHex(),
+        )
         val records = HuaweiMinuteData.parseBlock(payload)
         // ⚠ **块起始秒**（表侧给的）⇒ 用来判「哪一块更新」（日志里的 newestMs）
         val startSeconds = HuaweiBusinessCommand.parseMinuteBlockStartSeconds(payload)

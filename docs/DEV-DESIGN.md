@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 文档名称 | 去爬山 GoHiking 开发设计文档 |
-| 文档版本 | v1.57 |
+| 文档版本 | v1.58 |
 | 文档状态 | 初稿（**§9.2 的可 PC 化项已实测完成**，见 §9.2.1；其余 15 行分列 §9.2.2「缺 Key / 构建产物」与 §9.2.3「必须真机」；§9.5 的 C 类已全部裁定，D 类已全部落地 PRD） |
 | 最后更新 | 2026-11-23 |
-| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.75**（v0.7.0 全量补齐 + 设置页分块 `F-SET-09` + 设置项全部接线 + 主题模式 `F-SET-10` + 可穿戴健康设备 `F-WEAR-01~20` + 连接维持与自动重连 `F-WEAR-21` + **数据仲裁 `F-WEAR-22~30`** + **设备能力与活动量 `F-WEAR-31~47`** + **睡眠统一结构 / 区间仲裁 / 落库两表 / 阶段自算 / REM 不可得 / 多段多来源与图表窗口 `F-WEAR-44` ㉔–㊱** + **周期取数与协议级截止时间 `F-WEAR-48~50`** + **第二可穿戴来源：LuckRing 智能戒指 `F-WEAR-51~65`**（两套协议并存 / 固件分期 / 精确区间落库 / 区间仲裁 / 分阶段能力声明 / 探针纪律）+ **BLE 扫描发现来源 / 设备身份口径 / 失败原因优先级 `F-WEAR-66~67`**（用户主动扫描 / 12 s 上限 / 扫描与连接互斥 / 权限按需索取 / 地址优先+令牌校验 / 原因优先级订正）；§13 重算 **382** 条） |
+| 上游需求基线 | [docs/PRD.md](./PRD.md) **v1.76**（v0.7.0 全量补齐 + 设置页分块 `F-SET-09` + 设置项全部接线 + 主题模式 `F-SET-10` + 可穿戴健康设备 `F-WEAR-01~20` + 连接维持与自动重连 `F-WEAR-21` + **数据仲裁 `F-WEAR-22~30`** + **设备能力与活动量 `F-WEAR-31~47`** + **睡眠统一结构 / 区间仲裁 / 落库两表 / 阶段自算 / REM 不可得 / 多段多来源与图表窗口 `F-WEAR-44` ㉔–㊱** + **周期取数与协议级截止时间 `F-WEAR-48~50`** + **第二可穿戴来源：LuckRing 智能戒指 `F-WEAR-51~65`**（两套协议并存 / 固件分期 / 精确区间落库 / 区间仲裁 / 分阶段能力声明 / 探针纪律）+ **BLE 扫描发现来源 / 设备身份口径 / 失败原因优先级 `F-WEAR-66~67`**（用户主动扫描 / 12 s 上限 / 扫描与连接互斥 / 权限按需索取 / 地址优先+令牌校验 / 原因优先级订正）；§13 重算 **382** 条） |
 | 相关文档 | [docs/FEASIBILITY-TERRAIN.md](./FEASIBILITY-TERRAIN.md) v1.2 · [docs/WEARABLE-HEALTH-DEVICE.md](./WEARABLE-HEALTH-DEVICE.md) v2.17（可穿戴健康设备接入层，§16 含真机复测清单）· [docs/BLE-RING-INTEGRATION.md](./BLE-RING-INTEGRATION.md) v1.6（JRing 驱动实测档案） |
 | 代码仓库 | https://github.com/hxzhang2000/GoHiking |
 | 文档用途 | 实现规格 / 编码依据 / 代码评审基准 |
@@ -2587,7 +2587,23 @@ android {
 
 ### 7.3 CI 流水线（GitHub Actions）
 
+> ⚠⚠ **第三轮审阅订正（2026-11-24，N-02）**：本节此前的 YAML 示例已落后于真实流水线两代
+> （`checkout@v4` vs 实际 v5、`detekt` 无类型解析 vs 实际 `detektMain`/`detektTest`、
+> `koverXmlReport` 已移除、「CI 无真实 Key 只跑编译」与现行「发布路径缺 Key 硬失败」直接矛盾）
+> ⇒ **实际流水线以 `.github/workflows/build.yml` 为准**，本节示例仅作历史参考。
+> 现行口径摘要：
+>
+> | Job | 阻塞项 |
+> |---|---|
+> | `build` | `assembleDebug` + `checkStringKeys`；tag 发布且缺 `AMAP_KEY_RELEASE` ⇒ **硬失败**（不发 Release） |
+> | `test` | `testDebugUnitTest`（全模块）+ `python tools/check_test_baseline.py`（用例数下限） |
+> | `lint` | `:app:lintDebug`（`warningsAsErrors` 仅 app + wearable，棘轮） |
+> | `static-analysis` | `detektMain`（带类型解析）+ `detektTest` + `ktlintCheck` |
+> | `room-migration-test` | 模拟器上的迁移测试（Robolectric 版本地可跑） |
+> | `check-16kb` | 只报告不阻断（allow-list = `libAMapSDK_MAP*`，清单失效即红） |
+
 ```yaml
+# ⚠ 示例为**历史遗留**（与 build.yml 已脱节两代）—— 见上方订正说明，勿照抄
 name: CI
 on:
   push: { branches: [main, develop] }
@@ -2637,16 +2653,23 @@ jobs:
 
 ### 7.4 Lint 与 detekt 门禁配置
 
+> ⚠⚠ **第三轮审阅订正（2026-11-24，N-03）**：本节此前的代码块写「各模块同理」+
+> `warningsAsErrors = true`，但实际**根 `build.gradle.kts` 集中配置**且**不统一开
+> `warningsAsErrors`**（棘轮决策：存量清完再逐模块开）。照文档写会造成口径分叉。
+
+实际配置（唯一出处：`build.gradle.kts` 的 `plugins.withId("com.android.library")` 块）：
+
 ```kotlin
-// app/build.gradle.kts（各模块同理）
-android {
-    lint {
-        warningsAsErrors = true
-        abortOnError = true
-        checkDependencies = true
-        disable += setOf("GradleDependency", "OldTargetApi")   // 不因「有新版本可用」红
-        // 关键：这两条是 PRD F-I18N-41 要求的门禁，必须为 error
-        error += setOf("HardcodedText", "MissingTranslation", "ExtraTranslation")
+// build.gradle.kts（根）—— 所有 Android 模块统一生效，无需各模块重复写
+plugins.withId("com.android.library") {
+    extensions.configure<LibraryExtension>("android") {
+        lint {
+            abortOnError = true                                    // 错误必须阻断
+            error += setOf("HardcodedText", "MissingTranslation", "ExtraTranslation") // F-I18N-41 三条红线
+            disable += setOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
+            // ⚠ warningsAsErrors **不统一开**：存量告警未逐模块评估 ⇒ 棘轮
+            //   （app 与 core:wearable 已开，其余模块清完存量再逐个开）
+        }
     }
 }
 ```
@@ -3193,6 +3216,7 @@ build/
 | D-137 | **协议截止时间与账号来源的「可注入开关」**（2026-11-21）：`HuaweiHealthDriver` 的三个注入点 —— ① `fileTransferProbeEnabled`（**默认关**，发布版不发未确证命令）；② `fileProtocolFamily`（service 10 / 44 可运行时切换）；③ `accountIdSource`（见 D-133）。⚠ companion 里**不再有可变字段**（原 `fileNameCommandEnabled` / `fileTransferProbeRan` 全部下沉为实例级）⇒ 符合 DEV §1.2「禁 object 单例内的可变字段」 | 审查修复 STD-1-01 / STD-1-12 |
 | D-138 | **健康页的读窗口与时区口径**（2026-11-21）：读库窗口 **7 天**（`HealthViewModel` 的 `HISTORY_WINDOW_MS`）；时区偏移**可注入**（`currentTzOffsetMinutes`）⇒ 事后改时区 / 跨时区查看时，历史仍按**当时当地**的入睡时刻还原；⚠ **界面与 ViewModel 必须同一套时区口径**（不许界面另用 `ZoneId.systemDefault()`）⇒ 跨时区时「测于 HH:mm」与归属日不错位 | 审查修复 STD-5-08 / SPC-5-09 |
 | D-139 | **代码审查报告（2026-11-20）整改的**所有者裁定登记**（2026-11-21）：① **睡眠落库口径 = 分钟网格级**（见 D-130）；② **日期切换是健康页统一的一个控件**（切换时每个指标的数据同时切换；睡眠图表跟随所选日、时间窗跨两天），睡眠**不做独立页、不做大字**；③ 「数据仲裁」子页**列出**睡眠条目且**可编辑**（当前只有一条睡眠规则，以后可能增加睡眠规则 ⇒ 规则表**须可扩展**；睡眠仍**不进数值仲裁引擎**，走区间仲裁）；④ 气压掉线判定 **30 s** / 压力 **120 s**（与 §6.11.3 缺省表一致；⚠ 审查报告 STD-4-12 的「120 s」结论有误）；⑤ `fusionAllowed` = **融合总闸**（PRD v1.54 ①，实现不变）；⑥ 首配 step1 超时**保持 90 s**（D-97 ②；真机「用户走到表前可能超 90 s」的顾虑登记在此，若将来真机误判 ⇒ 再补一条 D-nn 改成 180 s）；⑦ `0x0A01` 文件名命令**保持默认关**（反编译源核验的官方睡眠路径；PRD ⑳ 与 ㉓ 的字面冲突仍待订正）；⑧ service 44 的**块阶段命令号仍未探过** ⇒ 沿用已确证的 service 10 块阶段命令 |
+| D-140 | **第三轮全量审阅（2026-12-01）的修复登记** —— ① **N-DATA-01（P1）**：`RecordingSession.save()` 的健康实体转换移出事务 + 失败回灌（`HealthSampleBuffer.restoreWindows` / `toWindow` 逆转换）⇒ 事务回滚后重试不再静默丢整场健康数据（上轮 V-AGG-01 drain 语义的组合副作用）；② **N-WEAR-01（P1）**：jring `RingBytes` 四读函数加 require 边界检查 + `RingResponseParser.parse` 入口收紧为帧长守卫（`RingFrameCodec.FRAME_LENGTH`）⇒ 畸形短帧不再炸样本流；③ **N-DATA-02**：stop() 落 `STOP_REQUESTED` 快照标记，恢复侧只认 RECORDING/PAUSED（不复活用户已停止的会话）；④ **N-DATA-03**：崩溃恢复反算极值按 `quality==0` 过滤，与实时链路同口径；⑤ **N-DATA-04**：导入内嵌线路 id 与 `plannedRouteId` 不一致 ⇒ 置 null + warning（不留悬空引用）；⑥ **N-DATA-05**：`MediaScanner.Result` 增 `deletionSyncSkipped` + 照片地图页一次性说明；⑦ **N-DATA-06**：`start()` 返回 Boolean，三处调用点给提示（不再静默吞点击）；⑧ **N-WEAR-02**：`readVarInt` 限 5 组 + 移位前查溢出，超限返回 null；⑨ **N-WEAR-03**：分钟块 raw hex 截断 64B；⑩ **CI 三项**（N-01 未下载到 APK 主动失败 / N-06 detektTest 注释收窄 / N-07 SDK 安装不吞失败）；⑪ **文档漂移**（N-02 DEV §7.3 指针式订正 / N-03 §7.4 集中配置口径 / N-04 CONTRIBUTING 补基线脚本 / N-05 DEV 头部上游 v1.76）；⑫ **i18n 红线推广**：plan / blindwalk / recording 十余处拼接改带参资源键 | 审阅报告 `docs/archive/GoHiking-代码审阅报告-2026-12-01.md` |
 | D-124 | **睡眠两表 + 去重键订正 + 区间重叠读**（2026-11-20，所有者裁定「支持多个睡眠段、多个来源」；PRD v1.68 `F-WEAR-44` ㊱）—— **① 为什么新开两表** —— `health_sample` 的形状是「能力 + 窗口 + **标量值**」⇒ **装不下「一夜多段」；睡眠又是设备属性类 ⇒ 现有落库出口会把它**整批丢掉** ⇒ ⇒ 睡眠走**独立通道**（`sleep_night` 一夜一行 + `sleep_segment` 一段一行，FK `ON DELETE CASCADE`）⇒ Room **升 v10**（`MIGRATION_9_10` + `schemas/10.json`，⚠ v10 **未发布** ⇒ 现在改形状最便宜）。**② ⚠⚠ 去重键订正（数据丢失级）** —— 原键「**（归属日，来源）**」唯一 ⇒ **同一天的第二段睡眠会被吞掉**（白天补觉 + 夜间觉 ⇒ 后写的那行顶掉先写的那行 ⇒ **整段数据丢失**）⇒ ⇒ 改为「**（来源，本夜首段起点）**」唯一；`localDateEpochDay` 降为**普通索引**（历史列表仍用它，语义 = **起始日**）；`fallAsleepAtMs` / `wakeUpAtMs` 由可空改 **NOT NULL**（⇒ **空夜不落库**，绝不造「00:00 哨兵」）。**③ 替换语义 + 重叠清理** —— 落库走 `replaceNight`（一个 `@Transaction`：查去重键 → 更新或插入 → **先删旧段** → 写新段）⇒ 不留两套分段（重叠条 + 时长翻倍 = 伪数据）；另加一道**同源区间精确重叠**的清理（首段起点漂移 ⇒ 僵尸行）⇒ ⚠ 判据是**半开区间**（`old.fall < new.wake && old.wake > new.fall`）且**相接不算重叠** ⇒ 白天补觉不会被误删；⚠ **禁止 epsilon**（放宽会把「相邻但独立」的两段睡眠判成重叠 ⇒ 误删合法补觉）。**④ 读路径改区间重叠** —— 新增 `nightsOverlapping` / `observeNightsOverlapping`（`fallAsleepAtMs < winEnd AND wakeUpAtMs > winStart`，排序键 `(fallAsleepAtMs, sourceId, id)` 钉死）⇒ 因为**按归属日过滤永远读不到**「23:10(D-1) → 07:05(D)」那一夜；`nightAt` 改 `nightsAt`（新键下**同源同一天可以有多夜**）。**⑤ ⚠ 闸门补强** —— `tools/db-verify/verify_room_migrations.py` 此前**不比较索引的唯一性、也不读外键** ⇒ 本次正好踩中（要设 UNIQUE、要保留 FK）⇒ 补 `unique` + `PRAGMA foreign_key_list` 校验 + **反向验证**（把 UNIQUE 改成普通 INDEX / 删掉 FOREIGN KEY ⇒ 脚本报不一致）。**⑥ ⚠ `10.json` 是 KSP 产物** ⇒ 顺序必须是「改实体 → `:core:database:kspDebugKotlin` → 读回 `10.json` → 把 `createSql` **逐字**抄进迁移」⇒ **不许手改**（手改会被下一次构建覆盖 ⇒ 脚本与运行期校验双向失真）。**⑦ 已知取舍** —— 重叠清理是**整行删除** ⇒ 源方二次落库若数据被截短，旧夜的非重叠尾部会被清掉（=「源方最新数据覆盖该时段」的替换语义） | **PRD v1.68**（`F-WEAR-44` ㊱；需求总数 **363** 不变） |
 | D-123 | **「数据仲裁」配置界面**（2026-11-19；PRD `F-WEAR-39` / `F-WEAR-41`）—— **① 落点** —— 设置 → 健康设备 → **数据仲裁** 子页（`WearArbitrationScreen` + `WearArbitrationViewModel` + `WearArbitrationFormat`）。**② 内容** —— 顶部一句说明（**两套场景互不影响** + **颗粒度只对之后新采的数据生效**、切换场景**不重算历史**）；**场景切换**（运动 `SPORT` / 日常 `AMBIENT`，各自独立）；**逐项指标**（按指标全集 **15 项**分组）：**策略 / 优先级 / 掉线判定（滞回）/ 输出颗粒度**（⚠ **只有 1 分钟 / 30 分钟**，无「保留原始」）+ **当前生效源**；改过的项标「**已改**」并可**单项恢复缺省**；顶部「**全部恢复缺省**」是破坏性操作 ⇒ **二次确认**；**设备属性类**（电量 / 设备信息 / 睡眠）**只读**（要说清为什么不可改，**不做成灰到看不出是什么**）。**③ 视觉** —— 复用 `core/designsystem` 的 wear 组件（`WearMetricCatalog` / `WearLabels` / `WearStatusVisuals`）⇒ **不新增视觉语言**（PRD `F-WEAR-09`）；命名一律「**连接**」**不用**「配对」（仓库纪律）。**④ 顺带** —— 设备详情页加「**请点亮手表屏幕**」提示条（判定 `wakeUpHintNeeded()`：**已连接 + 三个实时值全空 + 会话内无样本 + 设备声称支持至少一项指标**；文案两键 `wear_wakeup_notice_title` / `wear_wakeup_notice`，en + zh-rCN）。**⑤ 测试与文案** —— 新增 **5 条**单测（提示条触发/不触发的四种组合）；文案键 **755 → 795**，`checkStringKeys` 仍对齐 | **PRD `F-WEAR-39` / `F-WEAR-41`**（需求总数 **361** 不变） |
 | D-122 | **健康页：未连接也显示已存数据 + 落库完成后自动重读**（2026-11-19，所有者指示「设备没有连接也应该显示已存储的数据，不用等连接完成。连接上以后获取到最新的数据，再更新显示即可」；PRD v1.48 `F-WEAR-44` ⑥⑦）—— **① 问题（两个）** —— ① 健康页有道闸门「**非 `READY` 时设备侧值一律不出**」（原意「不显示冻结值」）⇒ 设备没连上时**整页「无数据」** ⇒ **库里 554 行、页面全空**（真机实测）；② 「曲线从数据库读历史」只发生在 ViewModel `init` 与连接变 `READY` ⇒ **而落库发生在连接就绪之后**（取数 → 聚合 → 写库）⇒ **页面永远读在写库之前** ⇒ 「连上后自动更新」这条**做不到**。**② 改法（两件）** —— ① **去掉闸门**：今天这一页照常显示库里已落库的值；**来源跟着「该天那一条样本」走**（新增纯函数 `sourceOfLastSample`；断链时快照是空的 ⇒ 否则会出现「有值却没来源」），**测量时刻标注照旧**（`measuredAtText`）⇒ 「不假装是此刻的」由它兜住；**连接状态照常显示**（页头状态卡）⇒ 「设备连没连」与「数据新不新鲜」是**两件事**；「**没数据就不显示来源**」不变。② **落库完成触发重读**：`core/data` 新增 `HealthRepository.ambientPersisted: Flow<AmbientPersistRound>`（**写库真正完成之后**才发、`rows > 0` 才发）+ `AmbientPersistCoalescer`（静默窗口 **500 ms** + 最长等待 **5 s** 兜底 ⇒ 一轮取数落几百行**只触发一次重读**、界面不闪）⇒ `HealthViewModel` 用 `collectLatest` 收它 ⇒ 重读库 ⇒ 页面自动变最新。**③ 顺带补一个既有缺口** —— `distanceDetail` / `caloriesDetail` 从未被赋值 ⇒ **活动距离 / 活动卡路里两行没有「测于 HH:mm」** ⇒ 已补齐。**④ 测试** —— 新增 **9 条**（健康页 4 条：今天给值 / 有值有来源 / 无值无来源 / 无样本无来源；合并器 5 条：一轮一个信号 / 静默窗口后才发 / 最长等待不被饿死 / 两轮两个信号 / 没写行就不算一轮）⇒ `:feature:health` 28 条 + `:core:data` 232 条全绿 | **PRD v1.48**（`F-WEAR-44` ⑥⑦ 订正；需求总数 **361** 不变） |
@@ -3323,6 +3347,7 @@ build/
 
 | 版本 | 日期 | 修订人 | 说明 |
 | --- | --- | --- | --- |
+| v1.58 | 2026-12-01 | ▲ | **第三轮全量代码审阅（2026-12-01 报告）的实现层登记** —— 修复清单见 §9.3 **D-140**；文档侧同步：① **§7.3 CI 示例**改为指针式订正（与实际 `build.yml` 脱节两代 ⇒ 现行口径以摘要表为准）；② **§7.4 lint 配置**改为根脚本集中配置口径（`abortOnError` + 三条 i18n 红线为 error；`warningsAsErrors` 棘轮不统一开）；③ 头部上游基线 PRD v1.75 → **v1.76**；④ 门禁清单见 CONTRIBUTING（补 `check_test_baseline.py`）。详见 [docs/archive/GoHiking-代码审阅报告-2026-12-01.md](./archive/GoHiking-代码审阅报告-2026-12-01.md) |
 | v1.57 | 2026-11-23 | ▲ | **全量代码审阅整改（2026-11-23 报告）的实现层登记与基线订正**：① **头部基线订正** —— 上游 PRD 由 v1.74/380 条改为 **v1.75/382 条**（此前头部与本站 v1.56 修订记录自相矛盾，属 `CLAUDE.md` §4 自述「索引写 380、汇总实际 382」缺陷的残留）；② **模块计数订正** —— §2.1 依赖图补 `:core:designsystem` 节点（原图声明「11 个」却只画 10 个）、删除描述旧状态的脚注；③ **§2.1 依赖规则标题订正** —— 原文写「CI 用 `import` 静态检查强制」，但仓库里**没有该脚本**、CI 也**没有该 job** ⇒ 改为「人工评审把关（无自动化检查，见 CLAUDE.md §3.1）」，不再宣称不存在的门禁；④ **§3.1 迁移链补 v13**（`MIGRATION_12_13`：`recording_state` 补汇总极值四列）；⑤ **§3.5 / §4.11** 补本轮新增键与阈值说明；⑥ **§7.4** 记录 detekt 阈值改为棘轮（阈值收到「略低于现状」，新增代码立即被拦）。详见 [docs/archive/GoHiking-代码审阅报告-2026-11-23.md](./archive/GoHiking-代码审阅报告-2026-11-23.md) |
 | v1.56 | 2026-11-21 | ▲ | **仲裁子页的睡眠条目「可编辑」落地**（审查整改 **SPC-7-08**；裁定 2-3 的后半截 ⇒ §9.3 新增 **D-151**）：① **可编辑 = 调「阶段优先级的顺序」**（⚠ 多源重叠时按这个顺序择优；⚠ 缺省 = 深睡 > 浅睡 > 快速眼动 > 清醒）—— ⚠ `mergeSleepNights` 的 `stagePriority` 参数**本来就支持** ⇒ 本轮只补「设置 → 读路径 → 合并」的接线；② **落库**：新键 `wear_sleep_stage_priority`（⚠ **不分场景** ⇒ 不进 `arbitration_` 前缀）；③ ⚠ **认不出的顺序一律退回缺省**（`domain/sleepStagePriorityOf` ⇒ **不编造**用户没排过的顺序）；④ ⚠ **数值仲裁那四个旋钮对睡眠不适用** ⇒ **不开放**（⚠ 假旋钮比锁着更糟）⇒ 睡眠在页面上走**专属的阶段优先级编辑器**；⑤ ⚠「睡眠中（深浅未分）」**恒排最后**（⚠ 兜底档 ⇒ 恒最弱）。PRD 同步升至 **v1.75**（**需求条数不变**） |
 | v1.55 | 2026-11-21 | ▲ | **代码审查整改（2026-11-20 报告 + 2026-11-21 核验）的实现层登记与文档收口** —— **§9.3 新增 D-147 ~ D-150 共 4 条**（D-147 窗口行去重键**按归属域分治** / D-148 未标定时睡眠阶段 = 单档「睡眠中（深浅未分）」 / D-149 service 44 生产路径**默认关** + 声明序列对齐实发 / D-150 分钟网格级落库的**头部截断**与**人为空洞**修正）；**改写 D-134**（旧唯一索引**不含归属域** ⇒ 作废，取代于 D-147）、**改写 D-127 红线一**（未标定 ⇒ 只产 `ASLEEP`，深浅红线未破）；**§1.3** 依赖基线表补 `robolectric`（修表体被空行隔断）；**§2.1** 模块清单补 `:feature:health`（9→10 个，计数与枚举对齐）+ 依赖规则表两行修复（**原缺第二格 / 多两格 ⇒ 整行被 GFM 丢弃**）；**§2.2** 公开接口一览：`health_sample` 的 DAO 数 **7 → 9**（补 `SleepNightDao` / `SleepSegmentDao`）、新增行**并回表体**（原被空行隔断）+ 补本轮新增接口（`arbitration/PhoneHealthSources` 由 `core:data` **下沉到 `core:wearable`** ⇒ 消除 `core:designsystem → core:data` 的**分层倒置**；`domain/SleepStage.ASLEEP`）；**§3.1** 数据库版本 **11 → 12** + 迁移链补 `MIGRATION_11_12`（⚠ **必须新开版本**：v11 的形状可能已装到真机 ⇒ 改写 ⇒ Room 开库索引校验失败 ⇒ **启动即崩溃**）+ **§3.1.2** 补 v11→v12 一行；**§5.2** 页面契约表补 P-22 ~ P-25；**§3.5** DataStore 键表补 `wear_*` 与仲裁键形状规则。PRD 同步升至 **v1.74** |

@@ -389,6 +389,25 @@ fun PhotoMapScreen(
             }
         }
 
+        // ⚠ 第三轮审阅修复（N-DATA-05）：删除同步被跳过时向用户解释
+        //   「为什么照片看着没更新」—— 跳过原因此前只留在日志里。
+        //   ⚠ 放在模糊位置提示**上方**（两者可能同时出现，避免重叠）。
+        if (state.deletionSyncSkipped) {
+            Surface(
+                tonalElevation = 4.dp,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 60.dp),
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.photo_map_deletion_skipped),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+
         // 无权限引导（F-MEDIA-04：媒体权限不进 P-01，进本页时按需申请）
         if (!mediaGranted && !state.scanning) {
             Surface(

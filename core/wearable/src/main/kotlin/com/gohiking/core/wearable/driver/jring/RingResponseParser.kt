@@ -1,5 +1,7 @@
 package com.gohiking.core.wearable.driver.jring
 
+import timber.log.Timber
+
 /**
  * 一条 JRing 回包的结构化结果（按回包码分发；SDK 分发器 `BluetoothLeService.smali`）。
  *
@@ -158,7 +160,12 @@ object RingResponseParser {
      * @return 结构化结果；帧为空或过短 ⇒ null。
      */
     fun parse(frame: ByteArray): RingResponse? {
-        if (frame.size < 2) return null
+        // 审阅修复：第三轮 N-WEAR-01 —— 畸形短帧统一拦截：一条坏 BLE 通知不应炸掉整条样本流。
+        // 正常帧恒为 20 字节（RingFrameCodec.FRAME_LENGTH）；各分支按固定偏移直读，短帧会 AIOOBE。
+        if (frame.size < RingFrameCodec.FRAME_LENGTH) {
+            Timber.w("JRing 回包过短，已丢弃：size=%d（期望 %d）", frame.size, RingFrameCodec.FRAME_LENGTH)
+            return null
+        }
         return when (val code = frame[0].toInt() and 0xFF) {
             CODE_SPORT_DATA -> parseSportData(frame)
             CODE_BATTERY -> parseBattery(frame)

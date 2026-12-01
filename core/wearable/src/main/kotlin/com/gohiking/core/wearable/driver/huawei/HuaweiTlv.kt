@@ -62,11 +62,18 @@ object HuaweiTlvCodec {
     fun readVarInt(bytes: ByteArray, offset: Int): VarInt? {
         var result = 0
         var index = offset
+        var groups = 0
         while (index < bytes.size) {
             val current = bytes[index].toInt() and 0xFF
             index += 1
             result += (current and 0x7F)
             if ((current and 0x80) == 0) return VarInt(result, index)
+            // ⚠ 第三轮审阅修复（N-WEAR-02）：**续位无上限** + `shl 7` 会 Int 溢出回绕
+            //   ⇒ 对端发 5+ 个续位字节即得负值/错值，无异常无日志，下游按错值入库。
+            //   ⇒ 限最多 5 组（32 位最多装下 5×7=35 位），且移位前查溢出，超限返回 null。
+            groups += 1
+            if (groups >= 5) return null
+            if (result > 0x07FFFFF) return null // 下一组 shl 7 后必溢出
             result = result shl 7
         }
         return null

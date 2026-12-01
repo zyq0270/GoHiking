@@ -618,17 +618,21 @@ fun BlindWalkScreen(
             )
             // 副行：直线剩余距离（PRD v1.28 F-BLIND-05 新增副指标；null → 「—」，单位跟随设置）
             Text(
-                text = stringResource(CoreR.string.blind_straight_label) + " " +
+                text = stringResource(
+                    CoreR.string.blind_straight_value,
                     state.straightRemainingDistanceText,
+                ),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                text = stringResource(CoreR.string.blind_walked) + " " +
-                    state.walkedDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) } +
-                    " · " + state.elapsedText,
+                text = stringResource(
+                    CoreR.string.blind_walked_value,
+                    state.walkedDistanceText.ifEmpty { stringResource(CoreR.string.common_stat_unknown) },
+                    state.elapsedText,
+                ),
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -846,13 +850,17 @@ fun BlindWalkScreen(
             text = {
                 Column {
                     Text(
-                        text = stringResource(CoreR.string.rec_stat_distance) + " " +
+                        text = stringResource(
+                            CoreR.string.rec_stat_distance_value,
                             Formatters.distanceText(draft.trip.distanceM),
+                        ),
                         fontSize = 13.sp,
                     )
                     Text(
-                        text = stringResource(CoreR.string.rec_stat_duration) + " " +
+                        text = stringResource(
+                            CoreR.string.rec_stat_duration_value,
                             Formatters.durationText(draft.trip.movingDurationSec),
+                        ),
                         fontSize = 13.sp,
                     )
                     if (saveFailed) {

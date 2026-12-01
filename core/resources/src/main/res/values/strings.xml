@@ -70,6 +70,8 @@
     <string name="rec_stop_hold_short">Hold to stop</string>
     <string name="rec_stat_distance">Distance</string>
     <string name="rec_stat_duration">Moving time</string>
+    <string name="rec_stat_distance_value">Distance %1$s</string>
+    <string name="rec_stat_duration_value">Moving time %1$s</string>
     <string name="rec_stat_climb">Ascent</string>
     <string name="rec_stat_points">Points</string>
     <string name="rec_stat_points_value">Points %1$d</string>
@@ -103,6 +105,7 @@
     <string name="rec_action_marker">Marker</string>
     <string name="rec_plan_associate">Link a planned route</string>
     <string name="rec_plan_linked">Linked: %1$s</string>
+    <string name="plan_unnamed_label">(unnamed)</string>
     <string name="rec_plan_pick_title">Select a planned route</string>
     <string name="rec_plan_unlink">Unlink</string>
     <string name="rec_plan_empty">No saved routes yet</string>
@@ -121,6 +124,8 @@
     <string name="rec_start_plans_empty">No planned routes yet — record freely.</string>
     <string name="rec_start_locating_plan">Locating to suggest the nearest plan…</string>
     <string name="rec_start_name_hint">Trip name (optional)</string>
+    <!-- ⚠ 第三轮审阅修复（N-DATA-06）：start() 失败（终态门被占 / 上一场还在收尾）⇒ 提示 -->
+    <string name="rec_start_busy">The previous recording is still being saved. Please try again shortly.</string>
     <string name="rec_stop_hint">Hold to stop (1.5 s)</string>
     <string name="rec_stop_holding">Keep holding…</string>
 
@@ -175,6 +180,7 @@
     <string name="wizard_return_skip">One way</string>
     <string name="wizard_return_skipped">Return skipped (one-way plan)</string>
     <string name="wizard_return_ready">Return set</string>
+    <string name="wizard_return_ready_value">Return set ﾷ %1$s ﾷ %2$s</string>
     <string name="wizard_stale">Start/end changed — re-plan the route</string>
     <string name="wizard_summary">Summary</string>
     <string name="wizard_saved">Plan saved</string>
@@ -219,8 +225,14 @@
     <string name="plan_leg_out">Outbound</string>
     <string name="plan_leg_ret">Return</string>
     <string name="plan_difficulty_label">Difficulty</string>
+    <string name="plan_difficulty_value">Difficulty: %1$s</string>
+    <string name="plan_leg_out_value">Outbound: %1$s ﾷ %2$s</string>
+    <string name="plan_leg_ret_value">Return: %1$s ﾷ %2$s</string>
+    <string name="plan_leg_out_value_inline">Outbound %1$s ﾷ %2$s</string>
+    <string name="plan_leg_ret_value_inline">Return %1$s ﾷ %2$s</string>
     <string name="plan_target_start">Start</string>
     <string name="plan_target_end">End</string>
+    <string name="plan_target_active_pick">%1$s ﾷ %2$s</string>
     <string name="plan_point_unset">Not set</string>
     <string name="plan_both_set">Start and end selected. Route recommendation coming next.</string>
     <string name="plan_use_current">Use current location as start</string>
@@ -244,6 +256,7 @@
     <string name="plan_manual_entry">Draw manually</string>
     <string name="plan_manual_title">Manual route</string>
     <string name="plan_manual_hint">Tap the map to add waypoints in order</string>
+    <string name="plan_manual_hint_value">%1$s ﾷ %2$s</string>
     <string name="plan_manual_connect_straight">Straight</string>
     <string name="plan_manual_connect_snap">Follow roads</string>
     <string name="plan_manual_undo">Undo</string>
@@ -253,6 +266,7 @@
     <string name="plan_manual_name_hint">Route name</string>
     <string name="plan_manual_waypoint_limit">Up to 50 waypoints</string>
     <string name="plan_manual_delete_waypoint">Delete waypoint</string>
+    <string name="plan_wp_label">#%1$d</string>
     <string name="plan_poi_add_waypoint">Add waypoint</string>
     <string name="plan_return_toggle">Return same way</string>
     <string name="plan_save_plan">Save plan</string>
@@ -315,6 +329,7 @@
     <string name="blind_mode_bike">Cycling</string>
     <string name="blind_remaining">Remaining</string>
     <string name="blind_walked">Walked</string>
+    <string name="blind_walked_value">Walked %1$s ﾷ %2$s</string>
     <string name="blind_compass_unavailable">No orientation sensor — distance only</string>
     <!-- Route guidance (blind F-BLIND-05): the arrow follows the planned route, not the target -->
     <string name="blind_turn_straight">Straight ahead</string>
@@ -514,6 +529,8 @@
     <string name="photo_map_grant_location">Grant precise location</string>
     <string name="photo_map_rescan">Rescan</string>
     <string name="photo_map_approximate">%1$d photo(s) use an approximate location (~1 km). Grant precise location access to improve it.</string>
+    <!-- ⚠ 第三轮审阅修复（N-DATA-05）：删除同步被跳过时向用户解释「为什么照片看着没更新」 -->
+    <string name="photo_map_deletion_skipped">Media access is incomplete, so deleted photos were not removed from the map. Rescan after granting full access.</string>
     <string name="photo_map_single">Photo</string>
     <string name="photo_map_cluster">%1$d photos</string>
     <string name="photo_map_locating">Locating…</string>
@@ -591,6 +608,7 @@
     <string name="set_data_backup_hint">Data stays on this device. Export a ZIP backup before switching phones.</string>
     <string name="set_data_backup_now">Back up now</string>
     <string name="common_export_gpx">Export GPX</string>
+    <string name="label_with_bullet">• %1$s</string>
     <string name="common_share">Share</string>
     <string name="common_no_app">No app available</string>
     <string name="common_select_all">Select all</string>
@@ -653,6 +671,7 @@
     <string name="blind_bike_hint">Cycling range adjusted</string>
     <string name="blind_remaining_label">Remaining</string>
     <string name="blind_straight_label">Straight line</string>
+    <string name="blind_straight_value">Straight line %1$s</string>
     <string name="blind_off_route_action">Back to route</string>
     <!-- Recording: no-barometer notice / step estimate hint / manual altitude calibration / plan progress (v0.7.1) -->
     <string name="rec_barometer_hint_title">No barometer on this device</string>

@@ -8,23 +8,54 @@ package com.gohiking.core.wearable.driver.jring
  */
 object RingBytes {
 
-    /** 读 1 个无符号字节。 */
-    fun u8(src: ByteArray, offset: Int): Int = src[offset].toInt() and 0xFF
+    /**
+     * 读 1 个无符号字节。
+     *
+     * 审阅修复：第三轮 N-WEAR-01 —— 越界抛明确异常（不让畸形帧炸成裸 AIOOBE 上抛）。
+     */
+    fun u8(src: ByteArray, offset: Int): Int {
+        require(offset in src.indices) { "u8 越界：offset=$offset size=${src.size}" }
+        return src[offset].toInt() and 0xFF
+    }
 
-    /** 读小端 16 位无符号数。 */
-    fun readLe16(src: ByteArray, offset: Int): Int =
-        u8(src, offset) or (u8(src, offset + 1) shl 8)
+    /**
+     * 读小端 16 位无符号数。
+     *
+     * 审阅修复：第三轮 N-WEAR-01 —— 越界抛明确异常。
+     */
+    fun readLe16(src: ByteArray, offset: Int): Int {
+        require(offset >= 0 && offset + 2 <= src.size) {
+            "readLe16 越界：offset=$offset 需要 2 字节，size=${src.size}"
+        }
+        return u8(src, offset) or (u8(src, offset + 1) shl 8)
+    }
 
-    /** 读小端 24 位无符号数。 */
-    fun readLe24(src: ByteArray, offset: Int): Int =
-        u8(src, offset) or (u8(src, offset + 1) shl 8) or (u8(src, offset + 2) shl 16)
+    /**
+     * 读小端 24 位无符号数。
+     *
+     * 审阅修复：第三轮 N-WEAR-01 —— 越界抛明确异常。
+     */
+    fun readLe24(src: ByteArray, offset: Int): Int {
+        require(offset >= 0 && offset + 3 <= src.size) {
+            "readLe24 越界：offset=$offset 需要 3 字节，size=${src.size}"
+        }
+        return u8(src, offset) or (u8(src, offset + 1) shl 8) or (u8(src, offset + 2) shl 16)
+    }
 
-    /** 读小端 32 位无符号数（返回 Long，避免符号位问题）。 */
-    fun readLe32(src: ByteArray, offset: Int): Long =
-        u8(src, offset).toLong() or
+    /**
+     * 读小端 32 位无符号数（返回 Long，避免符号位问题）。
+     *
+     * 审阅修复：第三轮 N-WEAR-01 —— 越界抛明确异常。
+     */
+    fun readLe32(src: ByteArray, offset: Int): Long {
+        require(offset >= 0 && offset + 4 <= src.size) {
+            "readLe32 越界：offset=$offset 需要 4 字节，size=${src.size}"
+        }
+        return u8(src, offset).toLong() or
             (u8(src, offset + 1).toLong() shl 8) or
             (u8(src, offset + 2).toLong() shl 16) or
             (u8(src, offset + 3).toLong() shl 24)
+    }
 
     /** 写小端 16 位无符号数。 */
     fun writeLe16(dst: ByteArray, offset: Int, value: Int) {

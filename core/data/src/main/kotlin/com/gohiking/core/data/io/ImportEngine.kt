@@ -515,15 +515,32 @@ class ImportEngine(private val sink: ImportSink) {
                 toRouteBundle(PlannedRouteEnvelope(plannedRoute = routeJson), fallbackCrs = t.crs)
             }
         }
+        // ⚠ 第三轮审阅修复（N-DATA-04）：内嵌线路 id 与 trip.plannedRouteId **不一致**
+        //   （畸形 / 手工编辑的文件）⇒ 关联不上 ⇒ plannedRouteId 悬空
+        //   ⇒ 置 `null` 并记 warning —— **宁可不关联，也不留悬空引用**
+        //   （详情页「关联线路」静默消失正是 V-IMP-03 的原始故障形态）。
+        val boundRouteId = embeddedRoute?.route?.id
+        val resolvedTrip = if (boundRouteId == tripEntity.plannedRouteId) {
+            tripEntity
+        } else {
+            if (tripEntity.plannedRouteId != null) {
+                Timber.w(
+                    "导入：plannedRouteId=%s 与内嵌线路 id（%s）不一致 ⇒ 不建立关联 tripId=%s",
+                    tripEntity.plannedRouteId,
+                    boundRouteId ?: "无内嵌线路",
+                    t.id,
+                )
+            }
+            tripEntity.copy(plannedRouteId = null)
+        }
         return TripBundle(
-            trip = tripEntity,
+            trip = resolvedTrip,
             points = points,
             markers = markers,
             media = media,
             blindWalk = blindWalkEntity,
             health = health,
-            // ⚠ 内嵌线路的 id 必须与 trip.plannedRouteId 一致（同一个 id 才关联得上）
-            plannedRoute = embeddedRoute?.takeIf { it.route.id == tripEntity.plannedRouteId },
+            plannedRoute = embeddedRoute,
         )
     }
 

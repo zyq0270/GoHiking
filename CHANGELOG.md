@@ -24,6 +24,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **第三轮全量代码审阅修复批次（2026-12-01 报告：P1×2 + P2 主要项）**：① **保存重试丢数据（P1）** —— `RecordingSession.save()` 的健康实体转换移出事务 + 失败回灌缓冲（上轮 drain 语义的组合副作用）；② **jring 畸形短帧（P1）** —— `RingBytes` 四读函数加边界检查 + parse 入口帧长守卫，一条坏 BLE 通知不再炸样本流；③ **恢复复活已停会话** —— stop() 落 `STOP_REQUESTED` 快照标记，恢复侧只认 RECORDING/PAUSED；④ **崩溃恢复反算极值口径** —— 按 `quality==0` 过滤，与实时链路同口径；⑤ **导入悬空线路引用** —— 内嵌线路 id 与 `plannedRouteId` 不一致 ⇒ 置 null + warning；⑥ **照片删除同步跳过不可见** —— `MediaScanner.Result` 增 `deletionSyncSkipped` + 照片地图页一次性说明；⑦ **记录启动失败静默** —— `start()` 返回 Boolean，三处调用点给提示；⑧ **华为 VarInt 溢出** —— 限 5 组 + 移位前查溢出；⑨ **分钟块 raw hex 刷屏** —— 截断 64B；⑩ **CI 三项** —— check-16kb 空产物主动失败 / detektTest 注释收窄 / SDK 安装不吞失败；⑪ **i18n 红线推广** —— plan / blindwalk / recording 十余处拼接改带参资源键。遗留项（向导返程标签 / LazyRow key / 健康页组合期重算等）登记报告 §5。
+
 ## [0.10.1] - 2026-11-25
 
 全项目代码审阅修复批次：修复 Room 迁移数据丢失、记录取消与盲步草稿恢复、备份导入安全、DataStore 原子性、计划线路事务、界面失败状态及华为协议边界，并加固构建与验证门禁。

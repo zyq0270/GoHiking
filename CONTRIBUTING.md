@@ -75,6 +75,7 @@ JAVA_HOME=<jdk17> ./gradlew assembleDebug :app:lintDebug :core:resources:checkSt
 > | `testDebugUnitTest` | **全模块**单测（不再只列 5 个模块） |
 > | `detektMain` / `detektTest` | `main` 与**测试源集**都要扫（detekt 默认不扫测试树） |
 > | `ktlintCheck` | 行宽 120 等风格（detekt 的 `style` 组已关，行宽只由 ktlint 管） |
+> | `python tools/check_test_baseline.py` | ⚠ **CI test job 的阻塞项**（JVM 用例数下限，**2026-11-24 第三轮审阅补入**）—— 不跑它则「本地全绿 ≠ CI 全绿」，删用例的提交会在 CI 才变红 |
 > | `verifyReleaseAssets` | **仅在出 release 包时需要**：`assembleRelease` / `bundleRelease` 会自动带上，同时校验 APK 与 AAB |
 >
 > 出包（发版）时另需：

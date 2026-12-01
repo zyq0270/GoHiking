@@ -87,6 +87,13 @@ class MediaScanner @Inject constructor(
         val approximate: Int,
         /** 本次真正重读了 EXIF 的条目数（其余为增量跳过） */
         val reread: Int,
+        /**
+         * 本次**未做删除同步**（有表查询失败或部分授权 ⇒ 扫描结果不完整 ⇒ 跳过避免误删）。
+         *
+         * ⚠ 第三轮审阅修复（N-DATA-05）：跳过原因此前只留在日志里，UI 无法向用户解释
+         *   「为什么照片看着没更新」⇒ 回传这个标志让 UI 能弹一次性说明。
+         */
+        val deletionSyncSkipped: Boolean,
     )
 
     /** 一条 MediaStore 命中（扫描中间产物，未落库） */
@@ -209,6 +216,7 @@ class MediaScanner @Inject constructor(
             located = located,
             approximate = approximate,
             reread = reread,
+            deletionSyncSkipped = !deletionTrustworthy,
         )
     }
 

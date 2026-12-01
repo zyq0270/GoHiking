@@ -385,22 +385,26 @@ fun PlanDetailScreen(
                 // 段概要
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = stringResource(CoreR.string.plan_leg_out) + " " +
-                            Formatters.distanceText(state.outboundDistM) + " · " +
+                        text = stringResource(
+                            CoreR.string.plan_leg_out_value_inline,
+                            Formatters.distanceText(state.outboundDistM),
                             Formatters.durationText(state.outboundDurS),
+                        ),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                     )
                     Text(
-                        text = stringResource(CoreR.string.plan_leg_ret) + " " +
-                            (if (state.hasReturn) {
-                                Formatters.distanceText(state.returnDistM) + " · " +
-                                    Formatters.durationText(state.returnDurS)
-                            } else {
-                                stringResource(CoreR.string.common_stat_unknown)
-                            }),
+                        text = if (state.hasReturn) {
+                            stringResource(
+                                CoreR.string.plan_leg_ret_value_inline,
+                                Formatters.distanceText(state.returnDistM),
+                                Formatters.durationText(state.returnDurS),
+                            )
+                        } else {
+                            stringResource(CoreR.string.common_stat_unknown)
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -297,6 +297,14 @@ class AndroidBleRingTransport(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            // 审阅修复：第三轮 N-WEAR-01 —— 帧长异常只留痕不改行为（正常帧 20 字节，短帧由解析层丢弃）
+            if (value.size != RingFrameCodec.FRAME_LENGTH) {
+                Timber.w(
+                    "JRing 通知帧长异常：size=%d（期望 %d），仍按原样上抛",
+                    value.size,
+                    RingFrameCodec.FRAME_LENGTH,
+                )
+            }
             emit(value)
         }
 
@@ -307,7 +315,16 @@ class AndroidBleRingTransport(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            readLegacyValue(characteristic)?.let { emit(it) }
+            val value = readLegacyValue(characteristic)
+            // 审阅修复：第三轮 N-WEAR-01 —— 同上：帧长异常只留痕，不改行为
+            if (value != null && value.size != RingFrameCodec.FRAME_LENGTH) {
+                Timber.w(
+                    "JRing 通知帧长异常：size=%d（期望 %d），仍按原样上抛",
+                    value.size,
+                    RingFrameCodec.FRAME_LENGTH,
+                )
+            }
+            value?.let { emit(it) }
         }
     }
 

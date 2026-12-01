@@ -37,6 +37,13 @@ data class PhotoMapUiState(
      * 「手机里没有带 GPS 的照片」与「位置被系统挡住了」（2026-11-10 真机反馈）。
      */
     val scannedTotal: Int = 0,
+    /**
+     * 本次**未做删除同步**（有表查询失败或部分授权 ⇒ 扫描结果不完整）。
+     *
+     * ⚠ 第三轮审阅修复（N-DATA-05）：跳过原因此前只留在日志里，UI 无法向用户解释
+     *   「为什么照片看着没更新」⇒ 回传这个标志让页面弹一次性说明。
+     */
+    val deletionSyncSkipped: Boolean = false,
 )
 
 class PhotoMapViewModel(
@@ -77,6 +84,9 @@ class PhotoMapViewModel(
                         photos = located,
                         approximateCount = approx,
                         scannedTotal = result.scanned,
+                        // ⚠ 第三轮审阅修复（N-DATA-05）：删除同步被跳过时回传标志，
+                        //   让页面能向用户解释「为什么照片看着没更新」。
+                        deletionSyncSkipped = result.deletionSyncSkipped,
                     )
                 }
                 Timber.i(

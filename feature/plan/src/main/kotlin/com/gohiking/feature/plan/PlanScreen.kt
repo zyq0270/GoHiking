@@ -478,11 +478,12 @@ private fun PlanContent(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = (if (state.activeTarget == SelectTarget.START) startLabel else endLabel) + " · " +
-                            (
-                                (if (state.activeTarget == SelectTarget.START) state.start else state.end)?.name
-                                    ?: stringResource(CoreR.string.plan_pick_hint)
-                                ),
+                        text = stringResource(
+                            CoreR.string.plan_target_active_pick,
+                            if (state.activeTarget == SelectTarget.START) startLabel else endLabel,
+                            (if (state.activeTarget == SelectTarget.START) state.start else state.end)?.name
+                                ?: stringResource(CoreR.string.plan_pick_hint),
+                        ),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1005,25 +1006,31 @@ private fun PlanContent(
                     if (!state.manualMode && outbound != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = stringResource(CoreR.string.plan_leg_out) + ": " +
-                                Formatters.distanceText(outbound.path.distanceM.toDouble()) + " · " +
+                            text = stringResource(
+                                CoreR.string.plan_leg_out_value,
+                                Formatters.distanceText(outbound.path.distanceM.toDouble()),
                                 Formatters.durationText(outbound.path.durationS),
+                            ),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (state.returnEnabled && rp != null) {
                             Text(
-                                text = stringResource(CoreR.string.plan_leg_ret) + ": " +
-                                    Formatters.distanceText(rp.distanceM.toDouble()) + " · " +
+                                text = stringResource(
+                                    CoreR.string.plan_leg_ret_value,
+                                    Formatters.distanceText(rp.distanceM.toDouble()),
                                     Formatters.durationText(rp.durationS),
+                                ),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Text(
-                            text = stringResource(CoreR.string.plan_difficulty_label) + ": " +
-                                (outbound.difficulty?.let { difficultyLabel(it) }
-                                    ?: stringResource(CoreR.string.common_stat_unknown)),
+                            text = stringResource(
+                                CoreR.string.plan_difficulty_value,
+                                outbound.difficulty?.let { difficultyLabel(it) }
+                                    ?: stringResource(CoreR.string.common_stat_unknown),
+                            ),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

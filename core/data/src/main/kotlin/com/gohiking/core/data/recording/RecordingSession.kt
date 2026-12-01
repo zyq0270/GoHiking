@@ -473,17 +473,19 @@ class RecordingSession @Inject constructor(
         }
 
     /** —— 开始记录（F-REC-01/02）—— */
-    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null) {
-        if (!terminalGate.tryStart()) return
+    fun start(name: String, plannedRouteId: String?, blindContext: BlindContext? = null): Boolean {
+        if (!terminalGate.tryStart()) return false
         try {
-            startLocked(name, plannedRouteId, blindContext)
+            return startLocked(name, plannedRouteId, blindContext)
         } finally {
             terminalGate.finishStart()
         }
     }
 
-    private fun startLocked(name: String, plannedRouteId: String?, blindContext: BlindContext?) {
-        if (!RecordingRules.canStart(_state.value)) return
+    private fun startLocked(name: String, plannedRouteId: String?, blindContext: BlindContext?): Boolean {
+        // ⚠ 第三轮审阅修复（N-DATA-06）：`canStart` 失败时**返回 false**，让调用方能
+        //   给用户「上一场还在收尾」的提示 —— 此前静默 return，用户点了「开始记录」没反应。
+        if (!RecordingRules.canStart(_state.value)) return false
         // 气压计探测（DEV §4.4）：Sensor.TYPE_PRESSURE 定义在 Sensor 类上，
         // 通过 SensorManager.getDefaultSensor 判断气压计是否可用
         hasBarometer = context.getSystemService(SensorManager::class.java)
@@ -589,6 +591,7 @@ class RecordingSession @Inject constructor(
             "记录开始 id=%s hasBarometer=%s walkType=%s",
             tripId, hasBarometer, if (blindContext != null) "BLIND" else "NORMAL",
         )
+        return true
     }
 
     /** —— 暂停（F-REC-04）：停止定位省电；anchor 与累加值保留 —— */
@@ -738,6 +741,21 @@ class RecordingSession @Inject constructor(
     /** —— 停止（F-REC-06/07）：产出 TripDraft；save 落库 / discard 丢弃 —— */
     suspend fun stop(): TripDraft? = terminalGate.runTerminal {
         val s = _state.value as? SessionState.Active ?: return@runTerminal null
+        // ⚠ 第三轮审阅修复（N-DATA-02）：用户**已明确停止** ⇒ 快照标 `STOP_REQUESTED`。
+        //   此前 stop() 到 save() 之间进程被杀 ⇒ 快照仍是 RECORDING ⇒ 服务自恢复把
+        //   用户停止过的会话**重新拉起**（未保存草稿也丢）。标记后恢复侧只认 RECORDING/PAUSED。
+        //   ⚠ 窗口内被杀 ⇒ 本场行程丢失（点已分批落库、无 trip 行）—— 与「保存中途被杀」
+        //     同级；宁可丢一场，也不复活用户已停止的会话。
+        try {
+            withContext(Dispatchers.IO) {
+                db.recordingStateDao().get()?.let { snap ->
+                    db.recordingStateDao().save(snap.copy(status = "STOP_REQUESTED"))
+                }
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Timber.w(t, "写停止标记失败（仍按可恢复对待）")
+        }
         if (s.isRecording) {
             locationProvider.stop()
             tickJob?.cancel()
@@ -867,6 +885,11 @@ class RecordingSession @Inject constructor(
             return@runTerminal false
         }
         withContext(Dispatchers.IO) {
+            // ⚠⚠ 第三轮审阅修复（N-DATA-01）：**实体转换在事务之外**做。
+            //   转换在事务内进行时，事务回滚会把「已取走」的窗口行留在缓冲外，
+            //   用户点「重试」时 healthJob 已取消、不会再有新样本 ⇒ 缓冲为空 ⇒ 整场健康数据静默丢弃。
+            //   ⇒ 先取走（drain）并实体化，再开事务；失败时把实体**回灌**缓冲（见 catch）。
+            val healthEntities = healthBuffer.toEntities(draft.trip.id)
             try {
                 db.withTransaction {
                     db.tripDao().insert(draft.trip)
@@ -881,7 +904,6 @@ class RecordingSession @Inject constructor(
                     // ⚠ 审查修复：SPC-6-02 —— 批量**原子**写入（`insertWindowRowsIfAbsent`：
                     //   同一窗口第二次来时照样命中 ⇒ 不重复落；且**只认窗口行** ⇒ 老原始行不挡路）。
                     //   整个批次在**同一个事务**里 ⇒ 中途失败不留半截数据。
-                    val healthEntities = healthBuffer.toEntities(draft.trip.id)
                     if (healthEntities.isNotEmpty()) {
                         val inserted = db.healthSampleDao().insertWindowRowsIfAbsent(healthEntities)
                         // ⚠ **诊断日志**：被唯一键挡下的行 = 同一窗口已存在（正常：重连重拉）
@@ -895,12 +917,16 @@ class RecordingSession @Inject constructor(
                     }
                     db.recordingStateDao().clear()
                 }
-                // ⚠ 事务**提交后**才清缓冲：事务失败（回滚）时缓冲仍在，用户重试保存不会丢健康数据
+                // ⚠ 事务**提交后**才清缓冲；失败路径已在 catch 里把取走的窗口行**回灌**回来
+                //   ⇒ 重试保存不会丢健康数据（N-DATA-01）。
                 healthBuffer.clear()
                 _state.value = SessionState.Idle
                 _saveReceipt.value = RecordingSaveReceipt(++saveReceiptSequence, draft.trip.id)
                 true
             } catch (t: Throwable) {
+                // ⚠ 事务回滚 ⇒ 健康实体**没有**落库 ⇒ 把取走的窗口行**回灌**缓冲。
+                //   不回灌的话：重试时缓冲为空、healthJob 已取消 ⇒ 整场健康数据静默丢弃。
+                if (healthEntities.isNotEmpty()) healthBuffer.restoreWindows(healthEntities)
                 if (t is CancellationException) throw t
                 Timber.e(t, "保存失败 tripId=%s", draft.trip.id)
                 false
@@ -940,6 +966,14 @@ class RecordingSession @Inject constructor(
     suspend fun restoreFromSnapshot(): Boolean {
         if (_state.value !is SessionState.Idle) return false
         val snap = db.recordingStateDao().get() ?: return false
+        // ⚠ 第三轮审阅修复（N-DATA-02）：用户已明确停止（快照 `STOP_REQUESTED`）⇒ **不复活**。
+        //   `recording_state.status` 此前从不被读 —— 停止弹窗（Finished 态）打开后、save()
+        //   提交前进程被杀 ⇒ 快照仍是 RECORDING ⇒ 服务自恢复把用户停止过的会话重新拉起。
+        if (snap.status != "RECORDING" && snap.status != "PAUSED") {
+            Timber.i("快照 status=%s（用户已停止）⇒ 不恢复，丢弃该快照", snap.status)
+            db.recordingStateDao().clear()
+            return false
+        }
         alertEngine = AlertEngine(alertSettingsProvider.settings.value)
         // recording_state 无 name / plannedRouteId 列（不新增 Room 迁移）→ 按当前 tripId 从 trip 表读；
         // 崩溃时 trip 尚未落库属常态，查不到就用安全默认值，绝不因此拒绝恢复。
@@ -2036,14 +2070,19 @@ class RecordingSession @Inject constructor(
             return
         }
         if (pointCount < 0) pointCount = points.size
+        // ⚠ 第三轮审阅修复（N-DATA-03）：反算口径与**实时链路**一致 ——
+        //   实时极值只统计 `quality == 0` 的有效点（`onSample` 里
+        //   `val altitude = if (sample.quality == 0) altitudeFuser?.current() else null`）；
+        //   反算若用全量点会把 quality=1/2 的坏点海拔算进极值 ⇒ 恢复后 max/min 高于实时值。
+        val validPoints = points.filter { it.quality == 0 }
         if (maxAltitudeM == null) {
-            maxAltitudeM = points.mapNotNull { it.altitude }.maxOrNull()
+            maxAltitudeM = validPoints.mapNotNull { it.altitude }.maxOrNull()
         }
         if (minAltitudeM == null) {
-            minAltitudeM = points.mapNotNull { it.altitude }.minOrNull()
+            minAltitudeM = validPoints.mapNotNull { it.altitude }.minOrNull()
         }
         if (maxSpeedMps == null) {
-            maxSpeedMps = points.mapNotNull { it.speedMps }.maxOrNull()
+            maxSpeedMps = validPoints.mapNotNull { it.speedMps }.maxOrNull()
         }
         Timber.i(
             "恢复汇总极值（反算）points=%d maxAlt=%s minAlt=%s maxSpeed=%s",

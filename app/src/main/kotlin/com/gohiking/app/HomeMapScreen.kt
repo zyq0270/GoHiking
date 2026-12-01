@@ -440,7 +440,11 @@ fun MapVerifyScreen(
     var pendingStartName by rememberSaveable { mutableStateOf("") }
 
     fun doStart(): Unit {
-        session.start(pendingStartName.trim(), plannedRouteId = pendingPlanId) // 空名 → stop() 日期时间命名（F-REC-08）
+        // ⚠ 第三轮审阅修复（N-DATA-06）：start() 失败（终态门被占 / 上一场还在收尾）⇒ 提示，不静默吞点击
+        if (!session.start(pendingStartName.trim(), plannedRouteId = pendingPlanId)) { // 空名 → stop() 日期时间命名（F-REC-08）
+            Toast.makeText(context, context.getString(CoreR.string.rec_start_busy), Toast.LENGTH_SHORT).show()
+            return
+        }
         pendingPlanId = null
         pendingStartName = ""
         onRequestServiceStart() // H-05：延到 ON_RESUME 之后

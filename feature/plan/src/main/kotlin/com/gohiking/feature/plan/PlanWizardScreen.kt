@@ -564,7 +564,7 @@ fun PlanWizardScreen(
         AlertDialog(
             onDismissRequest = { deleteWpIndex = null },
             title = { Text(stringResource(CoreR.string.plan_manual_delete_waypoint)) },
-            text = { Text("#" + (idx + 1)) },
+            text = { Text(stringResource(CoreR.string.plan_wp_label, idx + 1)) },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.removeWaypoint(idx)
@@ -606,8 +606,10 @@ private fun PointPickPanel(
     Column {
         Text(
             text = stringResource(
-                if (step == WizardStep.START) CoreR.string.plan_target_start else CoreR.string.plan_target_end,
-            ) + " · " + (
+                CoreR.string.plan_target_active_pick,
+                stringResource(
+                    if (step == WizardStep.START) CoreR.string.plan_target_start else CoreR.string.plan_target_end,
+                ),
                 selected?.let { p ->
                     p.name ?: String.format(
                         java.util.Locale.ROOT,
@@ -615,8 +617,8 @@ private fun PointPickPanel(
                         p.latLng.latitude,
                         p.latLng.longitude,
                     )
-                } ?: stringResource(CoreR.string.plan_point_unset)
-                ),
+                } ?: stringResource(CoreR.string.plan_point_unset),
+            ),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
@@ -861,8 +863,11 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel): U
         Spacer(Modifier.height(8.dp))
         when (state.returnMode) {
             WizardReturnMode.BACK -> Text(
-                text = stringResource(CoreR.string.wizard_return_ready) + " · " +
-                    Formatters.distanceText(state.returnDistM) + " · " + Formatters.durationText(state.returnDurS),
+                text = stringResource(
+                    CoreR.string.wizard_return_ready_value,
+                    Formatters.distanceText(state.returnDistM),
+                    Formatters.durationText(state.returnDurS),
+                ),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -935,8 +940,11 @@ private fun ReturnPanel(state: WizardUiState, viewModel: PlanWizardViewModel): U
             }
             WizardReturnMode.MANUAL -> {
                 Text(
-                    text = stringResource(CoreR.string.plan_manual_hint) + " · " +
+                    text = stringResource(
+                        CoreR.string.plan_manual_hint_value,
+                        stringResource(CoreR.string.plan_manual_hint),
                         stringResource(CoreR.string.plan_waypoint_count, state.returnWaypoints.size),
+                    ),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1009,16 +1017,20 @@ private fun SavePanel(state: WizardUiState, viewModel: PlanWizardViewModel, onSa
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = stringResource(CoreR.string.plan_leg_out) + " " +
-                Formatters.distanceText(state.outboundDistM) + " · " +
+            text = stringResource(
+                CoreR.string.plan_leg_out_value_inline,
+                Formatters.distanceText(state.outboundDistM),
                 Formatters.durationText(state.outboundDurS),
+            ),
             fontSize = 12.sp,
         )
         if (state.hasReturn) {
             Text(
-                text = stringResource(CoreR.string.plan_leg_ret) + " " +
-                    Formatters.distanceText(state.returnDistM) + " · " +
+                text = stringResource(
+                    CoreR.string.plan_leg_ret_value_inline,
+                    Formatters.distanceText(state.returnDistM),
                     Formatters.durationText(state.returnDurS),
+                ),
                 fontSize = 12.sp,
             )
         }
